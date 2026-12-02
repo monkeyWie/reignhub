@@ -58,6 +58,60 @@ async function message(ws: WebSocket) {
   );
 }
 describe("device authorization and separated ingress", () => {
+  it("signals committed pairing requests and repairs a missed hint on renewal", async () => {
+    const h = await register(true);
+    const c = await register();
+    const ws = (await socket(h.id, h.token, "host")).webSocket!;
+    ws.accept();
+    await message(ws);
+    const hint = message(ws);
+    const id = crypto.randomUUID().replaceAll("-", "");
+    expect(
+      (
+        await post(
+          routes.request,
+          { id, host: h.id, envelope: "opaque" },
+          c.token,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await hint).toEqual({ kind: "directory-changed" });
+    expect(
+      await (await post(routes.pending, {}, h.token)).json(),
+    ).toMatchObject([{ id }]);
+
+    // A committed request can outlive the Worker that was about to notify the room.
+    await bindings.DB.prepare(
+      "INSERT INTO pairings(id,host,client,name,public_key,envelope,state,expires) VALUES(?,?,?,?,?,?,'pending',?)",
+    )
+      .bind(
+        crypto.randomUUID().replaceAll("-", ""),
+        h.id,
+        c.id,
+        "fixture",
+        "ab".repeat(32),
+        "opaque",
+        Math.floor(Date.now() / 1000) + 120,
+      )
+      .run();
+    const renewed = new Promise<string[]>((resolve) => {
+      const kinds: string[] = [];
+      const receive = (event: MessageEvent) => {
+        kinds.push(JSON.parse(event.data as string).kind);
+        if (kinds.at(-1) === "lease") {
+          ws.removeEventListener("message", receive);
+          resolve(kinds);
+        }
+      };
+      ws.addEventListener("message", receive);
+    });
+    ws.send(JSON.stringify({ kind: "renew" }));
+    expect(await renewed).toEqual(["directory-changed", "lease"]);
+    const idle = message(ws);
+    ws.send(JSON.stringify({ kind: "renew" }));
+    expect((await idle).kind).toBe("lease");
+    ws.close();
+  });
   it("publishes one namespace and never discloses the signing private key", async () => {
     const r = await post(routes.config, {});
     const c = (await r.json()) as Record<string, unknown>;

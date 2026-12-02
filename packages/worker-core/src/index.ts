@@ -150,6 +150,10 @@ export async function roomCall(
     }),
   );
 }
+// The mutation is committed. A missed hint is recovered on lease renewal or reconnect.
+export async function notifyDirectory(env: CoreEnv, host: string) {
+  await roomCall(env, host, "/directory-changed", {}).catch(() => {});
+}
 async function rateLimit(
   request: Request,
   env: CoreEnv,
@@ -503,6 +507,7 @@ export async function handleCore(
             if (exists)
               throw new APIError("DUPLICATE_PAIRING", "配对申请已存在", 409);
             await db.insert(pairings).values(entry);
+            await notifyDirectory(env, host.id);
             result = json(entry);
             break;
           }

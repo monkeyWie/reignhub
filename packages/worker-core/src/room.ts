@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import {
   APIError,
@@ -21,6 +21,7 @@ interface SocketState {
   peer: string;
   generation: string;
   closed: boolean;
+  directoryRevision?: string;
   holder?: string;
   usageUntil?: number;
   grant: string;
@@ -164,9 +165,33 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
   private async decision(
     s: Pick<SocketState, "device" | "host" | "role">,
     operation: "connect" | "renew" | "relay",
-  ): Promise<Decision> {
+  ): Promise<Decision & { directoryRevision?: string }> {
     const { device, host } = await this.identities(s.device, s.host);
-    return this.policy.admit(this.env, device, host, operation, s.role);
+    const decision = await this.policy.admit(
+      this.env,
+      device,
+      host,
+      operation,
+      s.role,
+    );
+    if (s.role === "host" && operation !== "relay") {
+      const now = Math.floor(Date.now() / 1000);
+      if (now - host.seen >= 300) {
+        await drizzle(this.env.DB)
+          .update(devices)
+          .set({ seen: now })
+          .where(and(eq(devices.id, host.id), lte(devices.seen, now - 300)));
+      }
+      return {
+        ...decision,
+        directoryRevision: JSON.stringify([
+          host.directoryRevision,
+          decision.quotaKey,
+          decision.revision,
+        ]),
+      };
+    }
+    return decision;
   }
   async fetch(request: Request): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.handle(request));
@@ -177,6 +202,11 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       if (url.hostname === "room.internal") {
         const input = await body(request);
         if (url.pathname === "/online") return json({ online: !!this.host() });
+        if (url.pathname === "/directory-changed") {
+          const host = this.host();
+          if (host) this.send(host, { kind: "directory-changed" });
+          return json({ ok: true });
+        }
         if (url.pathname === "/account-removed") {
           const host = this.host();
           if (host)
@@ -275,6 +305,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           generation:
             role === "host" ? peer : this.state(currentHost!)!.generation,
           closed: false,
+          directoryRevision: decision.directoryRevision,
           grant: grant.ticket,
           expires: grant.expires,
           allowRelay: decision.limits.allowRelay,
@@ -360,6 +391,10 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           state.role,
           decision,
         );
+        if (decision.directoryRevision !== state.directoryRevision) {
+          state.directoryRevision = decision.directoryRevision;
+          this.send(ws, { kind: "directory-changed" });
+        }
         state.grant = next.ticket;
         state.expires = next.expires;
         state.allowRelay = decision.limits.allowRelay;
