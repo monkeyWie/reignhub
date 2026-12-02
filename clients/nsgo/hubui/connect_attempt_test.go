@@ -148,8 +148,8 @@ func TestRetryKeepsStatusPanelAndShowsActualTransportSteps(t *testing.T) {
 	f.steps <- connectivity.Progress{ID: "stun:cf", Stage: "udp", Message: "公共 STUN 节点", Detail: "stun:stun.cloudflare.com:3478 · 并行探测", State: "info"}
 	f.steps <- connectivity.Progress{ID: "stun:self", Stage: "udp", Message: "自建 STUN 节点", Detail: "stun:probe.example.com:26331 · 并行探测", State: "info"}
 	f.steps <- connectivity.Progress{ID: "tcp", Stage: "tcp", Message: "探测 TCP 公网映射", Detail: "probe.example.com:26331", State: "running"}
-	f.steps <- connectivity.Progress{ID: "path", Stage: "relay", Message: "正在使用加密中继", Detail: "wss://reignhub.app/p2p/relay", State: "success"}
-	app.WaitFor("text:wss://reignhub.app/p2p/relay", time.Second)
+	f.steps <- connectivity.Progress{ID: "path", Stage: "relay", Message: "正在使用加密中继", Detail: "wss://reignhub.app/p2p/v2/relay", State: "success"}
+	app.WaitFor("text:wss://reignhub.app/p2p/v2/relay", time.Second)
 	app.Find("text:stun:stun.cloudflare.com:3478 · 并行探测")
 	app.Find("text:stun:probe.example.com:26331 · 并行探测")
 	app.Press("id:copy-connection-log")

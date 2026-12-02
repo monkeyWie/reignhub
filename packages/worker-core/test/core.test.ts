@@ -58,6 +58,40 @@ async function message(ws: WebSocket) {
   );
 }
 describe("device authorization and separated ingress", () => {
+  it("rejects removed HTTP and WebSocket endpoints with a valid credential", async () => {
+    const h = await register(true);
+    for (const path of [
+      "/p2p/devices/presence",
+      "/p2p/pairings/pending",
+      "/p2p/routes",
+      "/p2p/config",
+    ])
+      expect((await post(path, {}, h.token)).status).toBe(404);
+    for (const path of ["/p2p/signal", "/p2p/relay"])
+      expect((await socket(h.id, h.token, "host", path)).status).toBe(404);
+    expect(
+      (await post(routes.directory, {}, (await register()).token)).status,
+    ).toBe(403);
+    const ws = (await socket(h.id, h.token, "host")).webSocket!;
+    ws.accept();
+    expect(await message(ws)).toMatchObject({ kind: "welcome", protocol: 2 });
+    await runInDurableObject(room(bindings, h.id), (_instance, state) => {
+      const [host] = state.getWebSockets("host");
+      const attachment = host.deserializeAttachment();
+      delete attachment.protocol;
+      host.serializeAttachment(attachment);
+    });
+    const closed = new Promise<number>((resolve, reject) => {
+      ws.addEventListener("close", (e) => resolve(e.code), { once: true });
+      ws.addEventListener(
+        "message",
+        () => reject(Error("obsolete lease renewed")),
+        { once: true },
+      );
+    });
+    ws.send(JSON.stringify({ kind: "renew" }));
+    expect(await closed).toBe(1008);
+  });
   it("signals committed pairing requests and repairs a missed hint on renewal", async () => {
     const h = await register(true);
     const c = await register();
@@ -77,8 +111,8 @@ describe("device authorization and separated ingress", () => {
     ).toBe(200);
     expect(await hint).toEqual({ kind: "directory-changed" });
     expect(
-      await (await post(routes.pending, {}, h.token)).json(),
-    ).toMatchObject([{ id }]);
+      await (await post(routes.directory, {}, h.token)).json(),
+    ).toMatchObject({ pending: [{ id }], accountPeers: [] });
 
     // A committed request can outlive the Worker that was about to notify the room.
     await bindings.DB.prepare(
@@ -115,7 +149,7 @@ describe("device authorization and separated ingress", () => {
   it("publishes one namespace and never discloses the signing private key", async () => {
     const r = await post(routes.config, {});
     const c = (await r.json()) as Record<string, unknown>;
-    expect(c.protocol).toBe(1);
+    expect(c.protocol).toBe(2);
     expect(c.selfStun).toEqual(["stun:probe.example:26331"]);
     expect(c.tcpStun).toEqual(["probe.example:26331"]);
     expect(c.grantPublicKey).toBeTruthy();
@@ -249,7 +283,7 @@ describe("device authorization and separated ingress", () => {
     ).toBe(401);
     expect(
       (
-        await SELF.fetch("https://reignhub.test/p2p/config", {
+        await SELF.fetch("https://reignhub.test/p2p/v2/config", {
           headers: { Origin: "https://evil.test" },
         })
       ).status,

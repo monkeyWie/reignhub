@@ -13,7 +13,7 @@ import (
 )
 
 func TestLateReplyToClosedControllerDoesNotDisconnectHost(t *testing.T) {
-	for _, route := range []string{"/p2p/signal", "/p2p/relay"} {
+	for _, route := range []string{"/p2p/v2/signal", "/p2p/v2/relay"} {
 		t.Run(route, func(t *testing.T) {
 			server := New("token")
 			httpServer := httptest.NewServer(server)
@@ -31,27 +31,27 @@ func TestLateReplyToClosedControllerDoesNotDisconnectHost(t *testing.T) {
 				t.Cleanup(func() { ws.CloseNow() })
 				if _, raw, err := ws.Read(ctx); err != nil {
 					t.Fatal(err)
-				} else if path == "/p2p/signal" && role == "host" {
+				} else if path == "/p2p/v2/signal" && role == "host" {
 					var frame Frame
 					_ = json.Unmarshal(raw, &frame)
 					hostPeer = frame.Peer
 				}
 				return ws
 			}
-			signal := dial("/p2p/signal", "host")
+			signal := dial("/p2p/v2/signal", "host")
 			sender := signal
-			if route == "/p2p/relay" {
+			if route == "/p2p/v2/relay" {
 				sender = dial(route, "host")
 			}
 			// Reproduce a response already addressed to a controller whose
 			// transport has closed, before its route has been cleaned up.
-			dead := dial("/p2p/signal", "client")
+			dead := dial("/p2p/v2/signal", "client")
 			dead.CloseNow()
 			server.mu.Lock()
 			server.rooms[host].clients["stale"] = &connection{ws: dead}
 			server.mu.Unlock()
 			kind := "signal"
-			if route == "/p2p/relay" {
+			if route == "/p2p/v2/relay" {
 				kind = "data"
 			}
 			raw, _ := json.Marshal(Frame{Peer: "stale", Kind: kind})
@@ -59,7 +59,7 @@ func TestLateReplyToClosedControllerDoesNotDisconnectHost(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The same host must still accept a new controller and route data.
-			client := dial("/p2p/signal", "client")
+			client := dial("/p2p/v2/signal", "client")
 			raw, _ = json.Marshal(Frame{Kind: "hello", Body: []byte("ready")})
 			if err := client.Write(ctx, websocket.MessageText, raw); err != nil {
 				t.Fatal(err)
@@ -90,7 +90,7 @@ func TestHostReplacementCannotRemoveNewRoomAndRenewAcknowledgesController(t *tes
 	host := ID()
 	dial := func(role string) (*websocket.Conn, Frame) {
 		t.Helper()
-		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/signal?id="+host+"&role="+role, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer token"}}})
+		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v2/signal?id="+host+"&role="+role, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer token"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +130,7 @@ func TestHostReplacementCannotRemoveNewRoomAndRenewAcknowledgesController(t *tes
 		t.Fatal("new host lost its controller lease", err)
 	}
 	// Relay attachment must bind the exact live signal peer, even for the host.
-	data, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/relay?id="+host+"&role=host&peer="+welcome.Peer, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer token"}}})
+	data, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v2/relay?id="+host+"&role=host&peer="+welcome.Peer, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer token"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestHostReplacementCannotRemoveNewRoomAndRenewAcknowledgesController(t *tes
 	if _, _, err = data.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
-	next, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/relay?id="+host+"&role=host&peer="+welcome.Peer, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer token"}}})
+	next, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v2/relay?id="+host+"&role=host&peer="+welcome.Peer, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer token"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,12 +11,12 @@ import (
 
 // A single pending wake per read retains changes that arrive during a snapshot.
 type hostDirectory struct {
-	online                          atomic.Bool
-	pairings, presence, revocations chan struct{}
+	online                atomic.Bool
+	snapshot, revocations chan struct{}
 }
 
 func newHostDirectory() *hostDirectory {
-	return &hostDirectory{pairings: make(chan struct{}, 1), presence: make(chan struct{}, 1), revocations: make(chan struct{}, 1)}
+	return &hostDirectory{snapshot: make(chan struct{}, 1), revocations: make(chan struct{}, 1)}
 }
 
 func wakeDirectory(ch chan struct{}) {
@@ -27,8 +27,7 @@ func wakeDirectory(ch chan struct{}) {
 }
 
 func (d *hostDirectory) refresh() {
-	wakeDirectory(d.presence)
-	wakeDirectory(d.pairings)
+	wakeDirectory(d.snapshot)
 }
 
 func (d *hostDirectory) signal(online bool) {
@@ -37,8 +36,7 @@ func (d *hostDirectory) signal(online bool) {
 }
 
 func (d *hostDirectory) start(ctx context.Context, m *Manager, group *sync.WaitGroup) {
-	group.Go(func() { syncOnChange(ctx, d.presence, m.syncPresence) })
-	group.Go(func() { syncOnChange(ctx, d.pairings, m.syncPairings) })
+	group.Go(func() { syncOnChange(ctx, d.snapshot, m.syncDirectory) })
 	group.Go(func() { syncOnChange(ctx, d.revocations, m.syncRevocations) })
 	wakeDirectory(d.revocations)
 	d.refresh()

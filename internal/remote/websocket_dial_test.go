@@ -18,7 +18,7 @@ import (
 func TestRelayUpgradeRecoversFromOneAbortedConnection(t *testing.T) {
 	var signals, relays atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/p2p/relay" {
+		if r.URL.Path == "/p2p/v2/relay" {
 			if relays.Add(1) == 1 {
 				conn, _, err := w.(http.Hijacker).Hijack()
 				if err == nil {
@@ -34,7 +34,7 @@ func TestRelayUpgradeRecoversFromOneAbortedConnection(t *testing.T) {
 			return
 		}
 		defer ws.CloseNow()
-		if ws.Write(r.Context(), websocket.MessageText, []byte(`{"kind":"welcome","peer":"peer","protocol":1,"allowRelay":true}`)) != nil {
+		if ws.Write(r.Context(), websocket.MessageText, []byte(`{"kind":"welcome","peer":"peer","protocol":2,"allowRelay":true}`)) != nil {
 			return
 		}
 		_, _, _ = ws.Read(r.Context())

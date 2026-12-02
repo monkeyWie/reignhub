@@ -112,7 +112,7 @@ export async function smokeSite(origin: string) {
         `Missing localized architecture diagram: ${path}`,
       );
     assert.ok(
-      !html.includes("/v2/"),
+      !/(?<!\/p2p)\/v2\//.test(html),
       `Internal migration history in public content: ${path}`,
     );
     visited.add(path);

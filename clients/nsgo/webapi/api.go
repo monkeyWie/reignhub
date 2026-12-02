@@ -106,7 +106,7 @@ func (a *API) loadIdentity(ctx context.Context, service, name string) (Object, e
 	if v != nil {
 		i := clone(obj(v))
 		if name != "" && name != str(i, "name") {
-			if _, e = post(ctx, service, str(i, "token"), "/p2p/devices/presence", Object{"name": name}); e != nil {
+			if _, e = post(ctx, service, str(i, "token"), "/p2p/v2/devices/profile", Object{"name": name}); e != nil {
 				return nil, e
 			}
 			i["name"] = name
@@ -129,7 +129,7 @@ func (a *API) loadIdentity(ctx context.Context, service, name string) (Object, e
 		return nil, e
 	}
 	pub := hex.EncodeToString(k.PublicKey().Bytes())
-	r, e := post(ctx, service, "", "/p2p/devices/register", Object{"name": name, "public": pub, "isHost": false})
+	r, e := post(ctx, service, "", "/p2p/v2/devices/register", Object{"name": name, "public": pub, "isHost": false})
 	if e != nil {
 		return nil, e
 	}
@@ -182,7 +182,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 				break
 			}
 		}
-		r, e = post(ctx, service, token, "/p2p/devices/resolve", Object{"connectionId": p["code"], "accountAccess": accountAccess})
+		r, e = post(ctx, service, token, "/p2p/v2/devices/resolve", Object{"connectionId": p["code"], "accountAccess": accountAccess})
 		if e != nil {
 			return nil, e
 		}
@@ -256,7 +256,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		if _, e = post(ctx, service, token, "/p2p/pairings/request", Object{"id": request, "host": d["id"], "envelope": envelope}); e != nil {
+		if _, e = post(ctx, service, token, "/p2p/v2/pairings/request", Object{"id": request, "host": d["id"], "envelope": envelope}); e != nil {
 			return nil, e
 		}
 		approvalCtx, stopApproval := context.WithTimeout(ctx, connectivity.ApprovalTimeout)
@@ -266,7 +266,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 			if !a.current(id, g) {
 				return nil, errors.New("连接已取消")
 			}
-			result, e = post(approvalCtx, service, token, "/p2p/pairings/result", Object{"id": request})
+			result, e = post(approvalCtx, service, token, "/p2p/v2/pairings/result", Object{"id": request})
 			if e != nil {
 				return nil, e
 			}
@@ -303,7 +303,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 	// Serialize it with publication, disconnect and forgetting this environment.
 	published := false
 	fetch := func(refresh context.Context) (relay.Routes, error) {
-		result, err := post(refresh, service, token, "/p2p/routes", Object{"host": hostID})
+		result, err := post(refresh, service, token, "/p2p/v2/routes", Object{"host": hostID})
 		var fresh relay.Routes
 		if err != nil {
 			return fresh, err
@@ -339,7 +339,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 			// local STUN settings; independent relay connections never wait for HTTP.
 			go func() {
 				defer close(ready)
-				next, err := post(ctx, service, "", "/p2p/config", Object{})
+				next, err := post(ctx, service, "", "/p2p/v2/config", Object{})
 				if err == nil {
 					refreshed = browserclient.STUN(next)
 					_ = a.store.Put("network:"+service, Object{"policy": next, "at": time.Now().Unix()})

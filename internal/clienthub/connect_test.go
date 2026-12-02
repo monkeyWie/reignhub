@@ -16,11 +16,11 @@ func TestOfflineHostFailsBeforeRequestingApproval(t *testing.T) {
 	pairRequests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/p2p/devices/register":
+		case "/p2p/v2/devices/register":
 			json.NewEncoder(w).Encode(map[string]any{"id": "controller", "connectionId": "123456", "token": "test"})
-		case "/p2p/devices/resolve":
+		case "/p2p/v2/devices/resolve":
 			json.NewEncoder(w).Encode(map[string]any{"online": false, "device": map[string]any{"id": "host", "connectionId": "654321"}})
-		case "/p2p/pairings/request":
+		case "/p2p/v2/pairings/request":
 			pairRequests++
 			http.Error(w, "must not request approval", 500)
 		default:

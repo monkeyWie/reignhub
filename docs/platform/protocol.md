@@ -1,28 +1,29 @@
 # Current connection protocol
 
-There is no `/v1` or `/v2` fallback. All connectivity endpoints share `/p2p/`.
+The control service accepts connection requests only under `/p2p/v2/`. Update the host, controller and control service together.
 
-| Endpoint                | Purpose                                                                        |
-| ----------------------- | ------------------------------------------------------------------------------ |
-| `/p2p/config`           | Service identity, lease public key, STUN/TCP discovery and login capability    |
-| `/p2p/devices/register` | Register a public key and device kind; return a credential and connection code |
-| `/p2p/devices/presence` | Update name and coarsened last-seen                                            |
-| `/p2p/devices/resolve`  | Resolve connection code; online state is authoritative socket state            |
-| `/p2p/pairings/request` | Submit an encrypted pairing intent                                             |
-| `/p2p/pairings/pending` | Host reads pending intents                                                     |
-| `/p2p/pairings/result`  | Controller reads its own result                                                |
-| `/p2p/pairings/respond` | Host consents or denies; encrypted reply contains pairing key                  |
-| `/p2p/pairings/revoke`  | Host revokes the pairing and closes controller links                           |
-| `/p2p/routes`           | Authenticated role-bound route enrollment and policy refresh                   |
-| `/p2p/signal`           | WebSocket handshake, signaling and lease renewal only                          |
-| `/p2p/node`             | Independent binary WebSocket rendezvous at the assigned Go node                |
-| `/p2p/relay`            | Authorized write-side ingress for encrypted business frames                    |
+| Endpoint                   | Purpose                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------ |
+| `/p2p/v2/config`           | Service identity, lease public key, STUN/TCP discovery and login capability    |
+| `/p2p/v2/devices/register` | Register a public key and device kind; return a credential and connection code |
+| `/p2p/v2/devices/profile`  | Update name and coarsened last-seen                                            |
+| `/p2p/v2/devices/resolve`  | Resolve connection code; online state is authoritative socket state            |
+| `/p2p/v2/pairings/request` | Submit an encrypted pairing intent                                             |
+| `/p2p/v2/devices/status`   | Read availability for authorized hosts in one batch                            |
+| `/p2p/v2/host/directory`   | Host reads pending intents and account-authorized controllers                  |
+| `/p2p/v2/pairings/result`  | Controller reads its own result                                                |
+| `/p2p/v2/pairings/respond` | Host consents or denies; encrypted reply contains pairing key                  |
+| `/p2p/v2/pairings/revoke`  | Host revokes the pairing and closes controller links                           |
+| `/p2p/v2/routes`           | Authenticated role-bound route enrollment and policy refresh                   |
+| `/p2p/v2/signal`           | WebSocket handshake, signaling and lease renewal only                          |
+| `/p2p/node`                | Independent binary WebSocket rendezvous at the assigned Go node                |
+| `/p2p/v2/relay`            | Authorized write-side ingress for encrypted business frames                    |
 
 JSON HTTP endpoints use POST (config also accepts GET). Identity tokens are opaque random bearer credentials. Browser WebSocket authentication uses subprotocols `reign.p2p` and `auth.<base64url(token)>`. Tokens are never placed in query strings.
 
-The signal welcome assigns a peer, protocol `1`, `allowRelay` and a short signed grant. `allowRelay` permits the WebSocket data path. A sender attaches an authorized WebSocket relay socket with its signal peer. WebSocket business frames arriving on that relay are delivered to the recipient's signal socket, keeping a single read stream and peer namespace. Native relay connections carry data in both directions.
+The signal welcome assigns a peer, protocol `2`, `allowRelay` and a short signed grant. `allowRelay` permits the WebSocket data path. A sender attaches an authorized WebSocket relay socket with its signal peer. WebSocket business frames arriving on that relay are delivered to the recipient's signal socket, keeping a single read stream and peer namespace. Native relay connections carry data in both directions.
 
-After committing a pairing request, the service sends a server-originated `directory-changed` frame with no peer ID on the host signal socket. The host reconciles pending pairings and account access on connection and on notification. The notification carries no grant or pairing payload. Each snapshot has one reader and coalesces concurrent notifications. A failed read retries with bounded backoff. A healthy idle host makes no periodic HTTP request to either directory endpoint. While signaling is disconnected, the host also checks the HTTP directory every 30 seconds so existing independent paths can observe revocations. The host expires pending approvals locally at the service deadline.
+After committing a pairing request, the service sends a server-originated `directory-changed` frame with no peer ID on the host signal socket. The host reconciles pending pairings and account access on connection and on notification. The notification carries no grant or pairing payload. A single reader coalesces notifications and fetches both lists in one authenticated request. A failed read retries with bounded backoff. A healthy idle host makes no periodic HTTP request to the directory endpoint. While signaling is disconnected, the host also checks the HTTP directory every 30 seconds so existing independent paths can observe revocations. The host expires pending approvals locally at the service deadline.
 
 The account service wakes the host when an account binding needs acknowledgment and pushes removals immediately. Worker signal renewal compares the committed directory revision and current admission policy with the previous lease. A change triggers a snapshot even when notification delivery failed after a database commit. Online presence follows the host signal socket, and the service coarsens stored last-seen updates to five minutes.
 
@@ -38,13 +39,13 @@ Lease format is `base64url(JSON).base64url(Ed25519 signature)` signed over `reig
 
 The hosted account service advertises login methods in the browser account response and in authenticated device status. Email codes create a verified account or sign in an existing one. Email/password signs in existing credentials. OAuth providers link to the same verified email identity. Native devices post to `/api/account/device-email/{send,verify,password}` or start a `/api/account/device-login/start` request naming a configured social provider. The system browser signs in and asks the user to confirm the device code. The initiating device polls with its original credential and request ID. Browser sessions stay in the browser. Self-hosted services are account-free.
 
-An account-enabled control may return an opaque `accountBinding` from authenticated device resolution. Both endpoints opt in with `accountAccess: true`. An authenticated host presence response lists its account-authorized controllers and their public keys. Each endpoint derives its connection key locally from X25519 and HKDF with context `reignhub/account/link/<binding>`. The host acknowledges installation before the first handshake. The control pushes removals to the host and a successful presence response reconciles missed notifications. Hosts retain account keys in memory and restore them only after reconciling membership. Manual pairing remains independently revocable. A host isolated from control applies remote revocation when it next receives a notification or reconciliation.
+An account-enabled control may return an opaque `accountBinding` from authenticated device resolution. The controller requests `accountAccess: true` during resolution. The authenticated host directory response lists its account-authorized controllers and their public keys. Each endpoint derives its connection key locally from X25519 and HKDF with context `reignhub/account/link/<binding>`. The host acknowledges installation before the first handshake. The control pushes removals to the host and a successful directory read reconciles missed notifications. Hosts retain account keys in memory and restore them only after reconciling membership. Manual pairing remains independently revocable. A host isolated from control applies remote revocation when it next receives a notification or reconciliation.
 
 Both native peers advertise the `native` and `quic` capabilities in the encrypted hello. The host responds with their intersection. Native direct paths prefer QUIC over a UDP ICE candidate pair, then authenticated TCP. ICE credentials and candidates travel in encrypted signals. Direct QUIC uses mutually pinned TLS 1.3 identities derived from the fresh pairing session. Peers without native negotiation retain WebRTC and authorized WebSocket relay. A healthy direct session can survive signaling loss while its authorization remains valid.
 
 A paired native controller races saved direct addresses, its assigned Go node and online signaling. It verifies the pairing secret and completes an encrypted network RPC. An authenticated `peer.select` request binds the chosen peer to an increasing generation in the logical connection carried by the hello. New requests use the selected peer. Pending replies drain on the original peer. Relay-only mode omits direct candidates. Browsers race the control WebSocket relay, the assigned Go WSS relay and WebRTC negotiation through either reachable service. Paired browsers store their own enrollment in IndexedDB. The first verified peer serves requests immediately. Healthy P2P peers take precedence. Peers in the same class compete on smoothed end-to-end network RPC time, with a switching margin of 20% and at least 12 ms. Two failed health probes allow a healthy relay to take over. Probes run on path changes, timeouts and periodic active use.
 
-Go and Worker accept authenticated `POST /p2p/routes` with the target host ID. The reply includes a scoped connection grant and, when permitted, a pinned node endpoint and a membership key bound to service namespace, operator issuer, host, device and role. Only control and node hold the parent credential. A private self-hosted grant carries the `offline` scope and zero expiry. Access still requires the current host pairing secret on every connection. The host checks local authorization at dispatch and before sending results. Local revocation disconnects the controller and persists its pairing generation for conditional notification when control returns.
+Go and Worker accept authenticated `POST /p2p/v2/routes` with the target host ID. The reply includes a scoped connection grant and, when permitted, a pinned node endpoint and a membership key bound to service namespace, operator issuer, host, device and role. Only control and node hold the parent credential. A private self-hosted grant carries the `offline` scope and zero expiry. Access still requires the current host pairing secret on every connection. The host checks local authorization at dispatch and before sending results. Local revocation disconnects the controller and persists its pairing generation for conditional notification when control returns.
 
 The Go node listens for QUIC and TLS/TCP using ALPN `reign-native/2`. A host registers once per assigned node. New admissions prove possession against a fresh node challenge. The node delivers controller invitations to that registration and pairs each controller with an independently authenticated host leg. TCP, QUIC and WebSocket legs can be mixed. The Go listener accepts binary WebSocket records at `/p2p/node` with subprotocol `reign.node.v2`. A browser-origin socket can present only a controller role. On WSS the client verifies an Ed25519 signature covering its fresh challenge with the enrolled node pin before sending its membership proof. A reverse proxy may terminate public TLS. The service WebSocket bearer credential is scoped to its own origin. The node forwards opaque records. An operator-managed membership additionally pins the service grant issuer and requires a current, role-bound relay grant on each leg. The node consumes renewals on lane 2 and closes an expired leg. The host independently verifies the controller’s device key. Managed grants refresh over HTTPS or the configured HTTP service origin. Signal socket availability does not gate renewal.
 
@@ -56,10 +57,10 @@ The host advertises a persistent listener in encrypted pairing and native hello 
 
 Native records contain a one-byte lane, a big-endian uint16 body length and at most 32 KiB of payload. QUIC opens two bidirectional streams in order, each prefixed by its one-byte lane index. Lane 0 carries control and ordinary messages, lane 1 carries bulk data. TLS/TCP multiplexes both record types on one stream. Application payloads retain their authenticated device-to-device chunk framing. Progressive transcript responses between negotiated native peers carry a per-request sequence starting at 1, including the final success. The receiving inbox withholds out-of-order fragments within its existing byte and count limits.
 
-## Encrypted RPC version 3
+## Encrypted RPC version 4
 
-The encrypted hello contains `rpc: 3`. Both endpoints require this version;
-there is no fallback to older framing. The service welcome protocol remains 1
+The encrypted hello contains `rpc: 4`. Both endpoints require this version;
+there is no fallback to older framing. The service welcome carries protocol 2
 because the service forwards opaque encrypted frames and does not parse RPCs.
 
 Each encrypted chunk is `{r, id, i, n, e, s, b}`: RPC request ID, transfer ID,

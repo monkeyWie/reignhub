@@ -40,6 +40,6 @@ docker compose -f deploy/service/compose.yaml up -d --build
 
 ## 安装与升级
 
-Linux 可使用源码仓库 `deploy/service/` 目录中的 systemd 服务文件。升级时保留 SQLite；复制备份前先停止服务并一并保留 WAL/SHM，或使用 SQLite 备份功能。数据库包含固定的服务 ID、签名密钥、设备元数据、凭据哈希与配对权限，不保存聊天明文。重启后检查 `/healthz`、`/p2p/config` 和实际配对连接。
+Linux 可使用源码仓库 `deploy/service/` 目录中的 systemd 服务文件。升级时保留 SQLite；复制备份前先停止服务并一并保留 WAL/SHM，或使用 SQLite 备份功能。数据库包含固定的服务 ID、签名密钥、设备元数据、凭据哈希与配对权限，不保存聊天明文。重启后检查 `/healthz`、`/p2p/v2/config` 和实际配对连接。
 
 仓库 `deploy/service/README.md` 提供 Docker、Nginx、systemd 和安装脚本详情。直接 `go install` 的源码构建没有自动内嵌 Web 资产，应使用发布二进制或设置 `services.control.webDir` 指向构建好的控制台目录。

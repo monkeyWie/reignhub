@@ -43,7 +43,7 @@ func (l *relayLink) run(ctx context.Context, p Pairing, role, peer string, statu
 		}
 		status.set("connected", "信令已连接，备用中继正在准备；P2P 直连仍可使用")
 		connectivity.Report(ctx, "relay-ready", "后台准备备用中继通道", connectivity.StageTimeout)
-		connectivity.Note(ctx, "relay-endpoint", "relay", "中继服务地址", p.Relay+"/p2p/relay", "info")
+		connectivity.Note(ctx, "relay-endpoint", "relay", "中继服务地址", p.Relay+"/p2p/v2/relay", "info")
 		for attempt := 0; ctx.Err() == nil; attempt++ {
 			if attempt > 0 {
 				timer := time.NewTimer(time.Duration(min(attempt, 10)) * time.Second)

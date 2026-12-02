@@ -153,7 +153,7 @@ func handler(c Config, directory *deviceservice.Server, web http.Handler) http.H
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = io.WriteString(w, `{"deployment":"self-hosted","account":null,"providers":[],"plans":[]}`)
 		case strings.HasPrefix(r.URL.Path, "/p2p/"):
-			if r.URL.Path == "/p2p/relay" && !c.WebSocket {
+			if r.URL.Path == "/p2p/v2/relay" && !c.WebSocket {
 				http.NotFound(w, r)
 				return
 			}

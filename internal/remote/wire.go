@@ -43,7 +43,7 @@ type Options struct {
 	RelayName         string
 	TCPTrace          func(string, ...any) `json:"-"`
 	ICEServers        []webrtc.ICEServer
-	TCPSTUN           []string // TCP STUN host:port endpoints, discovered via /p2p/config
+	TCPSTUN           []string // TCP STUN host:port endpoints, discovered via /p2p/v2/config
 	DisableNative     bool
 	DisableQUIC       bool
 	DisableTCP        bool
@@ -127,7 +127,7 @@ func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Durati
 		return nil, relay.Frame{}, err
 	}
 	u, _ := url.Parse(p.Relay)
-	u.Path = "/p2p/signal"
+	u.Path = "/p2p/v2/signal"
 	q := u.Query()
 	q.Set("role", role)
 	q.Set("id", p.Host)
@@ -151,17 +151,17 @@ func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Durati
 		ws.CloseNow()
 		return nil, relay.Frame{}, errors.New("invalid relay handshake")
 	}
-	if f.Protocol != 1 {
+	if f.Protocol != 2 {
 		ws.CloseNow()
 		return nil, relay.Frame{}, errors.New("unsupported service protocol")
 	}
-	connectivity.Note(ctx, "signal", "signal", "信令连接已建立", u.Scheme+"://"+u.Host+"/p2p/signal", "success")
+	connectivity.Note(ctx, "signal", "signal", "信令连接已建立", u.Scheme+"://"+u.Host+"/p2p/v2/signal", "success")
 	return ws, f, nil
 }
 
 func relayEndpoint(p Pairing, role, peer string) string {
 	u, _ := url.Parse(p.Relay)
-	u.Path = "/p2p/relay"
+	u.Path = "/p2p/v2/relay"
 	q := u.Query()
 	q.Set("id", p.Host)
 	q.Set("role", role)
@@ -749,7 +749,7 @@ func (w *wire) hello(raw []byte) {
 		w.mu.Lock()
 		w.handshakeError = err
 		w.mu.Unlock()
-		w.progress("protocol-mismatch", "handshake", err.Error(), "当前加密 RPC 协议为第 3 版", "warning")
+		w.progress("protocol-mismatch", "handshake", err.Error(), "当前加密 RPC 协议为第 4 版", "warning")
 		w.close()
 		return
 	}

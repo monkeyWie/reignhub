@@ -69,7 +69,7 @@ test("renames existing browser without replacing its pairing credentials and coa
   const service = new Service(old.service, cache);
   service.post = async (path, input, token) => {
     requests++;
-    assert.equal(path, "/p2p/devices/presence");
+    assert.equal(path, "/p2p/v2/devices/profile");
     assert.equal(token, old.token);
     assert.equal(typeof (input as { name: string }).name, "string");
     return { ok: true } as never;

@@ -15,7 +15,7 @@ import (
 
 func TestControllerApprovalOrderAndPersistence(t *testing.T) {
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/p2p/pairings/respond" {
+		if r.Method != http.MethodPost || r.URL.Path != "/p2p/v2/pairings/respond" {
 			http.NotFound(w, r)
 			return
 		}

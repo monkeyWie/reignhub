@@ -1,19 +1,19 @@
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 export const SOCKET_PROTOCOL = "reign.p2p";
 export const routes = {
-  enrollment: "/p2p/routes",
-  config: "/p2p/config",
-  register: "/p2p/devices/register",
-  presence: "/p2p/devices/presence",
-  status: "/p2p/devices/status",
-  resolve: "/p2p/devices/resolve",
-  request: "/p2p/pairings/request",
-  pending: "/p2p/pairings/pending",
-  result: "/p2p/pairings/result",
-  respond: "/p2p/pairings/respond",
-  revoke: "/p2p/pairings/revoke",
-  signal: "/p2p/signal",
-  relay: "/p2p/relay",
+  enrollment: "/p2p/v2/routes",
+  config: "/p2p/v2/config",
+  register: "/p2p/v2/devices/register",
+  profile: "/p2p/v2/devices/profile",
+  status: "/p2p/v2/devices/status",
+  resolve: "/p2p/v2/devices/resolve",
+  request: "/p2p/v2/pairings/request",
+  directory: "/p2p/v2/host/directory",
+  result: "/p2p/v2/pairings/result",
+  respond: "/p2p/v2/pairings/respond",
+  revoke: "/p2p/v2/pairings/revoke",
+  signal: "/p2p/v2/signal",
+  relay: "/p2p/v2/relay",
 } as const;
 export type Role = "host" | "client";
 export type ObjectValue = Record<string, unknown>;

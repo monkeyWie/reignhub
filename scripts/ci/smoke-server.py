@@ -129,10 +129,10 @@ def main():
                 assert gzip.decompress(compressed).startswith(b'\x00asm')
                 with urllib.request.urlopen(base + '/assets/chat/' + manifest['wasm'], timeout=3) as r:
                     assert hashlib.sha256(r.read()).digest() == hashlib.sha256(compressed).digest()
-                req = urllib.request.Request(base + '/p2p/config', data=b'{}', headers={'Content-Type': 'application/json'})
+                req = urllib.request.Request(base + '/p2p/v2/config', data=b'{}', headers={'Content-Type': 'application/json'})
                 with urllib.request.urlopen(req, timeout=3) as r:
                     network = json.load(r)
-                    assert network['protocol'] == 1 and network['selfStun'] and network['tcpStun']
+                    assert network['protocol'] == 2 and network['selfStun'] and network['tcpStun']
                 tcp_host, tcp_port = network['tcpStun'][0].rsplit(':', 1)
                 udp_host, udp_port = network['selfStun'][0].removeprefix('stun:').rsplit(':', 1)
                 check_probes(tcp_host, tcp_port, udp_host, udp_port)

@@ -180,6 +180,8 @@ export async function handleCore(
       plans: [],
     });
   if (!url.pathname.startsWith("/p2p/")) return null;
+  if (!url.pathname.startsWith("/p2p/v2/"))
+    return fail(new APIError("NOT_FOUND", "接口不存在", 404));
   try {
     if (!originAllowed(request, env))
       throw new APIError("ORIGIN_DENIED", "不允许的页面来源", 403);
@@ -361,7 +363,11 @@ export async function handleCore(
             result.headers.set("Cache-Control", "no-store");
             break;
           }
-          case routes.presence: {
+          case routes.profile:
+          case routes.directory: {
+            const directory = url.pathname === routes.directory;
+            if (directory && !device.host)
+              throw new APIError("HOST_REQUIRED", "需要被控设备身份", 403);
             const name =
               typeof input.name === "string" &&
               input.name.length <= 100 &&
@@ -374,13 +380,25 @@ export async function handleCore(
                 .update(devices)
                 .set({ name, seen: now })
                 .where(eq(devices.id, device.id));
-            result = json({
-              ok: true,
-              accountPeers:
-                device.host && input.accountAccess === true
-                  ? await policy.accountPeers?.(env, device.id)
-                  : undefined,
-            });
+            if (!directory) {
+              result = json({ ok: true });
+              break;
+            }
+            const [pending, accountPeers] = await Promise.all([
+              db
+                .select()
+                .from(pairings)
+                .where(
+                  and(
+                    eq(pairings.host, device.id),
+                    eq(pairings.state, "pending"),
+                    gt(pairings.expires, now),
+                  ),
+                )
+                .all(),
+              policy.accountPeers?.(env, device.id),
+            ]);
+            result = json({ pending, accountPeers: accountPeers ?? [] });
             break;
           }
           case routes.status: {
@@ -511,20 +529,6 @@ export async function handleCore(
             result = json(entry);
             break;
           }
-          case routes.pending:
-            result = json(
-              await db
-                .select()
-                .from(pairings)
-                .where(
-                  and(
-                    eq(pairings.host, device.id),
-                    eq(pairings.state, "pending"),
-                    gt(pairings.expires, now),
-                  ),
-                ),
-            );
-            break;
           case routes.result: {
             const entry = await db
               .select()

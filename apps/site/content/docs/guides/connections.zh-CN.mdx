@@ -25,7 +25,7 @@ description: 一个服务地址，自动选择可用的网络路径。
 
 ## HTTPS 与端口
 
-客户端只填服务根地址，例如 `https://reignhub.example.com`，探测器从 `/p2p/config` 自动发现。Cloudflare Worker 提供 HTTPS／WSS。
+客户端只填服务根地址，例如 `https://reignhub.example.com`，探测器从 `/p2p/v2/config` 自动发现。Cloudflare Worker 提供 HTTPS／WSS。
 
 Web 的加密 API、剪贴板和部分连接能力需要安全上下文。公网浏览器应使用 HTTPS；localhost 具有浏览器的开发例外。不要把“HTTP 页面能打开”等同于完整的浏览器远控能力。
 

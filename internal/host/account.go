@@ -14,7 +14,7 @@ type accountPeer struct {
 	key     string
 }
 
-// The authenticated presence reply is authoritative. Never persist account keys
+// The authenticated directory reply is authoritative. Never persist account keys
 // as manual pairings or restore them before the first successful reconciliation.
 func (m *Manager) syncAccountPeers(ctx context.Context, i device.Identity, revision uint64, peers []accountPeer) error {
 	m.mu.Lock()
@@ -62,7 +62,7 @@ func (m *Manager) removeAccountPeer(client, binding string) {
 	m.mu.Lock()
 	m.accountRevision++
 	if m.directory != nil {
-		wakeDirectory(m.directory.presence)
+		m.directory.refresh()
 	}
 	if a, ok := m.accountKeys[client]; !ok || a.Binding != binding {
 		m.mu.Unlock()

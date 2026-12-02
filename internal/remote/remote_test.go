@@ -55,6 +55,19 @@ func waitFor(t *testing.T, fn func() bool) {
 	}
 	t.Fatal("condition not reached")
 }
+func TestHostRejectsPreviousEncryptedHello(t *testing.T) {
+	w, err := newWire(t.Context(), nil, relay.ID(), strings.Repeat("ab", 32), true, Options{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	hello, _ := json.Marshal(helloMessage{RPC: 3, ClientNonce: strings.Repeat("ab", 32)})
+	w.hello(hello)
+	if w.ctx.Err() == nil || w.handshakeError == nil || w.crypto != nil {
+		t.Fatal("previous RPC handshake did not close before establishing session keys")
+	}
+}
+
 func TestRelayAndP2P(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -82,7 +95,7 @@ func TestRelayAndP2P(t *testing.T) {
 					fixture.RelayAllowed = func(string, string, string) bool { return false }
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if tc.relayUnavailable && r.URL.Path == "/p2p/relay" {
+					if tc.relayUnavailable && r.URL.Path == "/p2p/v2/relay" {
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(503)
 						_, _ = w.Write([]byte(`{"code":"SERVICE_UNAVAILABLE","message":"中继暂不可用"}`))

@@ -111,7 +111,7 @@ export class Service {
     } else if (i.name !== name) {
       // Rename the same device; keep keys, token and existing authorizations.
       try {
-        await this.post(routes.presence, { name }, i.token, signal);
+        await this.post(routes.profile, { name }, i.token, signal);
         i = { ...i, name };
         await this.cache.identities.put(i);
       } catch {

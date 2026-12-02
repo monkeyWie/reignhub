@@ -34,6 +34,7 @@ type Pairing struct {
 	logical                 string
 }
 type frame struct {
+	Protocol   int    `json:"protocol"`
 	Probe      bool   `json:"probe,omitempty"`
 	AllowRelay bool   `json:"allowRelay"`
 	Peer       string `json:"peer"`
@@ -116,7 +117,7 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 	if e != nil || u.User != nil || u.Host == "" || u.Scheme != "wss" && !(u.Scheme == "ws" && CleartextAllowed(u.Hostname())) || ke != nil || len(rawKey) != 32 || len(p.Host) < 16 || p.Token == "" {
 		return nil, errors.New("无效或不安全的配对信息")
 	}
-	u.Path = "/p2p/signal"
+	u.Path = "/p2p/v2/signal"
 	u.RawQuery = url.Values{"id": {p.Host}, "role": {"client"}}.Encode()
 	connectivity.Report(ctx, "signal", "正在建立信令连接", connectivity.StageTimeout)
 	connectivity.Note(ctx, "signal-endpoint", "signal", "信令服务地址", u.Scheme+"://"+u.Host+u.Path, "info")
@@ -133,7 +134,7 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 		return nil, e
 	}
 	if welcome.AllowRelay && !p.directOnly {
-		u.Path = "/p2p/relay"
+		u.Path = "/p2p/v2/relay"
 		q := u.Query()
 		q.Set("peer", c.id)
 		u.RawQuery = q.Encode()
@@ -374,7 +375,7 @@ func openSocketOnce(ctx context.Context, endpoint, token string) (*websocket.Con
 	}
 	ws.SetReadLimit(2 << 20)
 	_, raw, err := ws.Read(ctx)
-	if err == nil && (json.Unmarshal(raw, &f) != nil || f.Kind != "welcome" || len(f.Peer) != 32) {
+	if err == nil && (json.Unmarshal(raw, &f) != nil || f.Kind != "welcome" || f.Protocol != 2 || len(f.Peer) != 32) {
 		err = errors.New("无效服务握手")
 	}
 	if err != nil {
@@ -579,7 +580,7 @@ func (c *Client) handleFrame(f frame) {
 			return
 		}
 		if hello.RPC != transport.Version {
-			c.note("protocol-mismatch", "handshake", "设备协议版本不一致，请同时更新控制端和被控端", "当前加密 RPC 协议为第 3 版", "warning")
+			c.note("protocol-mismatch", "handshake", "设备协议版本不一致，请同时更新控制端和被控端", "当前加密 RPC 协议为第 4 版", "warning")
 			c.Close()
 			return
 		}

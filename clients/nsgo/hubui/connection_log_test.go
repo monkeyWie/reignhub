@@ -13,7 +13,7 @@ func TestConnectionDiagnosticsKeepTransitionsAndRedactSecrets(t *testing.T) {
 	s := &State{ctx: t.Context(), api: newDemoAPI(), connections: map[string]*connectionHealth{}, devices: []Object{{"id": "test", "connected": true, "service": "https://user:secret@example.test/?token=hidden"}}}
 	a := &connectAttempt{params: Object{"password": "do-not-export", "public": "private-pairing-material", "service": "https://example.test/?key=private"}}
 	for _, state := range []string{"running", "success", "warning"} {
-		a.record(connectivity.Progress{ID: "same", Stage: "relay", Message: state, Detail: "wss://example.test/p2p/relay?token=hidden", State: state})
+		a.record(connectivity.Progress{ID: "same", Stage: "relay", Message: state, Detail: "wss://example.test/p2p/v2/relay?token=hidden", State: state})
 	}
 	if len(a.events) != 3 || len(a.steps) != 1 {
 		t.Fatal("lost transitions or duplicated timeline")

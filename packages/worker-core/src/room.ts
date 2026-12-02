@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 import {
   APIError,
   PROTOCOL,
+  routes,
   SOCKET_PROTOCOL,
   type Frame,
   type Role,
@@ -14,6 +15,7 @@ import { id, issueGrant } from "./crypto";
 import { unrestricted, type CoreEnv, type Policy } from "./types";
 import { body, canAccess, fail, json } from "./index";
 interface SocketState {
+  protocol: number;
   role: Role;
   route: "signal" | "relay";
   device: string;
@@ -34,6 +36,13 @@ interface SocketState {
 const enc = new TextEncoder();
 export class ReignHubRoom extends DurableObject<CoreEnv> {
   protected policy: Policy = unrestricted;
+  constructor(ctx: DurableObjectState, env: CoreEnv) {
+    super(ctx, env);
+    for (const ws of ctx.getWebSockets()) {
+      if (this.state(ws)?.protocol !== PROTOCOL)
+        ws.close(1008, "unsupported protocol");
+    }
+  }
   private state(ws: WebSocket): SocketState | null {
     return ws.deserializeAttachment() as SocketState | null;
   }
@@ -44,7 +53,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
     return this.ctx.getWebSockets(route).filter((ws) => {
       const s = this.state(ws);
       return (
-        s &&
+        s?.protocol === PROTOCOL &&
         !s.closed &&
         ws.readyState === WebSocket.OPEN &&
         (!role || s.role === role)
@@ -241,10 +250,12 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
         }
         return json({ code: "NOT_FOUND" }, 404);
       }
+      if (url.pathname !== routes.signal && url.pathname !== routes.relay)
+        throw new APIError("NOT_FOUND", "接口不存在", 404);
       const role = url.searchParams.get("role") as Role;
       const hostID = url.searchParams.get("id")!;
       const deviceID = request.headers.get("x-reignhub-device")!;
-      const relay = url.pathname === "/p2p/relay";
+      const relay = url.pathname === routes.relay;
       const currentHost = this.host();
       let state: SocketState;
       if (relay) {
@@ -297,6 +308,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           decision,
         );
         state = {
+          protocol: PROTOCOL,
           role,
           route: "signal",
           device: deviceID,
@@ -350,7 +362,11 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
     message: string | ArrayBuffer,
   ): Promise<void> {
     const state = this.state(ws);
-    if (!state || state.closed) return;
+    if (state?.protocol !== PROTOCOL) {
+      this.disconnect(ws, 1008, "unsupported protocol");
+      return;
+    }
+    if (state.closed) return;
     try {
       if (
         typeof message !== "string" ||

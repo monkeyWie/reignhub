@@ -36,7 +36,7 @@ Set Worker variables and redeploy:
 EXTERNAL_STUN=["probe.example.com:26331"]
 ```
 
-Clients still configure only the Worker HTTPS URL. `/p2p/config` publishes these endpoints.
+Clients still configure only the Worker HTTPS URL. `/p2p/v2/config` publishes these endpoints.
 
 Put public and self-hosted nodes in the same list. The control service always advertises Cloudflare, Google and Bilibili (`stun.chat.bilibili.com:3478`) for UDP discovery. Omit the list or use `[]` to add no other nodes. A Go control service uses `services.control.stunServers` with the same values and also publishes its local STUN listeners. Browsers have no raw TCP API; TCP probing is primarily for native clients.
 

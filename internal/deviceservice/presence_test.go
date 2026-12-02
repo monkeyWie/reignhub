@@ -46,7 +46,7 @@ func TestBatchPresenceUsesSignalAndRespectsPairing(t *testing.T) {
 	if state := query()[0]; state.Online == nil || *state.Online {
 		t.Fatal("host without signal is online", state)
 	}
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/signal?id="+host.ID+"&role=host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + host.Token}}})
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v2/signal?id="+host.ID+"&role=host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + host.Token}}})
 	if err != nil {
 		t.Fatal(err)
 	}

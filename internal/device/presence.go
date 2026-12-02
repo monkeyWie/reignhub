@@ -53,7 +53,7 @@ func Presence(ctx context.Context, targets []PresenceTarget) []DeviceStatus {
 				}
 				call, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
 				defer cancel()
-				if Post(call, service, targets[batch[0]].Token, "/p2p/devices/status", map[string]any{"hosts": hosts}, &result) != nil {
+				if Post(call, service, targets[batch[0]].Token, "/p2p/v2/devices/status", map[string]any{"hosts": hosts}, &result) != nil {
 					return
 				}
 				byHost := map[string]DeviceStatus{}

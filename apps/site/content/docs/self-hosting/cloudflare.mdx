@@ -35,7 +35,7 @@ Check the service:
 
 ```sh
 curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/healthz
-curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/p2p/config
+curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/p2p/v2/config
 ```
 
 Health should succeed and config should contain connection capabilities and the signing identity. Open the same-origin `/chat` page and set the Worker root URL in native clients.

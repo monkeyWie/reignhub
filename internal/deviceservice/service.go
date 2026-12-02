@@ -217,6 +217,10 @@ func (s *Server) allow(k string, limit int) bool {
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !strings.HasPrefix(r.URL.Path, "/p2p/v2/") {
+		http.NotFound(w, r)
+		return
+	}
 	origin := r.Header.Get("Origin")
 	if origin != "" {
 		allowed := origin == "http://"+r.Host || origin == "https://"+r.Host
@@ -238,11 +242,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	if r.URL.Path == "/p2p/signal" || r.URL.Path == "/p2p/relay" {
+	if r.URL.Path == "/p2p/v2/signal" || r.URL.Path == "/p2p/v2/relay" {
 		s.relay.ServeHTTP(w, r)
 		return
 	}
-	if r.URL.Path == "/p2p/config" && (r.Method == "GET" || r.Method == "POST") {
+	if r.URL.Path == "/p2p/v2/config" && (r.Method == "GET" || r.Method == "POST") {
 		policy := s.Network
 		if len(policy.SelfSTUN) == 0 {
 			if endpoint := connectivity.STUNURL(r.Host, s.STUNPort); endpoint != "" {
@@ -258,7 +262,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Protocol        int      `json:"protocol"`
 			AccountRequired bool     `json:"accountRequired"`
 			LoginProviders  []string `json:"loginProviders"`
-		}{policy, 1, false, []string{}})
+		}{policy, 2, false, []string{}})
 		return
 	}
 	if r.Method != "POST" {
@@ -298,7 +302,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.nextCleanup = now + 60
 	}
 	write := func(v any) { writeJSON(w, 200, v) }
-	if r.URL.Path == "/p2p/devices/register" {
+	if r.URL.Path == "/p2p/v2/devices/register" {
 		var count int64
 		if s.DB.Model(&Device{}).Count(&count).Error != nil {
 			apiError(w, "database unavailable", 503)
@@ -366,7 +370,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch r.URL.Path {
-	case "/p2p/routes":
+	case "/p2p/v2/routes":
 		if (r.Header.Get("Origin") != "" && id == in.Host) || !validID(in.Host) || !s.CanAccess(id, in.Host) {
 			apiError(w, "permission denied", 403)
 			return
@@ -382,7 +386,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		write(relay.Routes{Grant: ticket, Node: s.relay.Enroll(s.ServiceID, in.Host, id, role, r.Host, s.nativeKey)})
-	case "/p2p/devices/presence":
+	case "/p2p/v2/devices/profile", "/p2p/v2/host/directory":
+		directory := r.URL.Path == "/p2p/v2/host/directory"
+		if directory && !me.Host {
+			apiError(w, "host required", 403)
+			return
+		}
 		name := me.Name
 		if in.Name != "" && len(in.Name) <= 100 {
 			name = in.Name
@@ -394,8 +403,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		write(map[string]bool{"ok": true})
-	case "/p2p/devices/status":
+		if !directory {
+			write(map[string]bool{"ok": true})
+			return
+		}
+		out := []Pair{}
+		if err := s.DB.Where("host = ? AND state = ? AND expires > ?", id, "pending", now).Order("expires, id").Find(&out).Error; err != nil {
+			apiError(w, "database unavailable", 503)
+			return
+		}
+		write(map[string]any{"pending": out, "accountPeers": []any{}})
+	case "/p2p/v2/devices/status":
 		if len(in.Hosts) > 50 {
 			apiError(w, "at most 50 hosts", http.StatusBadRequest)
 			return
@@ -435,7 +453,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = append(out, item)
 		}
 		write(map[string]any{"devices": out})
-	case "/p2p/devices/resolve":
+	case "/p2p/v2/devices/resolve":
 		code := strings.ReplaceAll(strings.ReplaceAll(in.ConnectionID, " ", ""), "-", "")
 		var d Device
 		if s.DB.First(&d, "connection_id = ? AND host = ?", code, true).Error != nil {
@@ -446,7 +464,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		write(map[string]any{"device": d, "online": s.relay.Online(d.ID)})
 
-	case "/p2p/pairings/request":
+	case "/p2p/v2/pairings/request":
 		var host Device
 		err := s.DB.First(&host, "id = ?", in.Host).Error
 		if err != nil || !host.Host || len(in.Envelope) > 32000 || !validID(in.Host) || !validID(in.ID) {
@@ -474,21 +492,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		changedHost = host.ID
 		write(p)
-	case "/p2p/pairings/pending":
-		out := []Pair{}
-		if err := s.DB.Where("host = ? AND state = ? AND expires > ?", id, "pending", now).Order("expires, id").Find(&out).Error; err != nil {
-			apiError(w, "database unavailable", 503)
-			return
-		}
-		write(out)
-	case "/p2p/pairings/result":
+	case "/p2p/v2/pairings/result":
 		var p Pair
 		if s.DB.First(&p, "id = ? AND client = ? AND expires > ?", in.ID, id, now).Error != nil {
 			apiError(w, "pairing expired", 404)
 			return
 		}
 		write(p)
-	case "/p2p/pairings/respond":
+	case "/p2p/v2/pairings/respond":
 		var p Pair
 		if s.DB.First(&p, "id = ? AND host = ? AND state = ? AND expires > ?", in.ID, id, "pending", now).Error != nil {
 			apiError(w, "request unavailable", 409)
@@ -517,7 +528,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(p)
-	case "/p2p/pairings/revoke":
+	case "/p2p/v2/pairings/revoke":
 		q := s.DB.Where("host = ? AND client = ?", id, in.Client)
 		if in.Pairing != "" {
 			q = q.Where("pairing = ?", in.Pairing)

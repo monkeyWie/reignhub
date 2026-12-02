@@ -25,22 +25,20 @@ func TestDirectoryIdleRetryAndReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer service.Close()
-	var presence, pending atomic.Int32
+	var snapshots atomic.Int32
 	var failNext, blockSignal atomic.Bool
 	type connectionKey struct{}
 	signals := make(chan net.Conn, 4)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/p2p/signal":
+		case "/p2p/v2/signal":
 			if blockSignal.Load() {
 				http.Error(w, "offline", 503)
 				return
 			}
 			signals <- r.Context().Value(connectionKey{}).(net.Conn)
-		case "/p2p/devices/presence":
-			presence.Add(1)
-		case "/p2p/pairings/pending":
-			pending.Add(1)
+		case "/p2p/v2/host/directory":
+			snapshots.Add(1)
 			if failNext.Swap(false) {
 				http.Error(w, "fixture", 503)
 				return
@@ -64,7 +62,7 @@ func TestDirectoryIdleRetryAndReconnect(t *testing.T) {
 	go func() { defer close(done); manager.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	eventually(t, func() bool {
-		return manager.Network().State == "connected" && presence.Load() > 0 && pending.Load() > 0
+		return manager.Network().State == "connected" && snapshots.Load() > 0
 	})
 	info := invoke(t, manager, "host.info", nil).(map[string]any)
 	controller, err := device.NewIdentity("Test controller")
@@ -84,10 +82,10 @@ func TestDirectoryIdleRetryAndReconnect(t *testing.T) {
 	holds := func() int {
 		return len(invoke(t, manager, "host.info", nil).(map[string]any)["pending"].([]map[string]any))
 	}
-	p, q := presence.Load(), pending.Load()
+	reads := snapshots.Load()
 	time.Sleep(4200 * time.Millisecond)
-	if presence.Load() != p || pending.Load() != q {
-		t.Fatalf("idle HTTP requests: presence +%d, pending +%d", presence.Load()-p, pending.Load()-q)
+	if snapshots.Load() != reads {
+		t.Fatalf("idle directory reads: %d", snapshots.Load()-reads)
 	}
 	request := func() {
 		id := relay.ID()
@@ -95,7 +93,7 @@ func TestDirectoryIdleRetryAndReconnect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = device.Post(ctx, server.URL, controller.Token, "/p2p/pairings/request", map[string]any{"host": info["deviceId"], "id": id, "envelope": envelope}, nil); err != nil {
+		if err = device.Post(ctx, server.URL, controller.Token, "/p2p/v2/pairings/request", map[string]any{"host": info["deviceId"], "id": id, "envelope": envelope}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,9 +102,9 @@ func TestDirectoryIdleRetryAndReconnect(t *testing.T) {
 	eventually(t, func() bool { return holds() == 1 })
 	// Wait for the disconnect reconciliation before creating an offline request.
 	blockSignal.Store(true)
-	before := pending.Load()
+	before := snapshots.Load()
 	(<-signals).Close()
-	eventually(t, func() bool { return pending.Load() > before && manager.Network().State != "connected" })
+	eventually(t, func() bool { return snapshots.Load() > before && manager.Network().State != "connected" })
 	request()
 	blockSignal.Store(false)
 	eventually(t, func() bool { return manager.Network().State == "connected" && holds() == 2 })

@@ -2,6 +2,8 @@ package deviceservice
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -43,6 +45,25 @@ func TestIdentityAndDeviceRouteIsolation(t *testing.T) {
 	h1 := register("host1", true)
 	h2 := register("host2", true)
 	client := register("client", false)
+	var status *device.HTTPError
+	for _, path := range []string{"/p2p/config", "/p2p/routes", "/p2p/devices/presence", "/p2p/pairings/pending"} {
+		err := device.Post(ctx, server.URL, h1.Token, path, map[string]string{}, nil)
+		if !errors.As(err, &status) || status.StatusCode != http.StatusNotFound {
+			t.Fatalf("removed %s returned %v", path, err)
+		}
+	}
+	for _, path := range []string{"/p2p/signal", "/p2p/relay"} {
+		ws, res, err := websocket.Dial(ctx, server.URL+path+"?id="+h1.ID+"&role=host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + h1.Token}}})
+		if ws != nil {
+			ws.CloseNow()
+		}
+		if err == nil || res == nil || res.StatusCode != http.StatusNotFound {
+			t.Fatalf("removed %s accepted or failed unexpectedly: %v", path, err)
+		}
+	}
+	if err := device.Post(ctx, server.URL, client.Token, "/p2p/v2/host/directory", map[string]string{}, nil); !errors.As(err, &status) || status.StatusCode != http.StatusForbidden {
+		t.Fatalf("controller directory access: %v", err)
+	}
 	disk, _ := os.ReadFile(path)
 	if strings.Contains(string(disk), client.Token) || strings.Contains(string(disk), h1.Token) {
 		t.Fatal("raw service token persisted")
@@ -52,7 +73,7 @@ func TestIdentityAndDeviceRouteIsolation(t *testing.T) {
 		t.Fatal("service identity not durable", e)
 	}
 	dial := func(i device.Identity, host, role string) (*websocket.Conn, error) {
-		ws, _, e := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/signal?id="+host+"&role="+role, &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer " + i.Token}}})
+		ws, _, e := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v2/signal?id="+host+"&role="+role, &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer " + i.Token}}})
 		return ws, e
 	}
 	if ws, e := dial(client, h1.ID, "client"); e == nil {
@@ -98,7 +119,7 @@ func TestIdentityAndDeviceRouteIsolation(t *testing.T) {
 	if e != nil || !strings.Contains(string(raw), client.ID) || strings.Contains(string(raw), "forged") {
 		t.Fatalf("untrusted identity forwarded: %s %v", raw, e)
 	}
-	if e = device.Post(ctx, server.URL, h2.Token, "/p2p/pairings/revoke", map[string]string{"client": client.ID}, nil); e != nil {
+	if e = device.Post(ctx, server.URL, h2.Token, "/p2p/v2/pairings/revoke", map[string]string{"client": client.ID}, nil); e != nil {
 		t.Fatal(e)
 	}
 	var grant DeviceGrant
@@ -106,7 +127,7 @@ func TestIdentityAndDeviceRouteIsolation(t *testing.T) {
 	if !still {
 		t.Fatal("another host revoked grant")
 	}
-	if e = device.Post(ctx, server.URL, h1.Token, "/p2p/pairings/revoke", map[string]string{"client": client.ID}, nil); e != nil {
+	if e = device.Post(ctx, server.URL, h1.Token, "/p2p/v2/pairings/revoke", map[string]string{"client": client.ID}, nil); e != nil {
 		t.Fatal(e)
 	}
 	if _, _, e = clientWS.Read(ctx); e == nil {

@@ -365,17 +365,6 @@ func (m *Manager) key(id string) (string, bool) {
 	g, ok := m.state.Grants[id]
 	return g.Key, ok && !g.Revoked && (g.Expires == 0 || g.Expires > time.Now().Unix())
 }
-func (m *Manager) syncPresence(ctx context.Context) error {
-	m.mu.Lock()
-	rev, i := m.accountRevision, m.state.Identity
-	m.mu.Unlock()
-	var presence struct{ AccountPeers []accountPeer }
-	if err := device.Post(ctx, i.Service, i.Token, "/p2p/devices/presence", map[string]any{"name": i.Name, "accountAccess": true}, &presence); err != nil {
-		return err
-	}
-	return m.syncAccountPeers(ctx, i, rev, presence.AccountPeers)
-}
-
 func (m *Manager) syncRevocations(ctx context.Context) error {
 	m.mu.Lock()
 	i := m.state.Identity
@@ -394,16 +383,20 @@ func (m *Manager) syncRevocations(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) syncPairings(ctx context.Context) error {
+func (m *Manager) syncDirectory(ctx context.Context) error {
 	m.mu.Lock()
-	i := m.state.Identity
+	rev, i := m.accountRevision, m.state.Identity
 	m.mu.Unlock()
-	var pairs []deviceservice.Pair
-	if err := device.Post(ctx, i.Service, i.Token, "/p2p/pairings/pending", map[string]any{}, &pairs); err != nil {
+	var snapshot struct {
+		AccountPeers []accountPeer
+		Pending      []deviceservice.Pair
+	}
+	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v2/host/directory", map[string]string{"name": i.Name}, &snapshot); err != nil {
 		return err
 	}
+	err := m.syncAccountPeers(ctx, i, rev, snapshot.AccountPeers)
 	active := map[string]bool{}
-	for _, p := range pairs {
+	for _, p := range snapshot.Pending {
 		active[p.ID] = true
 		m.mu.Lock()
 		_, seen := m.pending[p.ID]
@@ -453,7 +446,7 @@ func (m *Manager) syncPairings(ctx context.Context) error {
 		}
 	}
 	m.mu.Unlock()
-	return nil
+	return err
 }
 func (m *Manager) respond(ctx context.Context, id string, allow bool) error {
 	respondedAt := time.Now()
@@ -497,7 +490,7 @@ func (m *Manager) respond(ctx context.Context, id string, allow bool) error {
 			return e
 		}
 	}
-	if e := device.Post(ctx, i.Service, i.Token, "/p2p/pairings/respond", map[string]any{"id": id, "allow": allow, "reply": reply}, nil); e != nil {
+	if e := device.Post(ctx, i.Service, i.Token, "/p2p/v2/pairings/respond", map[string]any{"id": id, "allow": allow, "reply": reply}, nil); e != nil {
 		return e
 	}
 	m.mu.Lock()
@@ -657,7 +650,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 				return nil, e
 			}
 			if m.directory != nil {
-				wakeDirectory(m.directory.presence)
+				m.directory.refresh()
 			}
 		}
 		return nil, m.cfg.Save()
@@ -857,7 +850,7 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 		reconcile(cachedRoutes)
 		for ctx.Err() == nil {
 			var routes relay.Routes
-			e := device.Post(ctx, i.Service, i.Token, "/p2p/routes", map[string]string{"host": i.ID}, &routes)
+			e := device.Post(ctx, i.Service, i.Token, "/p2p/v2/routes", map[string]string{"host": i.ID}, &routes)
 			if e == nil && ctx.Err() == nil {
 				opts.Credentials.Store(&routes)
 				reconcile(routes)
@@ -898,7 +891,7 @@ func (m *Manager) directAddresses(i device.Identity) []nativepath.Endpoint {
 }
 
 func (m *Manager) notifyRevocation(ctx context.Context, i device.Identity, g Grant) error {
-	if err := device.Post(ctx, i.Service, i.Token, "/p2p/pairings/revoke", map[string]string{"client": g.Client, "pairing": g.Pairing}, nil); err != nil {
+	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v2/pairings/revoke", map[string]string{"client": g.Client, "pairing": g.Pairing}, nil); err != nil {
 		return err
 	}
 	m.mu.Lock()
