@@ -74,7 +74,7 @@ The supplied config starts all three services. Edit the file and restart the pro
 | --- | --- |
 | `control` | Device API, pairing, signaling and Web console on `:26330`. Set `listen`, `database`, `allowedOrigins`, `webDir` or `tls` as needed. |
 | `stun` | UDP and TCP on `:26331`. Set `listen` or `publicAddress` once to share them. Each of `udp` and `tcp` can override the shared address or set `enable: false`. |
-| `relay` | With local control, an empty group enables WebSocket plus native QUIC and TLS/TCP on `:26332`. Set `websocket` to false or set `native.enable` to false to disable a transport. With control disabled, the shared HTTP listener still serves `/p2p/node` and `/healthz`. Proxy WSS upgrades to that listener (default port 26330). A standalone relay accepts an optional `database` path for its persistent identity. |
+| `relay` | With local control, an empty group enables WebSocket plus native QUIC and TLS/TCP on `:26332`. Set `websocket` to false or set `native.enable` to false to disable a transport. With control disabled, the shared HTTP listener still serves `/p2p/v2/node` and `/healthz`. Proxy WSS upgrades to that listener (default port 26330). A standalone relay accepts an optional `database` path for its persistent identity. |
 
 For UDP discovery alone use `{"services":{"control":{"enable":false},"stun":{"listen":"0.0.0.0:3478","tcp":{"enable":false}},"relay":{"enable":false}}}`. Listener addresses can specify a network interface, for example `127.0.0.1:26330` or `[::1]:26330`.
 

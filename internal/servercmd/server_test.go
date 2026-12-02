@@ -284,7 +284,7 @@ func TestConfiguredListenersAndRoutes(t *testing.T) {
 			if r.HTTPAddr == nil {
 				return
 			}
-			for path, available := range map[string]bool{"/healthz": true, "/chat/": tc.control, "/api/account": tc.control, "/p2p/v2/config": tc.control, "/p2p/v2/signal": tc.control, "/p2p/v2/relay": tc.control && tc.websocket, "/p2p/node": tc.websocket} {
+			for path, available := range map[string]bool{"/healthz": true, "/chat/": tc.control, "/api/account": tc.control, "/p2p/v2/config": tc.control, "/p2p/v2/signal": tc.control, "/p2p/v2/relay": tc.control && tc.websocket, "/p2p/v2/node": tc.websocket, "/p2p/node": false} {
 				res, err := http.Get("http://" + r.HTTPAddr.String() + path)
 				if err != nil {
 					t.Fatal(err)

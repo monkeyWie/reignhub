@@ -128,7 +128,7 @@ func Start(c Config) (_ *Runtime, err error) {
 func handler(c Config, directory *deviceservice.Server, web http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.URL.Path == "/p2p/node" {
+		if r.URL.Path == "/p2p/v2/node" {
 			if !c.WebSocket {
 				http.NotFound(w, r)
 				return

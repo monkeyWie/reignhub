@@ -260,7 +260,7 @@ describe("device authorization and separated ingress", () => {
       {
         address: "relay.example:26332",
         pin,
-        wss: "wss://relay.example/p2p/node",
+        wss: "wss://relay.example/p2p/v2/node",
       },
     ]);
     for (const addresses of [

@@ -6,7 +6,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-const NodeProtocol = "reign.node.v2"
+const NodeProtocol = "reign.node.v3"
 
 func WebSocketLink(ws *websocket.Conn) *Link {
 	ctx, cancel := context.WithCancel(context.Background())

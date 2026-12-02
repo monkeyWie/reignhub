@@ -103,7 +103,7 @@ func confirmAdmission(ctx context.Context, l *nativepath.Link, proof []byte) err
 	return nil
 }
 func nodeChallenge(req memberRequest, nonce []byte) []byte {
-	return bytes.Join([][]byte{[]byte("reign-node-v2"), []byte(req.Namespace), []byte(req.Op), []byte(req.Peer), []byte(req.Challenge), nonce}, []byte{0})
+	return bytes.Join([][]byte{[]byte("reign-node-v3"), []byte(req.Namespace), []byte(req.Op), []byte(req.Peer), []byte(req.Challenge), nonce}, []byte{0})
 }
 func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secret []byte, signer ed25519.PrivateKey, req memberRequest) {
 	i := req.Invitation

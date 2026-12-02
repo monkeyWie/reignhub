@@ -105,7 +105,7 @@ func TestExternalNativeRelay(t *testing.T) {
 				}
 				check, stop := context.WithTimeout(t.Context(), 3*time.Second)
 				defer stop()
-				link, err := nativepath.DialWebSocket(check, "ws://"+standalone.HTTPAddr.String()+"/p2p/node")
+				link, err := nativepath.DialWebSocket(check, "ws://"+standalone.HTTPAddr.String()+"/p2p/v2/node")
 				if err != nil {
 					t.Fatal(err)
 				}
