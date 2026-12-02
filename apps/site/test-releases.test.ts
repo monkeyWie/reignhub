@@ -245,7 +245,7 @@ test("actual SQLite schema enforces leases and rejects stale lease writers", asy
   db.exec(
     readFileSync(
       new URL(
-        "../../packages/worker-core/migrations/0002_release_cache.sql",
+        "../../packages/worker-core/migrations/0001_initial.sql",
         import.meta.url,
       ),
       "utf8",
