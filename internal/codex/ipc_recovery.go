@@ -20,6 +20,9 @@ func (b *appIPC) refreshFollower(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if c, err := b.p.rejoinLoaded(ctx, id); c != nil || err != nil {
+		return err
+	}
 	if b.owns(id) {
 		return nil
 	}

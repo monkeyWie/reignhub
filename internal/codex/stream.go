@@ -48,7 +48,8 @@ func (p *Provider) watch(ctx context.Context, session, epoch string, after int64
 	if err != nil {
 		return batch, err
 	}
-	if b := p.appBridge(); b != nil {
+	b := p.appBridge()
+	if b != nil {
 		if err := b.refreshFollower(ctx, session); err != nil {
 			return provider.StreamBatch{}, err
 		}
@@ -75,23 +76,15 @@ func (p *Provider) watch(ctx context.Context, session, epoch string, after int64
 				}
 			}
 		}
-	} else if shared := p.sharedBackend(); shared != nil {
-		if probe && !shared.connected(ctx) {
-			return provider.StreamBatch{}, provider.ErrUnavailable
-		}
-		if err := p.followShared(ctx, session); err != nil {
-			return provider.StreamBatch{}, err
-		}
-	} else if batch.Reset {
-		if _, err := p.threadClient(ctx, session); err != nil {
-			return provider.StreamBatch{}, err
-		}
 	}
 	if batch.Reset {
-		return log.Probe(ctx, session, "", 0)
+		epoch, after = "", 0
 	}
-	if probe {
-		return log.Probe(ctx, session, epoch, after)
+	if probe || batch.Reset {
+		reply, err := log.Probe(ctx, session, epoch, after)
+		// Only the immediate, session-specific owner check confirms the route.
+		reply.CodexWriterReady = probe && b != nil && safeThreadID(session) && err == nil
+		return reply, err
 	}
 	return log.Watch(ctx, session, epoch, after)
 }
@@ -112,15 +105,18 @@ func (p *Provider) observeStream(m rpc.Message) {
 	// Only forward an explicit presentation allowlist. In particular, raw
 	// reasoning deltas, command output and tool arguments never enter this log.
 	switch m.Method {
-	case "turn/started", "turn/completed", "item/started", "item/completed",
+	case "turn/started", "turn/completed", "error", "item/started", "item/completed",
 		"item/agentMessage/delta", "item/reasoning/summaryTextDelta":
 	default:
 		return
 	}
 	var params struct {
 		ThreadID, TurnID, ItemID, Delta string
+		Error                           turnError
+		WillRetry                       *bool
 		SummaryIndex                    int
 		Turn                            struct {
+			Error                              turnError
 			ID, Status                         string
 			DurationMS, StartedAt, CompletedAt *int64
 		}
@@ -134,6 +130,13 @@ func (p *Provider) observeStream(m rpc.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	event := provider.StreamEvent{SessionID: params.ThreadID, TurnID: params.TurnID, ItemID: params.ItemID}
+	if m.Method == "error" {
+		if params.TurnID != "" && params.WillRetry != nil && !*params.WillRetry {
+			event.Kind, event.Status, event.FailureCode = "turn", "failed", params.Error.failureCode()
+			s.log.Publish(event)
+		}
+		return
+	}
 	if strings.HasPrefix(m.Method, "turn/") {
 		event.Kind, event.TurnID, event.Status = "turn", params.Turn.ID, params.Turn.Status
 		event.DurationMS = turnDuration(params.Turn.DurationMS, params.Turn.StartedAt, params.Turn.CompletedAt)
@@ -143,6 +146,9 @@ func (p *Provider) observeStream(m rpc.Message) {
 			} else {
 				event.Status = "completed"
 			}
+		}
+		if event.Status == "failed" {
+			event.FailureCode = params.Turn.Error.failureCode()
 		}
 		event.RecencyAt = recordedTurnRecency(event.Status, params.Turn.StartedAt, params.Turn.CompletedAt, nil, nil, params.Turn.DurationMS)
 		p.rememberSessionRecency(params.ThreadID, event.RecencyAt)

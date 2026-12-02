@@ -59,6 +59,39 @@ func TestComposerSettingsKeyboard(t *testing.T) {
 	testComposerControls(t, true)
 }
 
+func TestModelPickerKeepsBoundAgent(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s := newState(cx, newDemoAPI())
+		s.applyColors()
+		s.target = "demo-device"
+		s.selected = Object{"id": "saved-session", "deviceId": s.target, "providerId": "codex-app"}
+		// The saved session is available before its Agent appears in discovery.
+		s.providers = []Object{{"id": "pi", "name": "Pi", "enabled": true}}
+		s.model = "first"
+		s.models = []Object{{"id": "first", "name": "First model"}, {"id": "second", "name": "Second model"}}
+		return s.windowFrame(cx, core.View{Style: fill, Children: []core.Node{spacer(), s.composerModelPicker(cx, func() bool { return false })}})
+	}, nsgotest.Size(390, 420), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	app.Press("id:model-selector")
+	const bound = "id:project-agent-codex-app"
+	const other = "id:project-agent-pi"
+	app.WaitFor(bound, time.Second)
+	current, pi := app.Find(bound), app.Find(other)
+	if !current.Props.Selected || pi.Props.Selected || !pi.Props.Disabled || pi.Style.Opacity >= current.Style.Opacity {
+		t.Fatal("the picker should highlight the bound Agent and dim the other Agent")
+	}
+	if !strings.Contains(pi.Props.Label, "此会话已绑定 Codex") {
+		t.Fatal("missing reason for the disabled Agent", pi.Props.Label)
+	}
+	app.Screenshot("bound-session-model-picker")
+	app.Type("id:model-search", "Second")
+	app.MouseDown(other, core.MouseButtonLeft)
+	app.MouseUp(other, core.MouseButtonLeft)
+	if !app.Find(bound).Props.Selected || app.Find("id:model-search").Text != "Second" || app.Exists("role:dialog >> role:button First model") {
+		t.Fatal("pressing another Agent disturbed the bound session or model search")
+	}
+}
+
 func testComposerControls(t *testing.T, keyboard bool) {
 	for _, width := range []core.Points{390, 1100} {
 		t.Run(choose(width < 500, "phone", "desktop"), func(t *testing.T) {
@@ -76,9 +109,13 @@ func testComposerControls(t *testing.T, keyboard bool) {
 				s.selected = Object{"id": "demo-chat", "providerId": "codex-app"}
 				s.model = "test-model"
 				s.providers = []Object{{"id": "codex-app", "capabilities": Object{"composerSettings": true}}}
+				s.applyCataloguePage("codex-app", []Object{s.selected}, false)
 				s.models = []Object{{"id": "test-model", "name": "First model", "imageInput": true}, {"id": "model-b", "name": "Second model"}}
 				return s.windowFrame(cx, core.View{Style: core.Style{Padding: core.Edges{Top: 84}}, Children: []core.Node{s.composer(cx)}})
 			}, nsgotest.PendingAlerts(), nsgotest.Size(width, 380), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+			if width < compactBreakpoint {
+				app.Press("id:chat-input")
+			}
 			app.WaitFor("text:First model "+choose(keyboard, "高", "低"), 3*time.Second)
 			if keyboard {
 				app.Screenshot("composer-model-caption")
@@ -193,7 +230,7 @@ func testComposerControls(t *testing.T, keyboard bool) {
 			<-a.writes
 			a.result <- errors.New("Agent 拒绝了所选权限")
 			app.WaitUntil(time.Second, func() bool { return !app.Exists("id:composer-setting-saving") })
-			app.Find("text:请求批准")
+			app.Find("role:button 请求批准")
 			// Resume keyboard navigation in the fixture window after the simulated system alert.
 			app.Press("id:chat-input")
 			activate("id:model-selector")
@@ -224,6 +261,7 @@ func TestComposerPermissionFollowsOwnerSnapshot(t *testing.T) {
 		s.devices = []Object{{"id": s.target, "connected": true}}
 		s.selected = Object{"id": "demo-chat", "providerId": "codex-app"}
 		s.providers = []Object{{"id": "codex-app", "capabilities": Object{"composerSettings": true}}}
+		s.applyCataloguePage("codex-app", []Object{s.selected}, false)
 		s.stream = &sessionStream{s: s, ctx: s.ctx, key: s.key(), epoch: "owner", baseline: true}
 		s.transcript = Object{"turns": []Object{{"id": "in-progress", "status": "inProgress"}}}
 		s.watchComposerControls(cx)
@@ -259,7 +297,7 @@ func TestFullAccessConsentBelongsToTheSelectedSession(t *testing.T) {
 			{"id": "ask", "label": "Ask"}, {"id": "bypassPermissions", "label": "Full access", "fullAccess": true},
 		}}}
 		return s.composerSettingsRow(cx)
-	}, nsgotest.PendingAlerts())
+	}, nsgotest.PendingAlerts(), nsgotest.Environment(core.Environment{Locale: "en"}))
 	selectFull := func() {
 		app.Press("id:composer-setting-acp:trust")
 		app.WaitFor("role:button Full access", time.Second)

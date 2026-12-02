@@ -20,7 +20,7 @@ import (
 
 type Client struct {
 	routes       *connectivity.PathPool[*Client]
-	hostPlatform string
+	hostFeatures control.HostFeatures
 	wire         *wire
 	mu           sync.Mutex
 	pending      map[string]*pendingCall
@@ -136,20 +136,20 @@ func connectOnce(ctx context.Context, p Pairing, opts Options) (*Client, error) 
 	if opts.RememberAddresses != nil {
 		opts.RememberAddresses(w.advertised)
 	}
-	c.hostPlatform = statuses.Platform
+	c.hostFeatures = statuses.HostFeatures
 	w.meter.Connected()
 	return c, nil
 }
 
-// HostPlatform is the OS reported during encrypted connection verification.
-func (c *Client) HostPlatform() string {
+// HostFeatures comes from the encrypted connection verification.
+func (c *Client) HostFeatures() control.HostFeatures {
 	if c.routes != nil {
 		if v := c.routes.Active(); v != nil {
-			return v.HostPlatform()
+			return v.HostFeatures()
 		}
-		return ""
+		return control.HostFeatures{}
 	}
-	return c.hostPlatform
+	return c.hostFeatures
 }
 
 // Business RPCs have no total deadline. End their wait when every usable data
@@ -214,6 +214,13 @@ func (c *Client) watchPaths() {
 				return
 			}
 		}
+	}
+}
+
+// CheckPaths wakes the authenticated route monitor without disturbing pending calls.
+func (c *Client) CheckPaths() {
+	if c.routes != nil {
+		c.routes.Check()
 	}
 }
 

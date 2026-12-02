@@ -31,15 +31,17 @@ func TestDesktopWindowFrame(t *testing.T) {
 			}
 			if os != core.OSMacOS {
 				bar := globalBounds(app.Find("id:window-toolbar"))
-				for _, id := range []string{"brand-home", "connect-device", "toggle-sidebar"} {
+				for _, id := range []string{"brand-home", "toggle-sidebar"} {
 					bounds := globalBounds(app.Find("id:" + id))
 					if bounds.Origin.Y < bar.Origin.Y || bounds.Origin.Y+bounds.Size.Height > bar.Origin.Y+bar.Size.Height {
 						t.Fatalf("%s occupies a second header row: %v, toolbar %v", id, bounds, bar)
 					}
 				}
+				app.Press("id:remote-devices")
 				app.Press("id:connect-device")
 				app.Find("id:dialog-connect")
 				app.Press("id:dialog-connect-close")
+				app.Press("id:dialog-devices-close")
 				app.Press("id:toggle-sidebar")
 				app.Press("id:toggle-sidebar")
 				app.Find("id:brand-home")

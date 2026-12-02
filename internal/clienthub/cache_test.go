@@ -9,6 +9,48 @@ import (
 	"github.com/monkeyWie/reignhub/internal/control"
 )
 
+type createdSessionHost struct{ localHost }
+
+func (createdSessionHost) Path() string { return "In-process" }
+func (createdSessionHost) Call(_ context.Context, r control.Request, out any) error {
+	*out.(*any) = map[string]any{"id": r.Method, "providerId": r.Provider, "title": "New investigation"}
+	return nil
+}
+
+func TestCreatedSessionSurvivesControllerRestartBeforeSync(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	h, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.SetLocal(createdSessionHost{}, "fixture")
+	k := persistence.DirectoryKey{Env: control.LocalTarget, Provider: "codex-app"}
+	head := persistence.DirectoryHead{Epoch: "previous", Cursor: 17}
+	if err = h.DB.WriteDirectory(ctx, k, persistence.DirectoryHead{}, persistence.DirectoryBatch{Reset: true, Head: head}); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"create", "session.fork"} {
+		if _, err := h.Call(ctx, k.Env, control.Request{Method: method, Provider: k.Provider}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.Close()
+	reopened, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	v, err := reopened.Cached(k.Env, control.Request{})
+	if err != nil || len(v.(map[string]any)["sessions"].([]map[string]any)) != 2 {
+		t.Fatal("lost created session before first sync", err)
+	}
+	if got, err := reopened.DB.DirectoryPosition(ctx, k); err != nil || got != head {
+		t.Fatal("creation advanced the directory cursor", got, err)
+	}
+}
+
 func TestLocalSnapshotsAndDirectoriesAreIndependentOfConnection(t *testing.T) {
 	h, err := New(t.TempDir())
 	if err != nil {

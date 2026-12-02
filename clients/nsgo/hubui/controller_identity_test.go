@@ -184,6 +184,7 @@ func TestSidebarIdentifiesLocalAndRemotePlatforms(t *testing.T) {
 		s.devices = []Object{{"id": "local", "local": true, "connected": true}, {"id": "pc", "name": "Desktop", "connected": true}}
 		return s.workspaceView(cx)
 	}, nsgotest.Size(980, 700), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Press("id:remote-devices")
 	app.Find("id:host-platform-local")
 	remote := app.Find("id:host-platform-pc").ID
 	app.Post(func() {

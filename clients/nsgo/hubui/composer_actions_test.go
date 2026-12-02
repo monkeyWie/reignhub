@@ -5,6 +5,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -57,7 +59,7 @@ func composerImageFixture(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App,
 }
 
 func TestComposerImagePreviewAndIconDownload(t *testing.T) {
-	app, _, f := composerImageFixture(t)
+	app, s, f := composerImageFixture(t)
 	preview, remove := app.Find("id:preview-upload-draft.png").Bounds(), app.Find("id:remove-upload-draft.png").Bounds()
 	if remove.Origin.X >= preview.Origin.X+preview.Size.Width || remove.Origin.Y >= preview.Origin.Y+12 {
 		t.Fatalf("remove action detached from thumbnail corner: preview=%+v remove=%+v", preview, remove)
@@ -65,6 +67,14 @@ func TestComposerImagePreviewAndIconDownload(t *testing.T) {
 	app.Screenshot("draft-image-remove-corner")
 	app.Press("id:preview-upload-draft.png")
 	app.WaitFor("id:image-preview", time.Second)
+	if app.Exists("text:1 / 1") || app.Exists("id:preview-previous") || app.Exists("id:preview-next") {
+		t.Fatal("single-image preview displayed gallery navigation")
+	}
+	title := globalBounds(app.Find("id:preview-filename"))
+	image := globalBounds(app.Find("id:preview-image"))
+	if title.Origin.X+title.Size.Width/2 != image.Origin.X+image.Size.Width/2 {
+		t.Fatal("single-image preview filename is off center", title, image)
+	}
 	if f.reads.Load() != 0 {
 		t.Fatal("draft preview tried fetching remote bytes")
 	}
@@ -76,15 +86,19 @@ func TestComposerImagePreviewAndIconDownload(t *testing.T) {
 	}
 	app.Screenshot("draft-image-preview")
 	if nsgotest.Target() == "" {
+		dir := t.TempDir()
+		app.PickDirectories = func(nsgotest.DirectoryPick) []core.Directory { return []core.Directory{{Path: dir}} }
 		app.Press("id:preview-download")
-		app.WaitFor("id:attachment-download-save", time.Second)
-		if len(app.Saves) != 1 || !bytes.Equal(app.Saves[0].Data, f.data) || f.reads.Load() != 0 {
+		app.WaitUntil(time.Second, func() bool {
+			return len(s.downloads.tasks.GetUntracked()) == 1 && s.downloads.count.GetUntracked() == 0
+		})
+		data, err := os.ReadFile(filepath.Join(dir, "draft.png"))
+		if err != nil || !bytes.Equal(data, f.data) || f.reads.Load() != 0 {
 			t.Fatal("draft download did not use local image bytes")
 		}
-		app.Press("id:attachment-download-cancel")
-		app.WaitFor("id:image-preview", time.Second)
+	} else {
+		app.Press("id:preview-close")
 	}
-	app.Press("id:preview-close")
 	app.RightClick("id:preview-upload-draft.png")
 	app.Press("id:upload-remove-action")
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:preview-upload-draft.png") })
@@ -187,6 +201,7 @@ func TestPinnedDragPersistsOrderWithoutChangingSelection(t *testing.T) {
 	var s *State
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
+		s.sessions[0]["status"] = "idle"
 		for i, ss := range s.sessions {
 			s.pinned[sessionIdentity(ss)] = int64(len(s.sessions) - i)
 		}

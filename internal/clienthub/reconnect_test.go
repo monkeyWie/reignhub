@@ -13,16 +13,10 @@ import (
 
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
-	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/remote"
+	"github.com/monkeyWie/reignhub/internal/terminal"
 )
-
-type recoveryProvider struct{ provider.Provider }
-
-func (recoveryProvider) Status(context.Context) provider.Status {
-	return provider.Status{ID: "fixture", State: "ready"}
-}
 
 func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 	token := strings.Repeat("r", 32)
@@ -51,7 +45,9 @@ func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 	defer cancel()
 	pair := remote.Pairing{Relay: "ws" + strings.TrimPrefix(server.URL, "http"), Host: host, Key: key, RelayToken: token}
 	status := remote.NewHostStatus(pair.Relay)
-	go remote.RunHostObserved(ctx, pair, remote.Options{RelayOnly: true}, &control.Dispatcher{Providers: map[string]provider.Provider{"fixture": recoveryProvider{}}}, status)
+	manager := terminal.New(ctx, nil)
+	defer manager.Close()
+	go remote.RunHostObserved(ctx, pair, remote.Options{RelayOnly: true}, &control.Dispatcher{Terminals: manager}, status)
 	until := time.Now().Add(5 * time.Second)
 	for status.Snapshot().State != "connected" {
 		if time.Now().After(until) {
@@ -82,8 +78,8 @@ func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 		t.Fatalf("existing pairing did not learn the verified host platform: %q, %v", stored.Platform, err)
 	}
 	rows, err := h.List()
-	if err != nil || len(rows) != 1 || rows[0]["platform"] != stored.Platform {
-		t.Fatal("verified host platform missing from device list")
+	if err != nil || len(rows) != 1 || rows[0]["platform"] != stored.Platform || rows[0]["terminal"] != true || rows[0]["terminalProfiles"] != terminal.SupportsProfiles {
+		t.Fatal("verified host features missing from device list")
 	}
 	first := h.connections[id]
 	if resolves.Load() != 0 {

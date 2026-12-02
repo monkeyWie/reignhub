@@ -256,3 +256,38 @@ func TestCompactionAppearsBetweenProcessGroups(t *testing.T) {
 	}
 	app.Screenshot("conversation-context-compaction")
 }
+
+func TestFailedTurnFeedbackSurvivesRefresh(t *testing.T) {
+	var s *State
+	source := Object{"turns": []Object{{"id": "prior", "status": "failed", "items": []Object{{"id": "first", "role": "user", "text": "First request"}}}, {"id": "t", "status": "inProgress", "items": []Object{{"id": "u", "role": "user", "text": "Second request"}}}}}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, newDemoAPI())
+		s.applyColors()
+		s.selected = Object{"id": "s", "providerId": "codex-app"}
+		s.setTranscript(source)
+		return s.conversation(cx, false)
+	}, nsgotest.Size(620, 680), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	app.WaitFor("text:本轮执行失败。", time.Second)
+	app.Post(func() {
+		s.transcript, _ = applyEvents(s.transcript, []Object{{"kind": "turn", "turnId": "t", "status": "failed", "failureCode": "invalid_api_key"}, {"kind": "turn", "turnId": "t", "status": "failed"}})
+		s.rebuildMessages()
+		s.changed()
+	})
+	const cause = "text:API 密钥无效，请检查被控端配置的 API 密钥。"
+	app.WaitFor(cause, time.Second)
+	app.Post(func() {
+		snapshot, _ := applyEvents(source, []Object{{"kind": "turn", "turnId": "t", "status": "failed"}})
+		s.setTranscript(snapshot)
+	})
+	app.Settle()
+	if len(app.Query(cause)) != 1 || len(app.Query("text:本轮执行失败。")) != 1 || len(s.messageRows) != 4 {
+		t.Fatal("refresh lost or duplicated turn feedback")
+	}
+	app.Screenshot("failed-turn-feedback")
+	app.Post(func() {
+		s.transcript, _ = applyEvents(s.transcript, []Object{{"kind": "turn", "turnId": "t", "status": "inProgress"}, {"kind": "turn", "turnId": "t", "status": "interrupted"}})
+		s.rebuildMessages()
+		s.changed()
+	})
+	app.WaitUntil(time.Second, func() bool { return !app.Exists(cause) && app.Exists("text:本轮执行失败。") })
+}

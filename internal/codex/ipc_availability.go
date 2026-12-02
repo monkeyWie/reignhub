@@ -9,7 +9,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/codexipc"
 )
 
-var errOwnerUnreachable = errors.New("暂时无法连接持有此会话的 Codex，发送和实时更新已暂停")
+var errOwnerUnreachable = errors.New("此会话仍在另一个应用中打开，暂时无法发送消息。")
 
 func (b *appIPC) ownerUnreachable(id string) bool {
 	b.mu.Lock()
@@ -27,7 +27,7 @@ func (b *appIPC) clearOwnerUnreachable(id string) {
 func (b *appIPC) markOwnerUnreachable(id string, started time.Time, conn *codexipc.Client) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if conn == nil || conn != b.conn || !conn.Alive() || b.owned[id] != nil && b.backendAlive() {
+	if conn != b.conn || b.owned[id] != nil && b.backendAlive() {
 		return false
 	}
 	if f := b.followed[id]; f != nil && f.lastOwnerContact.After(started) {
@@ -69,9 +69,16 @@ func (b *appIPC) followForRead(ctx context.Context, id string, directory bool) (
 		if err == nil {
 			b.clearOwnerUnreachable(id)
 		}
+		if c := b.client(); c == nil || !c.Alive() {
+			return "", err
+		}
 		return b.followFor(ctx, id, directory)
 	}
 	started, conn := time.Now(), b.client()
+	if conn == nil || !conn.Alive() {
+		b.markOwnerUnreachable(id, started, conn)
+		return "", errOwnerUnreachable
+	}
 	// A directory page has a two-second budget shared by all rows. Leave room
 	// for the second lookup even if the broker never answers the first one.
 	timeout := 1500 * time.Millisecond

@@ -1,6 +1,6 @@
 # ReignHub 原生能力扩展
 
-按 NSGo 官方公开 API 接入，不使用 WebView，不修改 NSGo 模块缓存。
+界面使用 NSGo 原生组件，网页服务预览使用系统 WebView。
 
 - 官方导航：https://nsgo.dev/zh/docs/navigation/
 - 官方原生组件与宿主通道：https://nsgo.dev/zh/docs/embedding/

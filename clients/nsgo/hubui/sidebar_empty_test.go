@@ -19,7 +19,7 @@ func TestSidebarEmptyGuidanceAndRecovery(t *testing.T) {
 		return s.directory(cx)
 	}, nsgotest.Size(300, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	app.Find("id:empty-sessions-action")
-	if app.Exists("id:section:all") || app.Exists("id:section:recent") || app.Exists("id:section:pinned") {
+	if app.Exists("id:section:all") || app.Exists("id:section:working") || app.Exists("id:section:pinned") {
 		t.Fatal("repeated global empty states")
 	}
 	app.Screenshot("sidebar-first-use-light")
@@ -58,16 +58,19 @@ func TestSidebarEmptyGuidanceAndRecovery(t *testing.T) {
 			s.changed()
 		})
 	})
-	app.WaitFor("id:section:all", time.Second)
-	app.Find("id:section:recent")
+	app.WaitFor("text:First session", time.Second)
+	if app.Exists("id:section:working") {
+		t.Fatal("idle catalogue showed Working")
+	}
 	if app.Exists("id:session-list-placeholder") {
 		t.Fatal("empty guidance covered recovered sessions")
 	}
 	app.Post(func() { s.cx.Post(func() { s.filters.Agents = map[string]bool{"other": true}; s.filtersChanged() }) })
 	app.WaitFor("id:all-filter-empty", time.Second)
-	if app.Exists("id:session-list-placeholder") || !app.Exists("id:section:recent") {
+	if app.Exists("id:session-list-placeholder") || app.Exists("id:section:working") {
 		t.Fatal("filtered result became onboarding or duplicate empty state")
 	}
-	app.Press("id:clear-all-filters")
-	app.WaitFor("id:section:recent", time.Second)
+	openSessionFilters(app)
+	app.Press("id:reset-session-filters")
+	app.WaitFor(sessionSelector("local", "codex-app", "first"), time.Second)
 }

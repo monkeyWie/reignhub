@@ -1,13 +1,36 @@
 package workspace
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
+
+func TestStalledGitReadDoesNotBlockOtherProjects(t *testing.T) {
+	reads := gitReads{pending: make(map[string]*gitRead)}
+	release := make(chan struct{})
+	defer close(release)
+	load := func() ([]byte, error) { <-release; return nil, nil }
+	if _, err := reads.read("offline/config", 10*time.Millisecond, load); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("stalled metadata", err)
+	}
+	if _, err := reads.read("offline/config", time.Second, func() ([]byte, error) {
+		t.Error("started a second read for the blocked file")
+		return nil, nil
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("duplicate lookup did not share the expired deadline", err)
+	}
+	data, err := reads.read("other/config", time.Second, func() ([]byte, error) { return []byte("available"), nil })
+	if err != nil || string(data) != "available" {
+		t.Fatal("other project metadata", err)
+	}
+}
 
 func TestGitMetadataUsesExecutionCheckoutAndRefreshes(t *testing.T) {
 	repo, work := filepath.Join(t.TempDir(), "repo"), filepath.Join(t.TempDir(), "work")

@@ -184,7 +184,62 @@ func (p terminalUITestProvider) Transcript(_ context.Context, id, _ string) (pro
 	return provider.Transcript{Session: provider.Session{ID: id, CWD: p.dir}}, nil
 }
 func (p terminalUITestProvider) Status(context.Context) provider.Status {
-	return provider.Status{State: "ready"}
+	return provider.Status{State: "ready", Capabilities: provider.Capabilities{Create: true}}
+}
+
+func TestDraftTerminalSurvivesAgentBinding(t *testing.T) {
+	dir := t.TempDir()
+	opened := make(chan string, 4)
+	engine := &terminalUITestEngine{dirty: true, done: make(chan struct{})}
+	manager := model.New(context.Background(), func(_ context.Context, cwd string, _ model.Size, _ string) (model.Engine, error) {
+		opened <- cwd
+		return engine, nil
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+	dispatcher := &control.Dispatcher{Terminals: manager, RemoteTerminalAllowed: func() bool { return true }}
+	agent := &firstMessageFixture{&projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 2)}, make(chan Object, 8)}
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.api = &terminalUITestAPI{agent, dispatcher}
+		s.devices[1]["terminal"] = true
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1000, 800), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Post(func() {
+		s.selectSession(s.newProjectDraft(projectLocation{Target: "remote", Provider: "pi", Path: dir}))
+	})
+	app.WaitUntil(time.Second, func() bool {
+		return s.projectDraft(s.selected) != nil && !app.Find("id:terminal-toggle").Props.Disabled
+	})
+	app.Press("id:terminal-toggle")
+	app.WaitFor("id:conversation-terminal", 4*time.Second)
+	if got := <-opened; got != dir || len(agent.writes) != 0 {
+		t.Fatal("opening a draft terminal used the wrong directory or created an Agent session", got)
+	}
+	panel := s.selectedTerminal()
+	app.Post(func() {
+		s.selectProjectAgent(s.projectDraft(s.selected), "codex-app")
+		s.changeDraft("bind on send")
+	})
+	app.WaitUntil(2*time.Second, func() bool { return !app.Find("id:send-message").Props.Disabled })
+	app.Press("id:send-message")
+	app.WaitUntil(2*time.Second, func() bool { return len(agent.writes) == 1 })
+	create := <-agent.writes
+	if str(create.request, "provider") != "codex-app" {
+		t.Fatal("terminal bound the conversation to the earlier Agent")
+	}
+	create.result <- nil
+	app.WaitUntil(2*time.Second, func() bool { return str(s.selected, "id") == "created" && app.Exists("id:conversation-terminal") })
+	if s.selectedTerminal() != panel || len(opened) > 0 {
+		t.Fatal("first send replaced the terminal panel or shell")
+	}
+	app.Press("id:terminal-terminate")
+	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("id:terminal-pane") })
+	select {
+	case <-engine.Done():
+	default:
+		t.Fatal("close did not reach the draft terminal after binding")
+	}
 }
 
 type terminalUITestAPI struct {
@@ -344,6 +399,7 @@ func (a *terminalProfileFixture) Call(ctx context.Context, method string, p Obje
 }
 
 func TestTerminalTabsOwnIndependentShells(t *testing.T) {
+	dir := t.TempDir()
 	first := &terminalUITestEngine{dirty: true, done: make(chan struct{})}
 	second := &terminalUITestEngine{dirty: true, done: make(chan struct{})}
 	var starts atomic.Int32
@@ -358,13 +414,14 @@ func TestTerminalTabsOwnIndependentShells(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() { _ = manager.Close() })
-	d := &control.Dispatcher{Terminals: manager, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
+	d := &control.Dispatcher{Terminals: manager}
 	opened := make(chan string, 2)
 	allowOpen, allowClose := make(chan struct{}), make(chan struct{})
 	var api *terminalProfileFixture
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
-		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true, "terminalProfiles": true}}}
+		s.device()["terminal"], s.device()["terminalProfiles"] = true, true
+		s.selected["cwd"] = dir
 		api = &terminalProfileFixture{API: &terminalUITestAPI{s.api, d}, profiles: []Object{{"id": "cmd", "name": "Command Prompt (cmd)"}, {"id": "pwsh-7", "name": "PowerShell 7"}}, opened: opened, allowOpen: allowOpen, allowClose: allowClose}
 		s.api = api
 		return s.workspaceView(cx)

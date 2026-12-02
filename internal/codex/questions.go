@@ -11,6 +11,7 @@ import (
 
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
+	"github.com/monkeyWie/reignhub/pkg/appdb"
 )
 
 const asyncQuestionMethod = "question/async"
@@ -117,7 +118,9 @@ func asyncQuestionRequests(id string, turns []map[string]any, dismissed map[stri
 		if len(questions) == 0 {
 			continue
 		}
-		params := map[string]any{"threadId": id, "turnId": turn["id"], "questions": questions}
+		params := map[string]any{"threadId": id, "turnId": turn["id"], "itemId": itemID, "questions": questions}
+		// Use the original form even when the owner echoes just some answers.
+		params["formKey"] = fmt.Sprintf("%x", sha256.Sum256(rawJSON([]any{id, turn["id"], itemID, i["questions"]})))
 		// Updating/answering part of a form invalidates stale drafts and decisions.
 		key := fmt.Sprintf("async:%s:%s:%x", stringValue(turn["id"]), itemID, sha256.Sum256(rawJSON(questions)))
 		requests = append(requests, map[string]any{"method": asyncQuestionMethod, "requestId": key, "params": decodeObject(rawJSON(params))})
@@ -196,13 +199,14 @@ func asyncQuestionInput(questions []provider.Question, result any) []any {
 	return ipcInput([]any{map[string]any{"type": "text", "text": text}})
 }
 
-// SessionApprovals reads the newest turn on the shared backend. Other routes
+// SessionApprovals reads the newest turn for threads held by the private backend. Other routes
 // get their requests from their existing IPC follower or server notifications.
 func (p *Provider) SessionApprovals(ctx context.Context, id string) ([]provider.Approval, error) {
 	p.mu.Lock()
-	client, shared := p.client, p.shared
+	client := p.client
+	owned := client != nil && p.created[id] == client
 	p.mu.Unlock()
-	if shared != nil && client != nil && client.Alive() {
+	if owned && client.Alive() {
 		key := struct {
 			client *rpc.Client
 			id     string
@@ -214,7 +218,39 @@ func (p *Provider) SessionApprovals(ctx context.Context, id string) ([]provider.
 			}
 		}
 	}
-	return p.approvals(id), ctx.Err()
+	return p.visibleApprovals(ctx, id)
+}
+
+// Only a digest of the source form is stored on the controlled host. Approval
+// numbers and IPC owners can both change when the same thread is reopened.
+func (p *Provider) questionReceipt(ctx context.Context, a provider.Approval, save bool) (bool, error) {
+	if a.Method != asyncQuestionMethod || p.cfg.DataDir == "" {
+		return false, nil
+	}
+	key := strQuestionKey(a.Params)
+	if key == "" {
+		return false, nil
+	}
+	db, err := appdb.Open(appdb.Path(p.cfg.DataDir))
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	if save {
+		_, err = db.ExecContext(ctx, "INSERT OR IGNORE INTO settings(k,v) VALUES(?,1)", key)
+		return err == nil, err
+	}
+	var found bool
+	err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM settings WHERE k=?)", key).Scan(&found)
+	return found, err
+}
+
+func strQuestionKey(params json.RawMessage) string {
+	var meta struct{ FormKey string }
+	if json.Unmarshal(params, &meta) != nil || meta.FormKey == "" {
+		return ""
+	}
+	return "codex.question.closed." + meta.FormKey
 }
 
 func readServerQuestionTurn(ctx context.Context, client *rpc.Client, id string) ([]map[string]any, error) {
@@ -235,7 +271,7 @@ func readServerQuestionTurn(ctx context.Context, client *rpc.Client, id string) 
 func (p *Provider) syncServerQuestions(client *rpc.Client, id string, turns []map[string]any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.client != client || p.shared == nil || !client.Alive() {
+	if p.client != client || p.created[id] != client || !client.Alive() {
 		return
 	}
 	latest := ""
@@ -279,7 +315,7 @@ func (p *Provider) answerServerQuestions(ctx context.Context, client *rpc.Client
 		return err
 	}
 	p.mu.Lock()
-	current := p.client == client && p.shared != nil
+	current := p.client == client && p.created[a.SessionID] == client
 	dismissed := p.dismissedQuestionsLocked(a.SessionID, serverQuestionRoute, a.TurnID, key)
 	p.mu.Unlock()
 	if !current {
@@ -298,7 +334,7 @@ func (p *Provider) answerServerQuestions(ctx context.Context, client *rpc.Client
 			method = "turn/steer"
 			params["expectedTurnId"] = a.TurnID
 		}
-		return sharedWriteError(method, client.Call(ctx, method, params, nil))
+		return serverWriteError(method, client.Call(ctx, method, params, nil))
 	}
 	return errors.New("问题已回答或已过期，请刷新会话")
 }

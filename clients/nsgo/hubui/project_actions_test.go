@@ -3,6 +3,7 @@ package hubui
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ func TestCollapsedGroupsCarryUnreadToVisibleParent(t *testing.T) {
 		s.grouping = groupAgent
 		s.sessions[0]["status"] = "idle"
 		s.unreadSessions[activityIdentity(s.sessions[0])] = true
-		for _, r := range s.directoryRows() {
+		for _, r := range s.directoryRows().browse {
 			if r.Header && r.Target == "local" && r.Kind != "section" {
 				groups = append(groups, r)
 			}
@@ -27,6 +28,9 @@ func TestCollapsedGroupsCarryUnreadToVisibleParent(t *testing.T) {
 	}, nsgotest.Size(1100, 1100), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	if len(groups) != 3 {
 		t.Fatalf("expected device, Agent, project: %v", groups)
+	}
+	if searchX, groupX := globalBounds(app.Find("id:session-search-icon")).Origin.X, globalBounds(app.Find("id:"+groups[0].ID+"-icon")).Origin.X; searchX != groupX {
+		t.Fatalf("search icon starts at %v, top-level group starts at %v", searchX, groupX)
 	}
 	for _, group := range groups {
 		if app.Exists("id:unread-" + group.ID) {
@@ -40,12 +44,6 @@ func TestCollapsedGroupsCarryUnreadToVisibleParent(t *testing.T) {
 			t.Fatal("hidden descendant retains a visible dot")
 		}
 	}
-	app.Press("id:section:all")
-	app.WaitFor("id:unread-section:all", time.Second)
-	app.Press("id:section:recent")
-	app.WaitFor("id:unread-section:recent", time.Second)
-	app.Screenshot("collapsed-sections-unread")
-	app.Press("id:section:all")
 	for _, group := range groups {
 		app.WaitFor("id:unread-"+group.ID, time.Second)
 		app.Press("id:" + group.ID)
@@ -53,60 +51,18 @@ func TestCollapsedGroupsCarryUnreadToVisibleParent(t *testing.T) {
 	row := sessionRowID("all", s.sessions[0])
 	app.WaitFor("id:unread-"+row, time.Second)
 	app.Press("id:" + row)
-	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:unread-section:recent") && !app.Exists("id:unread-"+row) })
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:unread-" + row) })
 	app.Post(func() {
 		s.cx.Post(func() {
 			s.unreadSessions[activityIdentity(s.sessions[2])] = true
-			s.collapsed["section:pinned"] = true
+
 			s.saveSidebarPreferences()
 		})
 	})
-	app.WaitFor("id:unread-section:pinned", time.Second)
-	if app.Exists("id:unread-section:all") || app.Exists("id:unread-section:recent") {
+	app.WaitFor("id:unread-"+sessionRowID("pinned", s.sessions[2]), time.Second)
+	if app.Exists("id:unread-section:all") {
 		t.Fatal("pin leaked unread into another section")
 	}
-}
-
-func TestCollapsedSectionDotSharesTrailingActions(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		s := newState(cx, newDemoAPI())
-		s.collapsed["section:all"] = true
-		section := directoryRow{ID: "section:all", Kind: "section", Section: "all", Title: "Projects", Unread: true}
-		return core.View{Style: core.Style{Width: core.Pt(300), Padding: core.All(40)}, Children: []core.Node{
-			s.treeHeader(cx, func() directoryRow { return section }, &listTouchBrake{}),
-			button(cx, "outside-section", "Outside section", nil, "ghost", func() {}),
-		}}
-	}, nsgotest.Size(900, 700), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
-
-	const status = "id:section:all-status"
-	const filter = "id:session-filters"
-	dot := globalBounds(app.Find("id:unread-section:all"))
-	button := globalBounds(app.Find(filter))
-	if dot.Origin.X <= button.Origin.X || dot.Origin.X+dot.Size.Width >= button.Origin.X+button.Size.Width {
-		t.Fatal("unread dot is outside the trailing action slot")
-	}
-	if app.Find(status).Style.Opacity == 0 || app.Find(filter).Style.Opacity != 0 {
-		t.Fatal("section should show the unread dot at rest")
-	}
-	// The desktop test surfaces exercise native focus. The headless run
-	// drives the pointer without relying on the OS cursor's position.
-	nativeFocus := nsgotest.Target() == "windows" || nsgotest.Target() == "macos"
-	if nativeFocus {
-		app.Focus("id:section:all")
-	} else {
-		app.HoverAt("id:section:all", core.Point{X: 22, Y: 16})
-	}
-	app.WaitUntil(time.Second, func() bool {
-		return app.Find(status).Style.Opacity == 0 && app.Find(filter).Style.Opacity != 0
-	})
-	if nativeFocus {
-		app.Focus("id:outside-section")
-	} else {
-		app.HoverOut()
-	}
-	app.WaitUntil(time.Second, func() bool {
-		return app.Find(status).Style.Opacity != 0 && app.Find(filter).Style.Opacity == 0
-	})
 }
 
 func TestCollapsedUnreadRespectsFiltersAndGrouping(t *testing.T) {
@@ -117,14 +73,14 @@ func TestCollapsedUnreadRespectsFiltersAndGrouping(t *testing.T) {
 		for _, grouping := range []string{groupProject, groupDevice, groupAgent} {
 			s.grouping = grouping
 			s.filters = sessionFilters{Devices: map[string]bool{"remote": true}}
-			for _, row := range s.directoryRows() {
-				if row.Unread && row.Section != "recent" {
+			for _, row := range s.directoryRows().browse {
+				if row.Unread {
 					t.Fatal("filtered session contributed unread", grouping, row)
 				}
 			}
 			s.filters = sessionFilters{}
 			found := false
-			for _, row := range s.directoryRows() {
+			for _, row := range s.directoryRows().browse {
 				found = found || row.Kind == "project" && row.Unread
 			}
 			if !found {
@@ -158,6 +114,50 @@ func (f *projectCreationAPI) Call(ctx context.Context, method string, p Object, 
 	}
 }
 
+func TestProjectChoicesFollowSidebarOrder(t *testing.T) {
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s := sidebarInteractionFixture(cx)
+		s.sessions = []Object{
+			{"id": "a", "deviceId": "local", "providerId": "pi", "cwd": "/local/alpha", "createdAt": 60},
+			{"id": "b", "deviceId": "remote", "providerId": "codex-app", "cwd": "/remote/beta", "createdAt": 40},
+			{"id": "z", "deviceId": "remote", "providerId": "pi", "cwd": "/remote/zulu", "projectKey": "shared", "createdAt": 90},
+			{"id": "c", "deviceId": "remote", "providerId": "pi", "cwd": "/remote/cedar", "createdAt": 20},
+			{"id": "clone", "deviceId": "local", "providerId": "codex-app", "cwd": "/local/zulu", "projectKey": "shared", "createdAt": 10},
+			{"id": "pin", "deviceId": "local", "providerId": "pi", "cwd": "/local/alpha", "createdAt": 500},
+		}
+		s.pinned[sessionIdentity(s.sessions[len(s.sessions)-1])] = 1
+		s.collapsed["section:all"] = true
+		registered := map[string][]Object{"remote": {{"root": "/remote/000-extra"}}}
+		for _, tc := range []struct {
+			grouping string
+			paths    []string
+		}{
+			{groupProject, []string{"/local/zulu", "/remote/zulu", "/local/alpha", "/remote/beta", "/remote/cedar"}},
+			{groupDevice, []string{"/remote/zulu", "/remote/beta", "/remote/cedar", "/local/alpha", "/local/zulu"}},
+			{groupAgent, []string{"/remote/zulu", "/remote/cedar", "/remote/beta", "/local/alpha", "/local/zulu"}},
+		} {
+			s.grouping = tc.grouping
+			choices := s.projectChoices(nil, registered, s.sidebarProjectOrder())
+			var paths []string
+			for _, loc := range choices {
+				paths = append(paths, loc.Path)
+			}
+			if len(paths) != 12 {
+				t.Fatalf("%s lost device/Agent choices: %v", tc.grouping, paths)
+			}
+			paths = slices.Compact(paths)
+			if paths[len(paths)-1] != "/remote/000-extra" {
+				t.Fatal("registered-only project displaced a sidebar project", paths)
+			}
+			paths = paths[:len(paths)-1]
+			if !slices.Equal(paths, tc.paths) {
+				t.Errorf("%s project order = %v, want %v", tc.grouping, paths, tc.paths)
+			}
+		}
+		return core.View{}
+	})
+}
+
 func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 	var s *State
 	var project directoryRow
@@ -165,10 +165,13 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = f
+		s.grouping = groupProject
+		s.sessions[0]["status"] = "idle"
 		s.sessions[0]["projectDir"] = "/local/reign"
 		s.sessions[1]["projectDir"] = `C:\work\reign`
 		s.sessions[1]["providerId"] = "pi"
-		for _, r := range s.directoryRows() {
+		s.sessions[1]["gitInfo"] = Object{"repository": "github.com/team/reign"}
+		for _, r := range s.directoryRows().browse {
 			if r.Kind == "project" {
 				project = r
 				break
@@ -200,39 +203,101 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 		app.RightClick("id:" + project.ID)
 		app.Press("id:project-create-action")
 	}
-	app.WaitFor("id:new-session-cwd", time.Second)
-	if s.collapsed[project.Group] || app.Find("id:new-session-cwd").Text != "/local/reign" || str(s.selected, "id") != "design" {
-		t.Fatal("project action collapsed/navigated or lost project root")
+	remoteProject := "id:" + projectChoiceID(projectLocation{Target: "remote", Provider: "pi", Path: `C:\work\reign`})
+	app.WaitFor(remoteProject, time.Second)
+	if app.Find("id:dialog-create").Props.Label != "新建会话" || app.Find("id:project-search").Style.BorderWidth != 0 || app.Exists("id:dialog-create >> role:header") {
+		t.Fatal("project picker should open with a borderless search and an accessible dialog name")
 	}
-	app.Press("id:new-session-device")
-	app.Press("role:option Linux Studio")
-	app.WaitUntil(time.Second, func() bool { return app.Find("id:new-session-cwd").Text == `C:\work\reign` })
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:project-search").Focused })
+	row := app.Find(remoteProject)
+	if len(row.Children) != 2 || row.Children[0].Text != "reign" {
+		t.Fatal("project row should contain the project name and a single metadata row")
+	}
+	metadata := row.Children[1].Children
+	if len(metadata) != 3 || metadata[1].Text != `Linux Studio · C:\work\reign` || metadata[2].Kind != metadata[0].Kind {
+		t.Fatal("the host and path should share a caption between the device and Agent icons")
+	}
+	if app.Exists("id:dialog-create-close") || globalBounds(app.Find("id:project-search-icon")).Origin.X != globalBounds(row.Children[0]).Origin.X {
+		t.Fatal("the picker should start at the project list inset and omit the close button")
+	}
+	app.Screenshot("project-picker-search")
+	app.Post(func() { s.setAppearance("dark") })
+	app.Settle()
+	if nsgotest.Target() != "macos" {
+		app.HoverAt("id:project-search", core.Point{X: 17, Y: 16})
+		app.WaitUntil(time.Second, func() bool { return app.Find("id:project-search-surface").Style.Background != 0 })
+	}
+	app.Screenshot("project-picker-search-dark")
+	if nsgotest.Target() == "macos" {
+		app.Focus(remoteProject)
+	} else {
+		app.Hover(remoteProject)
+		app.Advance(500 * time.Millisecond)
+	}
+	if app.Exists("id:group-info-card") || len(f.writes) != 0 {
+		t.Fatal("hovering a project opened details or created a session")
+	}
+	app.Screenshot("project-picker-paths")
+	if s.collapsed[project.Group] || str(s.selected, "id") != "design" {
+		t.Fatal("opening project changed selection")
+	}
+	app.Press("id:project-picker-filters")
+	openFilterDimension(app, "device")
+	app.Press("id:" + sessionFilterID("device", "remote"))
+	leaveFilterDimension(app, "device")
+	openFilterDimension(app, "agent")
+	app.Press("id:" + sessionFilterID("agent", "pi"))
+	leaveFilterDimension(app, "agent")
+	closeSectionFilters(app)
+	if app.Exists("id:"+projectChoiceID(projectLocation{Target: "local", Provider: "pi", Path: "/local/reign"})) || s.filters.count() != 0 {
+		t.Fatal("creation did not independently filter the device and Agent")
+	}
+	app.Type("id:project-search", "no-matching-project")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists(remoteProject) })
+	app.Press("id:project-search-clear")
+	app.WaitFor(remoteProject, time.Second)
+	if app.Exists("id:project-search-clear") || app.Exists("id:"+projectChoiceID(projectLocation{Target: "local", Provider: "pi", Path: "/local/reign"})) {
+		t.Fatal("clearing project search should retain the active filters")
+	}
+	app.Type("id:project-search", "REIGN")
 	app.Screenshot("project-create-remote-directory")
-	app.Press("id:create-session-confirm")
+	app.Press(remoteProject)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
+	if len(f.writes) != 0 || s.projectDraft(s.selected) == nil {
+		t.Fatal("project selection must only open a draft")
+	}
+	app.Type("id:chat-input", "first message")
+	app.Press("id:send-message")
 	app.WaitUntil(time.Second, func() bool { return len(f.writes) > 0 })
 	w := <-f.writes
 	if w.target != "remote" || str(w.request, "provider") != "pi" || str(object(w.request["options"]), "cwd") != `C:\work\reign` {
 		t.Fatal("creation used another device's Agent/path", w.target, w.request)
 	}
-	app.WaitFor("id:create-session-confirm-loading", time.Second)
-	app.PressAt("id:create-session-confirm", core.Point{X: 8, Y: 8})
-	if len(f.writes) > 0 {
+	app.Post(func() { s.send("send") })
+	if !app.Find("id:send-message").Props.Disabled || len(f.writes) > 0 {
 		t.Fatal("duplicate create")
 	}
 	w.result <- errors.New("Fixture rejected before creation")
-	app.WaitUntil(time.Second, func() bool { return !app.Find("id:create-session-confirm").Props.Disabled })
-	if app.Find("id:new-session-cwd").Text != `C:\work\reign` || app.Find("id:chat-input").Text != "保留当前草稿" {
-		t.Fatal("failed creation lost form or existing conversation draft")
+	app.WaitUntil(time.Second, func() bool { return !app.Find("id:send-message").Props.Disabled })
+	if app.Find("id:chat-input").Text != "first message" || s.drafts["local|pi|design"].Text != "保留当前草稿" {
+		t.Fatal("failed creation lost draft")
 	}
-	app.Press("id:create-session-confirm")
+	app.Press("id:send-message")
 	app.WaitUntil(time.Second, func() bool { return len(f.writes) > 0 })
 	(<-f.writes).result <- nil
-	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:new-session-cwd") })
+	app.WaitUntil(time.Second, func() bool { return str(s.selected, "id") == "created" })
 	app.Press("id:new-session")
-	app.WaitFor("id:new-session-cwd", time.Second)
-	if app.Find("id:new-session-cwd").Text != "" {
+	app.WaitFor("id:project-search", time.Second)
+	if app.Find("id:project-search").Text != "" {
 		t.Fatal("global creation retained old project context")
 	}
+	app.Type("id:project-search", "reign")
+	app.Key("Escape")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
+	app.Press("id:new-session")
+	app.WaitFor("id:project-search", time.Second)
+	app.PressAt("id:dialog-create", core.Point{X: 8, Y: -12})
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
 }
 
 func TestProjectCreateTouchAndOfflineScope(t *testing.T) {
@@ -244,7 +309,7 @@ func TestProjectCreateTouchAndOfflineScope(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.grouping = groupAgent
-		for _, r := range s.directoryRows() {
+		for _, r := range s.directoryRows().browse {
 			if r.Kind == "project" && r.Target == "remote" {
 				project = r
 				break
@@ -259,8 +324,120 @@ func TestProjectCreateTouchAndOfflineScope(t *testing.T) {
 	app.LongPress("id:" + project.ID)
 	app.WaitFor("id:project-create-action", time.Second)
 	app.Press("id:project-create-action")
-	app.WaitFor("id:new-session-cwd", time.Second)
-	if s.collapsed[project.Group] || app.Exists("id:new-session-provider") || app.Find("id:new-session-cwd").Text != "" {
+	app.WaitFor("id:project-search", time.Second)
+	if s.collapsed[project.Group] || app.Exists("id:project-choices") {
 		t.Fatal("offline project fell back to an unrelated device/path")
 	}
+	app.PressAt("id:dialog-create", core.Point{X: 8, Y: -12})
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
+	app.Post(func() {
+		s.devices[1]["connected"] = true
+		s.openSessionCreation(nil)
+	})
+	loc := projectLocation{Target: "remote", Provider: "pi", Path: "/srv/reign"}
+	localProject := "id:" + projectChoiceID(projectLocation{Target: "local", Provider: "codex-app", Path: str(s.sessions[0], "cwd")})
+	app.WaitFor(localProject, time.Second)
+	longPath := app.Find(localProject).Children[1].Children[1]
+	if longPath.Text != "本机 · "+str(s.sessions[0], "cwd") || globalBounds(longPath).Size.Height <= longPath.TextStyle.LineHeight {
+		t.Fatal("the full project path should wrap on a narrow screen")
+	}
+	app.ScrollTo("id:project-choices", core.Point{})
+	app.WaitFor("id:"+projectChoiceID(loc), time.Second)
+	app.LongPress("id:" + projectChoiceID(loc))
+	app.WaitFor("id:project-info-device >> text:Linux Studio", time.Second)
+	app.Find(`id:group-info-card >> text:"/srv/reign"`)
+	if app.Exists("id:create-session-confirm-loading") {
+		t.Fatal("holding a project should only open its details")
+	}
+}
+
+type folderPickerAPI struct {
+	*projectCreationAPI
+	folderCreated bool
+}
+
+func (f *folderPickerAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.call" && str(r, "provider") == "pi" && target == "remote" {
+		const home = "/fixture/home"
+		opts := object(r["params"])
+		path := str(opts, "path")
+		switch str(r, "method") {
+		case "directory.list":
+			switch path {
+			case "", home:
+				return Object{"path": home, "parent": "/fixture", "folders": []Object{{"name": "work", "path": home + "/work"}}}, nil
+			case home + "/work":
+				return Object{"path": path, "parent": home}, nil
+			case home + "/work/new":
+				if f.folderCreated {
+					return Object{"path": path, "parent": home + "/work"}, nil
+				}
+			}
+			return nil, errors.New("fixture folder not found")
+		case "directory.create":
+			if path != home+"/work" || str(opts, "name") != "new" {
+				return nil, errors.New("wrong folder")
+			}
+			f.folderCreated = true
+			return Object{"path": home + "/work/new"}, nil
+		}
+	}
+	return f.projectCreationAPI.Call(ctx, method, p, target, r)
+}
+
+func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
+	f := &folderPickerAPI{projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 1)}}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s := workspaceLayoutFixture(cx)
+		object(s.workspaces["remote"].providers[1]["capabilities"])["directoryBrowse"] = true
+		s.api = f
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1024, 800), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	app.Press("id:new-session")
+	app.Press("id:choose-other-folder")
+	if app.Exists("id:new-session-cwd") {
+		t.Fatal("browsing before host selection")
+	}
+	app.Press("id:project-device-remote")
+	child := "id:" + sessionFilterID("folder", "/fixture/home/work")
+	app.WaitFor(child, time.Second)
+	app.Press(child)
+	app.WaitUntil(time.Second, func() bool {
+		return app.Find("id:new-session-cwd").Text == "/fixture/home/work" && !app.Find("id:folder-new").Props.Disabled
+	})
+	app.Press("id:folder-parent")
+	app.WaitFor(child, time.Second)
+	app.Press(child)
+	app.WaitUntil(time.Second, func() bool { return !app.Find("id:folder-new").Props.Disabled })
+	app.Press("id:folder-new")
+	app.Type("id:folder-name", "new")
+	app.Press("id:folder-create")
+	app.WaitUntil(time.Second, func() bool {
+		return app.Find("id:new-session-cwd").Text == "/fixture/home/work/new" && !app.Find("id:create-session-confirm").Props.Disabled
+	})
+	app.Screenshot("remote-project-folder")
+	app.Press("id:create-session-confirm")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
+	if len(f.writes) != 0 {
+		t.Fatal("created before first message")
+	}
+	app.Type("id:chat-input", "fixture")
+	app.Press("id:model-selector")
+	app.WaitFor("id:project-agent-pi", time.Second)
+	if !app.Find("id:project-agent-codex-app").Props.Selected || !app.Find("id:project-agent-claude-code").Props.Disabled {
+		t.Fatal("unexpected draft Agent availability")
+	}
+	app.Press("id:project-agent-pi")
+	app.Key("Escape")
+	if app.Find("id:chat-input").Text != "fixture" || len(f.writes) != 0 {
+		t.Fatal("switching Agent consumed draft")
+	}
+	app.Press("id:send-message")
+	app.WaitUntil(time.Second, func() bool { return len(f.writes) > 0 })
+	w := <-f.writes
+	if w.target != "remote" || str(w.request, "provider") != "pi" || str(object(w.request["options"]), "cwd") != "/fixture/home/work/new" {
+		t.Fatal("incorrect host path", w)
+	}
+	w.result <- nil
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
 }

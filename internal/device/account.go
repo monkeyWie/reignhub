@@ -52,7 +52,7 @@ type AccountRequest struct {
 	ControllerToken string `json:"controllerToken,omitempty"`
 }
 
-func AccountAction(ctx context.Context, service, token, action string, params AccountRequest) (any, error) {
+func AccountAction(ctx context.Context, service, token, action string, params AccountRequest) (map[string]any, error) {
 	paths := map[string]string{
 		"send": "/api/account/device-email/send", "verify": "/api/account/device-email/verify",
 		"password": "/api/account/device-email/password", "start": "/api/account/device-login/start",
@@ -65,4 +65,33 @@ func AccountAction(ctx context.Context, service, token, action string, params Ac
 	var out map[string]any
 	err := Post(ctx, service, token, path, params, &out)
 	return out, err
+}
+
+// AccountDirectory projects service identities onto the controller's local environment
+// routes. Resolving a route neither pairs the peer nor creates a saved transport.
+func AccountDirectory(ctx context.Context, directory map[string]any, service, self string, route func(context.Context, string) (string, error)) (map[string]any, error) {
+	origin, err := ServiceURL(service)
+	if err != nil {
+		return nil, err
+	}
+	entries, ok := directory["devices"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("无效的账号设备目录")
+	}
+	devices := make([]map[string]any, 0, len(entries))
+	for _, raw := range entries {
+		d, _ := raw.(map[string]any)
+		host, _ := d["id"].(string)
+		code, _ := d["connectionId"].(string)
+		public, _ := d["public"].(string)
+		if host == self || host == "" || code == "" || public == "" {
+			continue
+		}
+		id, err := route(ctx, origin+"|"+host)
+		if err != nil {
+			return nil, err
+		}
+		devices = append(devices, map[string]any{"id": id, "host": host, "service": origin, "connectionId": code, "public": public, "name": d["name"]})
+	}
+	return map[string]any{"devices": devices, "service": origin}, nil
 }

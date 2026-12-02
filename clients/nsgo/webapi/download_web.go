@@ -17,6 +17,20 @@ func (s *Store) Download(ctx context.Context, method, env string, p Object) (any
 	key := []any{env, str(p, "key")}
 	tables := []any{"download_cache", "download_sizes"}
 	var req js.Value
+	if method == "client.assetCache.removePrefix" {
+		prefix := str(p, "key")
+		if env == "" || prefix == "" {
+			return nil, errors.New("missing cache scope")
+		}
+		// Checkpoint keys have an ASCII suffix containing block/chunk offsets.
+		span := js.Global().Get("IDBKeyRange").Call("bound", key, []any{env, prefix + "\uffff"})
+		return nil, s.transaction(ctx, tables, "readwrite", func(tx js.Value) func() {
+			for _, table := range tables {
+				tx.Call("objectStore", table).Call("delete", span)
+			}
+			return nil
+		})
+	}
 	if method == "client.assetCache.clear" {
 		err := s.transaction(ctx, tables, "readwrite", func(tx js.Value) func() {
 			for _, t := range tables {

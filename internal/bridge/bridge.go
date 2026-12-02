@@ -132,7 +132,7 @@ func CallContext(parent context.Context, raw string) string {
 	}
 	var p struct {
 		Service, Code, Public, Password, Name, ID, Provider, Email, OTP string
-		RelayOnly                                                       bool
+		RelayOnly, Automatic                                            bool
 	}
 	if len(in.Params) > 0 {
 		if e := json.Unmarshal(in.Params, &p); e != nil {
@@ -142,7 +142,7 @@ func CallContext(parent context.Context, raw string) string {
 	var out any
 	var e error
 	switch in.Method {
-	case "client.assetCache.get", "client.assetCache.put", "client.assetCache.clear":
+	case "client.assetCache.get", "client.assetCache.put", "client.assetCache.clear", "client.assetCache.removePrefix":
 		var params struct{ Key, Data string }
 		if err := json.Unmarshal(in.Params, &params); err != nil {
 			return answer(nil, err)
@@ -163,6 +163,8 @@ func CallContext(parent context.Context, raw string) string {
 			if e == nil {
 				e = h.Assets.Put(in.Target, params.Key, b)
 			}
+		case "client.assetCache.removePrefix":
+			e = h.Assets.RemovePrefix(in.Target, params.Key)
 		case "client.assetCache.clear":
 			e = h.Assets.Clear(in.Target)
 		}
@@ -170,10 +172,17 @@ func CallContext(parent context.Context, raw string) string {
 		out, e = h.Account(ctx, p.Service, p.Name, strings.TrimPrefix(in.Method, "client.account."), device.AccountRequest{Email: p.Email, OTP: p.OTP, Password: p.Password, ID: p.ID, Provider: p.Provider})
 	case "client.list":
 		out, e = h.List()
+	case "client.checkConnection":
+		h.CheckPaths(in.Target)
 	case "client.presence":
 		out, e = h.Presence(ctx)
 	case "client.connect":
 		_, e = h.Connect(ctx, p.Service, p.Code, p.Public, p.Password, p.Name, p.RelayOnly)
+		if e == nil {
+			out, e = h.List()
+		}
+	case "client.accountConnect":
+		_, e = h.ConnectAccount(ctx, p.Service, p.Code, p.Public, p.Name, p.Automatic)
 		if e == nil {
 			out, e = h.List()
 		}
@@ -252,6 +261,15 @@ func CallContext(parent context.Context, raw string) string {
 			}
 			e = embedded.Call(ctx, r, &out)
 		}
+	}
+	if e == nil && (in.Method == "client.account.devices" || in.Method == "host.account.devices") {
+		dir, _ := out.(map[string]any)
+		origin := p.Service
+		if in.Method == "host.account.devices" {
+			origin, _ = dir["service"].(string)
+		}
+		self, _ := dir["self"].(string)
+		out, e = device.AccountDirectory(ctx, dir, origin, self, h.DB.Route)
 	}
 	return answer(out, e)
 }

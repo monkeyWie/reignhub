@@ -204,6 +204,9 @@ func committedTail(value Object, patch persistence.HistoryPatch, refresh bool) O
 }
 
 func (s *State) persistSnapshot() {
+	if str(s.selected, "providerId") == projectDraftProvider {
+		return
+	}
 	if s.snapshots == nil || s.selected == nil || s.transcript == nil {
 		return
 	}

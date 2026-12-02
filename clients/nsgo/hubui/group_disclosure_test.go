@@ -14,7 +14,9 @@ func TestGroupInformationAndFolderDisclosure(t *testing.T) {
 	var group directoryRow
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
-		for _, r := range s.directoryRows() {
+		s.grouping = groupProject
+		s.sessions[0]["status"] = "idle"
+		for _, r := range s.directoryRows().browse {
 			if r.Kind == "project" {
 				group = r
 				break
@@ -77,7 +79,9 @@ func TestGroupInformationTouchHold(t *testing.T) {
 	var group directoryRow
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
-		for _, r := range s.directoryRows() {
+		s.grouping = groupProject
+		s.sessions[0]["status"] = "idle"
+		for _, r := range s.directoryRows().browse {
 			if r.Kind == "project" {
 				group = r
 				break

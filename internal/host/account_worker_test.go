@@ -13,6 +13,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/clienthub"
 	"github.com/monkeyWie/reignhub/internal/config"
 	"github.com/monkeyWie/reignhub/internal/control"
+	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/monkeyWie/reignhub/internal/host"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/remote"
@@ -90,9 +91,30 @@ func TestAccountWorkerDirectAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	invoke(t, m, "host.account.verify", map[string]string{"email": email, "otp": mail.OTP, "serviceUrl": origin, "controllerToken": token})
-	saved, err := hub.Connect(ctx, origin, info["connectionId"].(string), info["public"].(string), "", "Account fixture", false)
+	raw, err := hub.Account(ctx, origin, "Account fixture", "devices", device.AccountRequest{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	directory, err := device.AccountDirectory(ctx, raw.(map[string]any), origin, "", hub.DB.Route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry map[string]any
+	for _, d := range directory["devices"].([]map[string]any) {
+		if d["host"] == info["deviceId"] {
+			entry = d
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatal("linked host missing from directory")
+	}
+	saved, err := hub.ConnectAccount(ctx, origin, info["connectionId"].(string), info["public"].(string), "Account fixture", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ID != entry["id"] {
+		t.Fatal("account directory and transport used different environment IDs")
 	}
 	if saved.AccountBinding == "" {
 		t.Fatal("manual approval was used")
@@ -108,4 +130,11 @@ func TestAccountWorkerDirectAndRemoval(t *testing.T) {
 	if _, err = hub.Call(ctx, saved.ID, control.Request{Method: "providers", Fresh: true}); err == nil {
 		t.Fatal("access survived removal")
 	}
+	if _, err = hub.ConnectAccount(ctx, origin, info["connectionId"].(string), info["public"].(string), "Account fixture", true); err == nil {
+		t.Fatal("revoked host accepted a directory connection")
+	}
+	if pending := invoke(t, m, "host.info", nil).(map[string]any)["pending"].([]map[string]any); len(pending) != 0 {
+		t.Fatal("automatic account connection requested manual pairing")
+	}
+
 }

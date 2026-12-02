@@ -227,3 +227,66 @@ func TestClientUploadIdentitySurvivesLostAcknowledgements(t *testing.T) {
 		t.Fatal("same ID accepted different metadata")
 	}
 }
+
+func TestFullStoreExportsVerifiedWorkspaceFile(t *testing.T) {
+	ctx := t.Context()
+	s := New(t.TempDir())
+	if err := s.init(); err != nil {
+		t.Fatal(err)
+	}
+	occupied := filepath.Join(s.Root, "objects", "pressure")
+	if err := os.WriteFile(occupied, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(occupied, MaxStoreSize); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	data := bytes.Repeat([]byte("artifact"), ChunkSize/2)
+	path := filepath.Join(root, "game.apk")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope("codex", "fixture")
+	a := s.ImportFile(ctx, scope, "link", path, root, false)
+	if a.State != "ready" || a.SHA256 != Hash(data) || a.Size != int64(len(data)) {
+		t.Fatal("workspace export unavailable at quota")
+	}
+	if _, err := os.Stat(s.object(a.SHA256)); !os.IsNotExist(err) {
+		t.Fatal("quota exceeded by copied export")
+	}
+	if got := s.Import(ctx, scope, "arbitrary", path, false); got.State != "storageFull" {
+		t.Fatal("unscoped import bypassed quota")
+	}
+	s = New(s.Root)
+	offset := int64(ChunkSize - 9)
+	params := Params{ID: a.ID, Offset: offset}
+	if _, err := s.Handle(ctx, Scope("codex", "other"), "attachment.read", params); err == nil {
+		t.Fatal("another session could read the file")
+	}
+	value, err := s.Handle(ctx, scope, "attachment.read", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := base64.StdEncoding.DecodeString(value.(Chunk).Data)
+	if err != nil || !bytes.Equal(block, data[offset:offset+ChunkSize]) {
+		t.Fatal("resumed download changed bytes")
+	}
+	if err := os.Remove(occupied); err != nil {
+		t.Fatal(err)
+	}
+	_, input, err := s.Input(scope, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(input); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("materialized input changed bytes")
+	}
+	data[offset+12] ^= 1
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := s.Handle(ctx, scope, "attachment.read", params); err == nil || value != nil {
+		t.Fatal("returned content after an in-place edit to the requested range")
+	}
+}

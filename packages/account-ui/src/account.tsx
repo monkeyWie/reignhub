@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "./ui";
 import { EmailSignIn } from "./email-sign-in";
 interface Limits {
@@ -28,11 +28,19 @@ interface Plan {
   priceLabel: string;
   purchasable: boolean;
 }
-async function api<T>(path: string, body?: unknown): Promise<T> {
+function byDeviceId(a: { id: string }, b: { id: string }) {
+  return a.id.localeCompare(b.id);
+}
+async function api<T>(
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const r = await fetch(path, {
     credentials: "include",
+    signal,
     ...(body === undefined
-      ? {}
+      ? { cache: "no-store" }
       : {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -54,17 +62,30 @@ export function AccountPage({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [newPassword, setNewPassword] = useState("");
-  async function refresh() {
+  const reading = useRef<AbortController | null>(null);
+  async function refresh(background = false) {
+    if (background && reading.current) return;
+    reading.current?.abort();
+    const request = new AbortController();
+    reading.current = request;
     try {
       const data = await api<{
         account: Account | null;
         providers: string[];
         plans: Plan[];
         deployment: string;
-      }>("/api/account");
+      }>(
+        "/api/account",
+        undefined,
+        AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
+      );
+      if (request.signal.aborted) return;
+      data.account?.devices.sort(byDeviceId);
+      data.account?.controllers?.sort(byDeviceId);
       setAccount(data.account || undefined);
       setPlans(data.plans);
       setProviders(data.providers);
+      if (background) return;
       const url = new URL(location.href);
       const provider = url.searchParams.get("provider");
       if (
@@ -81,9 +102,13 @@ export function AccountPage({
           "这是自行部署的开源服务，无需账号，连接与中继没有商业套餐限制。",
         );
     } catch {
-      setError("此服务没有启用账号系统。开源自建服务可直接连接设备。");
+      if (!background && !request.signal.aborted)
+        setError("此服务没有启用账号系统。开源自建服务可直接连接设备。");
     } finally {
-      setLoading(false);
+      if (reading.current === request) {
+        reading.current = null;
+        if (!request.signal.aborted) setLoading(false);
+      }
     }
   }
   useEffect(() => {
@@ -92,7 +117,23 @@ export function AccountPage({
     if (p.get("code")) {
       setCode(p.get("code")!);
     }
+    return () => reading.current?.abort();
   }, []);
+  const syncVisibleAccount = useEffectEvent(() => {
+    if (account && document.visibilityState === "visible") void refresh(true);
+  });
+  const accountId = account?.user.id;
+  useEffect(() => {
+    if (!accountId) return;
+    const timer = window.setInterval(syncVisibleAccount, 30_000);
+    document.addEventListener("visibilitychange", syncVisibleAccount);
+    window.addEventListener("focus", syncVisibleAccount);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncVisibleAccount);
+      window.removeEventListener("focus", syncVisibleAccount);
+    };
+  }, [accountId]);
   async function emailLogin(
     action: "send" | "verify" | "password",
     email: string,
@@ -141,6 +182,7 @@ export function AccountPage({
             onClick={async () => {
               try {
                 await api("/api/auth/sign-out", {});
+                reading.current?.abort();
                 setAccount(undefined);
               } catch (e) {
                 setError(String(e));

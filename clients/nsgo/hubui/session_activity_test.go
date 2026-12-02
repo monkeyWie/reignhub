@@ -18,7 +18,7 @@ func TestSessionActivityIndicatorsAndCompletion(t *testing.T) {
 		s.observeSessionActivity("local", []Object{running})
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1100, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
-	row := sessionRowID("all", running)
+	row := sessionRowID("working", running)
 	spinner := app.Find("id:running-" + row).ID
 	app.Focus("id:chat-input")
 	app.Compose("id:chat-input", "wei")
@@ -35,7 +35,7 @@ func TestSessionActivityIndicatorsAndCompletion(t *testing.T) {
 				if op.Color == core.RGB(c.brand) {
 					t.Fatal("ordinary loading uses the brand attention color")
 				}
-				foundInk = foundInk || op.Color == core.RGB(c.secondary)
+				foundInk = foundInk || op.Color == core.RGB(c.sidebarSecondary)
 			}
 			for _, child := range v.Children {
 				checkDrawing(child)
@@ -43,6 +43,9 @@ func TestSessionActivityIndicatorsAndCompletion(t *testing.T) {
 		}
 		checkDrawing(app.Find("id:running-" + row))
 		input := app.Find("id:chat-input")
+		if !input.Input.NoAutoCorrect {
+			t.Fatal("composer enabled automatic spelling corrections")
+		}
 		if input.Input.AccentColor != core.RGB(c.text) || input.Input.AutoCapitalize != core.AutoCapitalizeNone {
 			t.Fatal("composer did not configure input-method color and capitalization")
 		}
@@ -81,6 +84,9 @@ func TestSessionActivityIndicatorsAndCompletion(t *testing.T) {
 		}
 		row = sessionRowID("pinned", running)
 		app.HoverOut()
+	}
+	if s.pinned[sessionIdentity(running)] == 0 {
+		row = sessionRowID("all", running)
 	}
 	// Another Agent with the same native ID cannot settle Codex execution.
 	app.Post(func() {
@@ -145,6 +151,7 @@ func TestCompletionIgnoresFailureOfflineAndInitialHistory(t *testing.T) {
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		ss := copyObject(s.sessions[0])
+		ss["id"] = "previously-unseen"
 		for _, terminal := range []string{"idle", "completed", "failed", "interrupted", "unknown", "notLoaded"} {
 			ss["status"] = terminal
 			s.observeSessionActivity("local", []Object{ss})

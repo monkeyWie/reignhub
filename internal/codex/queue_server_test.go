@@ -64,14 +64,16 @@ func TestServerQueueMergeAndLiveConsumption(t *testing.T) {
 	}
 }
 
-func TestSharedServerQueueClearsAfterNotification(t *testing.T) {
+func TestPrivateServerQueueClearsAfterNotification(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("AppData", home)
 	p := New(config.Config{}, "", events.New())
-	p.shared = &sharedConnection{}
+	p.ipc = newAppIPC(p)
+	t.Cleanup(p.ipc.cancel)
+	p.ipc.followed["selected"] = &followedThread{}
 	var mu sync.Mutex
 	entries := json.RawMessage(`[{"id":"server","clientUserMessageId":"local","input":[{"type":"text","text":"queued"}]}]`)
 	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {

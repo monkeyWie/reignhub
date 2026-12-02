@@ -132,6 +132,18 @@ func (c *Cache) remove(files []string) error {
 	return nil
 }
 func (c *Cache) Clear(env string) error {
+	return c.clear(env, "")
+}
+
+// RemovePrefix discards checkpoint entries for one attachment on one device.
+func (c *Cache) RemovePrefix(env, prefix string) error {
+	if prefix == "" || env == "" {
+		return fmt.Errorf("missing cache scope")
+	}
+	return c.clear(env, prefix)
+}
+
+func (c *Cache) clear(env, prefix string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	db, err := c.open()
@@ -139,7 +151,7 @@ func (c *Cache) Clear(env string) error {
 		return err
 	}
 	defer db.Close()
-	rows, err := db.Query("DELETE FROM download_cache WHERE ?='' OR env=? RETURNING file", env, env)
+	rows, err := db.Query("DELETE FROM download_cache WHERE (?='' OR env=?) AND instr(key,?)=1 RETURNING file", env, env, prefix)
 	if err != nil {
 		return err
 	}

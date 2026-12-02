@@ -47,7 +47,10 @@ func TestAndroidBackConfirmationResetsAfterNavigation(t *testing.T) {
 		t.Fatal("session selection reused the previous exit confirmation")
 	}
 	showSessionDirectory(t, app)
+	app.Press("id:remote-devices")
 	app.Press("id:connect-device")
+	app.Back()
+	app.Find("id:dialog-devices")
 	app.Back()
 	app.Find("id:session-sidebar")
 	app.Back()

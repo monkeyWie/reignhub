@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/nsgo-dev/nsgo/core"
@@ -20,6 +21,13 @@ type draftState struct {
 }
 
 type State struct {
+	portMappings             []portMapping
+	pendingPorts             map[*portMapping]context.CancelFunc
+	previewWindows           map[*core.Window]servicePreview
+	webPreview               servicePreview
+	mobilePreview            *core.Signal[*servicePreview]
+	previewFraction          *core.Signal[float32]
+	projectDrafts            map[string]*projectDraft
 	composerControls         []Object
 	composerControlsRevision uint64
 	composerContentRevision  uint64
@@ -31,7 +39,6 @@ type State struct {
 	terminalPanels           map[string]*terminalPanel
 	terminalCache            []*terminalTab
 	composerRef              *core.Ref
-	codexRestart             *sessionCodexRestart
 	draftWriter              *draftWriter
 	draftSaveFailed          bool
 	draftLoads               map[string]string
@@ -46,7 +53,7 @@ type State struct {
 	clientName                                              string
 	drafts                                                  map[string]draftState
 	expanded                                                map[string]bool
-	createProject                                           []projectLocation
+	createProject                                           *directoryRow
 	cx                                                      *core.Scope
 	api                                                     API
 	ctx                                                     context.Context
@@ -60,12 +67,18 @@ type State struct {
 	host, selected, transcript, scanned                     Object
 	accountLogin, accountStatus                             Object
 	accountStatusLoading                                    bool
-	accountDevices                                          []Object
+	accountDevices, savedDevices                            []Object
+	accountOrigin                                           string
+	accountChecked                                          time.Time
+	accountRefreshPending                                   bool
+	deviceListReady                                         bool
 	target, error, notice, model                            string
 	modelBase                                               string
 	noticeGeneration                                        uint64
 	noticeTimer                                             func() bool
 	failure                                                 *sessionOperationError
+	imageCopyCancel                                         context.CancelFunc
+	imageCopyError                                          *core.Signal[string]
 	copiedValue                                             string
 	copyVersion                                             uint64
 	copyTimer                                               func() bool
@@ -81,8 +94,9 @@ type State struct {
 	messageRows                                             []Message
 	uploads                                                 []*Upload
 	uploadQueue                                             []*Upload
+	attachmentReads                                         map[string]int
 	uploadActive                                            int
-	downloadTask                                            *attachmentDownload
+	downloads                                               downloadManager
 	images                                                  map[string][]byte
 	loadingImages                                           map[string]bool
 	imageOrder                                              []string
@@ -106,6 +120,7 @@ type State struct {
 	timeline                                                *messageScrollAnchor
 	loadingMotion                                           *loadingMotion
 	pendingSends                                            map[string]string
+	firstCodexTurns                                         map[string]bool
 	outgoing                                                map[string][]*outgoingMessage
 	outgoingRemoved                                         map[string]map[string]bool
 	streamKey, streamEpoch                                  string
@@ -113,8 +128,10 @@ type State struct {
 	connectAttempt                                          *connectAttempt
 	workspaces                                              map[string]workspaceCache
 	catalogues                                              map[string]*catalogueState
+	projectSort                                             projectSortOrder
 	grouping                                                string
-	filters, recentFilters, pinnedFilters                   sessionFilters
+	sessionSearch                                           string
+	filters                                                 sessionFilters
 	removedSessions                                         map[string]bool
 	removalTarget                                           Object
 	uncertainRemovals                                       map[string]bool
@@ -126,6 +143,7 @@ type State struct {
 	sessionCacheOrder                                       []string
 	livePage                                                Object
 	openingRow                                              historyRowID
+	openingCacheChecked                                     bool
 	historyPrefix                                           historyPrefix
 	reading, readingOverlap                                 Object
 	landmarks                                               []persistence.Landmark
@@ -147,8 +165,8 @@ type State struct {
 	nativeTasks                                             map[string]Object
 	nativeTaskMonitors                                      map[string]*nativeTaskMonitor
 
-	appearance, settingsReturn, settingsSection string
-	rootBackDeadline                            time.Time
+	appearance, dialogReturn, settingsSection string
+	rootBackDeadline                          time.Time
 }
 
 func newState(cx *core.Scope, api API) *State {
@@ -158,13 +176,17 @@ func newState(cx *core.Scope, api API) *State {
 	api = identified
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &State{clientName: platformDeviceName(), drafts: map[string]draftState{}, expanded: map[string]bool{}, cx: cx, api: api, ctx: ctx, cancel: cancel, revision: core.NewSignal(cx, 0), width: core.NewSignal(cx, core.Points(1320)), dialog: core.NewSignal(cx, ""), draft: core.NewSignal(cx, ""), sessionWidth: core.NewSignal(cx, core.Points(300)), collapsed: map[string]bool{}, images: map[string][]byte{}, loadingImages: map[string]bool{}, previewIndex: core.NewSignal(cx, 0), prompted: map[string]bool{}, retrying: map[string]time.Time{}}
+	s.mobilePreview = core.NewSignal[*servicePreview](cx, nil)
+	s.previewFraction = core.NewSignal(cx, float32(0))
 	s.mobileClient = isMobile(cx) || info.Kind == "browser" && (info.Platform == "android" || info.Platform == "ios")
 	s.snapshots = newSnapshotWriter(ctx, identified.API, s.historySaved)
+	s.downloads = newDownloadManager(cx)
 	s.hostAuthorization = core.NewSignal(cx, "")
 	s.loadingMotion = newLoadingMotion(cx)
 	s.mobileSidebarOpen = core.NewSignal(cx, false)
 	s.sidebarHidden = core.NewSignal(cx, false)
 	s.loadSidebarPreferences()
+	s.loadProjectDrafts()
 	s.loadLastSession()
 	cx.Cleanup(func() {
 		cancel()
@@ -263,7 +285,7 @@ func (s *State) initialize() {
 			}
 		}
 		return nil, nil
-	}, func(any) { s.ready = true; s.poll(); s.refreshAccountStatus() })
+	}, func(any) { s.ready = true; s.poll() })
 	go func() {
 		tick := time.NewTicker(2 * time.Second)
 		defer tick.Stop()
@@ -336,6 +358,9 @@ func (s *State) poll() {
 	if s.ctx.Err() != nil {
 		return
 	}
+	if s.ready && !s.accountStatusLoading && time.Since(s.accountChecked) >= 30*time.Second && (s.accountStatus == nil || flag(s.accountStatus, "linked") || s.accountLogin != nil) {
+		s.refreshAccountStatus()
+	}
 	s.pollPresence()
 	s.pollLocal()
 	s.pollCatalogues()
@@ -362,7 +387,9 @@ func (s *State) pollPresence() {
 			}
 			s.setConnectionIssue("", "presence", err)
 			if err == nil {
-				s.devices = objects(v)
+				s.savedDevices = objects(v)
+				s.deviceListReady = true
+				s.mergeDevices()
 				s.reconcileEnvironments()
 				s.observeTransports()
 				s.openNativeSession()
@@ -431,6 +458,9 @@ func (s *State) selectDevice(id string) {
 	s.poll()
 }
 func (s *State) selectSession(session Object) {
+	if str(session, "providerId") == projectDraftProvider && s.projectDraft(session) == nil {
+		return
+	}
 	s.cancelSessionEntry()
 	s.restoreSession = nil
 	target := str(session, "deviceId")
@@ -443,14 +473,14 @@ func (s *State) selectSession(session Object) {
 		s.changed()
 		return
 	}
-	if s.snapshots != nil && s.snapshots.storage != nil {
+	if s.projectDraft(session) == nil && s.snapshots != nil && s.snapshots.storage != nil {
 		s.prepareSession(session, target)
 		return
 	}
-	s.openSession(session, target, nil, false)
+	s.openSession(session, target, nil)
 }
 
-func (s *State) openSession(session Object, target string, page Object, pageRead bool) {
+func (s *State) openSession(session Object, target string, cached *sessionOpening) {
 	if target != s.target {
 		s.selectDevice(target)
 	}
@@ -465,15 +495,18 @@ func (s *State) openSession(session Object, target string, page Object, pageRead
 	s.selected = session
 	s.saveLastSession()
 	s.transcriptSyncing = false
-	s.transcript = page
-	s.openingRow = firstHistoryRow(page)
-	if !pageRead {
+	s.openingCacheChecked = cached != nil && cached.checked
+	if cached != nil {
+		s.transcript = cached.tail
+		s.openingRow = firstHistoryRow(cached.tail)
+		s.historyPrefix = cached.prefix
+	} else {
 		s.transcript = s.sessionCache[s.key()]
 	}
 	s.restoreOutgoing(s.transcript)
 	s.reconcileOutgoing(time.Time{})
-	s.rebuildMessages()
 	s.approvals = nil
+	s.rebuildMessages()
 	s.models = nil
 	s.composerControls = s.loadSessionPermissions(target, str(session, "providerId"), str(session, "id"))
 	s.composerContentRevision++
@@ -487,7 +520,17 @@ func (s *State) openSession(session Object, target string, page Object, pageRead
 	s.timeline = nil
 	s.closeMobileSidebar()
 	s.changed()
-	s.loadCachedSession(pageRead)
+	if d := s.projectDraft(session); d != nil {
+		s.transcript = Object{"session": session}
+		s.cacheLoading, s.transcriptLoading = false, false
+		s.model, s.modelBase = d.Model, ""
+		if d.Creating && s.pendingSend() == "" {
+			s.error = locales.For(s.cx).CreationUnconfirmed()
+		}
+		s.startSessionWatch()
+		return
+	}
+	s.loadCachedSession(cached != nil)
 	s.startSessionWatch()
 }
 func (s *State) startSessionWatch() {
@@ -498,6 +541,10 @@ func (s *State) startSessionWatch() {
 		s.watchCancel()
 	}
 	s.resumeDraftUploads()
+	if d := s.projectDraft(s.selected); d != nil {
+		s.loadProjectModels(d)
+		return
+	}
 	s.transcriptSyncing = false
 	s.syncVisible = false
 	s.animateText = map[string]bool{}
@@ -538,14 +585,19 @@ func (s *State) startSessionWatch() {
 	}
 	go w.run(epoch, cursor)
 }
-func (s *State) setTranscript(t Object) {
+func (s *State) setTranscript(t Object) { s.applyTranscript(t, true) }
+
+func (s *State) applyTranscript(t Object, live bool) {
 	s.transcriptLoading = false
 	s.restoreOutgoing(t)
 	s.transcript = persistence.Align(s.transcript, mergeLatest(s.transcript, t))
 	summary := copyObject(object(s.transcript["session"]))
 	summary["recencyAt"] = transcriptRecency(s.transcript)
 	s.transcript["session"] = summary
-	s.updateSelectedSummary()
+	// Disk history can restore the conversation before the host confirms a turn.
+	if live {
+		s.updateSelectedSummary()
+	}
 	s.reconcileOutgoing(time.Time{})
 	s.rebuildMessages()
 	s.syncModel(str(object(t["session"]), "model"))
@@ -624,11 +676,14 @@ func (s *State) pendingSend() string {
 	return s.pendingSends[s.key()]
 }
 func (s *State) canWriteSession() bool {
-	return s.selected != nil && s.connected() && !s.codexRecoveryIssue(s.selected)
+	return s.sessionWriteAccess() == writeAllowed
 }
 func (s *State) canSubmitMessage() bool {
 	s.read()
 	if !s.canWriteSession() || !s.draftReady() || s.pendingSend() != "" || s.composerWrites[s.key()] {
+		return false
+	}
+	if d := s.projectDraft(s.selected); d != nil && (d.Creating || !s.canCreateAt(d.Target, d.Agent)) {
 		return false
 	}
 	if activeTurn(s.transcript) != nil && !s.agentCapability("steer") {
@@ -637,22 +692,32 @@ func (s *State) canSubmitMessage() bool {
 	return true
 }
 func (s *State) canSend() bool {
-	if !s.canSubmitMessage() {
+	if !s.canSubmitMessage() || s.attachmentReads[s.key()] > 0 {
 		return false
 	}
 	for _, u := range s.uploads {
-		if u.Status != "ready" {
+		if u.Status != "ready" || s.projectDraft(s.selected) != nil && attachmentLimitError(s.agentCapabilities(), u.MIME, u.Data) != "" {
 			return false
 		}
 	}
+	return s.hasDraftContent()
+}
+func (s *State) hasDraftContent() bool {
 	return strings.TrimSpace(s.draft.Get()) != "" || len(s.uploads) > 0
+}
+func (s *State) canInterrupt() bool {
+	return s.canWriteSession() && s.draftReady() && s.pendingSend() == "" && activeTurn(s.transcript) != nil && s.agentCapability("interrupt")
 }
 func (s *State) send(method string) {
 	if method == "interrupt" {
-		if !s.canWriteSession() || !s.draftReady() || s.pendingSend() != "" || !s.agentCapability("interrupt") {
+		if !s.canInterrupt() {
 			return
 		}
 	} else if !s.canSend() {
+		return
+	}
+	if d := s.projectDraft(s.selected); d != nil {
+		s.bindProjectDraft(d)
 		return
 	}
 	body := strings.TrimSpace(s.draft.Get())
@@ -680,14 +745,18 @@ func (s *State) send(method string) {
 // Initial sends and explicit retries share completion, session isolation and
 // delivery tracking. Retrying never consumes the current composer's draft.
 func (s *State) submitMessage(method string, extra Object, outgoing *outgoingMessage) {
-	key, target, p, id := s.key(), s.target, str(s.selected, "providerId"), str(s.selected, "id")
+	s.submitToSession(s.selected, s.target, method, extra, outgoing)
+}
+func (s *State) submitToSession(session Object, target, method string, extra Object, outgoing *outgoingMessage) {
+	p, id := str(session, "providerId"), str(session, "id")
+	key := target + "|" + p + "|" + id
 	if s.pendingSends == nil {
 		s.pendingSends = map[string]string{}
 	}
 	s.pendingSends[key] = method
 	s.error = ""
 	s.changed()
-	failure := &sessionOperationError{target: target, device: str(s.device(), "name"), provider: p, session: id, source: str(s.selected, "sourceKind"), method: method}
+	failure := &sessionOperationError{target: target, device: s.environmentName(target), provider: p, session: id, source: str(session, "sourceKind"), method: method}
 	go func() {
 		_, err := rpc(s.ctx, s.api, target, p, id, method, extra)
 		s.cx.Post(func() {
@@ -730,6 +799,7 @@ func (s *State) submitMessage(method string, extra Object, outgoing *outgoingMes
 					s.refreshAfterSend(key, target, p, id, control.OutcomeUnknown(err))
 				}
 			}
+			s.releaseFirstCodexHistory(key)
 			s.changed()
 		})
 	}()
@@ -738,7 +808,7 @@ func (s *State) decision(a Object, decision string) {
 	s.approvalAction(a, Object{"decision": decision})
 }
 func (s *State) autoReconnect() {
-	if s.ctx.Err() != nil || s.directoryChecking {
+	if s.ctx.Err() != nil {
 		return
 	}
 	for _, d := range s.devices {
@@ -748,6 +818,13 @@ func (s *State) autoReconnect() {
 			h.established = true
 		}
 		if flag(d, "connected") || h.reconnecting || s.deviceOffline(id) {
+			continue
+		}
+		if flag(d, "accountMember") && !flag(d, "reconnectDisabled") && s.deviceListReady && time.Now().After(s.retrying[id]) {
+			s.connectDevice(id, true, !flag(d, "autoReconnect"))
+			continue
+		}
+		if s.directoryChecking && !h.established {
 			continue
 		}
 		if h.waitingOnline {
@@ -783,6 +860,7 @@ func (s *State) copy(value string) {
 	if value == "" {
 		return
 	}
+	s.resetImageCopy()
 	s.cx.SetClipboard(value)
 	if s.copyTimer != nil {
 		s.copyTimer()
@@ -813,7 +891,7 @@ func pairingCode(v Object) string { b, _ := json.Marshal(v); return "agenthub2:"
 
 func (s *State) agentCapabilities() Object {
 	s.read()
-	id := str(s.selected, "providerId")
+	id := s.sessionAgent(s.selected)
 	for _, p := range s.providers {
 		if str(p, "id") == id {
 			return object(p["capabilities"])
@@ -821,7 +899,19 @@ func (s *State) agentCapabilities() Object {
 	}
 	return nil
 }
-func (s *State) agentCapability(name string) bool { return flag(s.agentCapabilities(), name) }
+func (s *State) agentCapability(name string) bool {
+	s.read()
+	if d := s.projectDraft(s.selected); d != nil {
+		switch name {
+		case "terminal", "terminalProfiles":
+			return d.Path != "" && flag(s.agentCapabilities(), "projectTerminal") && flag(s.agentCapabilities(), name)
+		case "fileInput", "imageInput", "composerSettings":
+		default:
+			return false
+		}
+	}
+	return flag(s.agentCapabilities(), name)
+}
 func (s *State) answerApproval(a Object, value string) {
 	s.approvalAction(a, Object{"decision": "input", "answers": Object{"value": Object{"answers": []string{value}}}})
 }

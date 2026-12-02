@@ -98,13 +98,26 @@ func snapshotOutgoing(messages []*outgoingMessage) []*outgoingMessage {
 	return pending
 }
 
+func newOutgoingMessage(body, model string, uploads []*Upload) *outgoingMessage {
+	now := time.Now()
+	m := &outgoingMessage{ID: fmt.Sprintf("local-%d", now.UnixNano()), Text: body, Model: model, Status: "sending", Timestamp: now.UnixMilli(), Known: map[string]bool{}}
+	for _, u := range uploads {
+		kind := "file"
+		if strings.HasPrefix(u.MIME, "image/") {
+			kind = "image"
+		}
+		a := Object{"id": u.ID, "name": u.Name, "mime": u.MIME, "kind": kind, "size": len(u.Data), "sha256": u.SHA256, "state": "ready"}
+		m.Attachments = append(m.Attachments, a)
+	}
+	return m
+}
+
 func (s *State) queueOutgoing(body string, uploads []*Upload) *outgoingMessage {
 	if s.reading != nil {
 		s.latestPage()
 	}
 	s.restoreOutgoing(s.transcript)
-	now := time.Now()
-	m := &outgoingMessage{ID: fmt.Sprintf("local-%d", now.UnixNano()), Text: body, Model: s.model, Status: "sending", Timestamp: now.UnixMilli(), Known: map[string]bool{}}
+	m := newOutgoingMessage(body, s.model, uploads)
 	m.Anchors = []string{}
 	for i := len(s.messageRows) - 1; i >= max(0, len(s.messageRows)-32); i-- {
 		m.Anchors = append(m.Anchors, s.messageRows[i].ID)
@@ -114,15 +127,9 @@ func (s *State) queueOutgoing(body string, uploads []*Upload) *outgoingMessage {
 			m.Known[row.ID] = true
 		}
 	}
-	for _, u := range uploads {
-		kind := "file"
-		if strings.HasPrefix(u.MIME, "image/") {
-			kind = "image"
-		}
-		a := Object{"id": u.ID, "name": u.Name, "mime": u.MIME, "kind": kind, "size": len(u.Data), "sha256": u.SHA256, "state": "ready"}
-		m.Attachments = append(m.Attachments, a)
-		if kind == "image" {
-			s.cacheImage(s.imageKey(a, false), u.Data)
+	for i, u := range uploads {
+		if str(m.Attachments[i], "kind") == "image" {
+			s.cacheImage(s.imageKey(m.Attachments[i], false), u.Data)
 		}
 	}
 	s.outgoing[s.key()] = append(s.outgoing[s.key()], m)
@@ -213,6 +220,9 @@ func (s *State) reconcileOutgoing(freshSince time.Time) {
 	}
 	rows := messages(s.transcript)
 	complete := !freshSince.IsZero() && str(s.transcript, "nextCursor") == "" && str(s.transcript, "partialTurn") == "" && !flag(s.transcript, "_localOlder")
+	// With no native messages in a new Codex session, the failed first
+	// message is the user's only retry action.
+	emptyCodex := str(s.selected, "providerId") == "codex-app" && len(rows) == 0
 	used := map[string]bool{}
 	kept := []*outgoingMessage{}
 	for _, m := range s.outgoing[s.key()] {
@@ -242,7 +252,8 @@ func (s *State) reconcileOutgoing(freshSince time.Time) {
 			continue
 		}
 		// An accepted command can precede its history echo, even after a fresh read.
-		if complete && m.Status == "failed" && !m.FinishedAt.IsZero() && !m.FinishedAt.After(freshSince) {
+
+		if complete && !emptyCodex && m.Status == "failed" && !m.FinishedAt.IsZero() && !m.FinishedAt.After(freshSince) {
 			s.replaceOutgoingAnchor(m.ID, m.Anchors)
 			s.markOutgoingRemoved(m.ID)
 			continue
@@ -306,12 +317,21 @@ func (s *State) liveDisplay() Object {
 
 func (s *State) rebuildMessages() {
 	s.livePage = s.projectLivePage()
+	var questions map[historyRowID]string
+	for _, a := range s.approvals {
+		if item := questionSource(a); item != "" {
+			if questions == nil {
+				questions = make(map[historyRowID]string)
+			}
+			questions[historyRowID{turn: str(a, "turnId"), item: item}] = str(a, "id")
+		}
+	}
 	if s.reading != nil {
-		s.messageRows = messages(s.reading)
+		s.messageRows = messagesWithQuestions(s.reading, questions)
 		return
 	}
 	display := s.liveDisplay()
-	s.messageRows = messages(display)
+	s.messageRows = messagesWithQuestions(display, questions)
 	if len(s.confirmedRowKeys) > 0 {
 		retained := make(map[string]string, len(s.confirmedRowKeys))
 		for _, row := range s.messageRows {

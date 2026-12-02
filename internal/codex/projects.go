@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -160,25 +161,31 @@ func (index *projectIndex) loadDesktopAssignments(home string) {
 	}
 	mapping := state.Migrated["local:"+home]
 	index.assignments = map[string]provider.Project{}
+	for key, local := range state.Projects {
+		id := key
+		if mapped := mapping[key]; mapped != "" {
+			id = mapped
+		}
+		if _, exists := index.byID[id]; exists {
+			continue
+		}
+		project := provider.Project{ID: id, Name: local.Name, Roots: local.RootPaths}
+		if len(project.Roots) > 0 {
+			project.Root = project.Roots[0]
+		}
+		index.byID[id] = project
+	}
 	for thread, assignment := range state.Assignments {
 		if assignment.ProjectKind != "local" {
 			continue
 		}
-		local, ok := state.Projects[assignment.ProjectID]
-		if !ok {
-			continue
+		id := assignment.ProjectID
+		if mapped := mapping[id]; mapped != "" {
+			id = mapped
 		}
-		project := provider.Project{ID: assignment.ProjectID, Name: local.Name, Roots: local.RootPaths}
-		if len(local.RootPaths) > 0 {
-			project.Root = local.RootPaths[0]
+		if project, ok := index.byID[id]; ok {
+			index.assignments[thread] = project
 		}
-		if id := mapping[assignment.ProjectID]; id != "" {
-			project.ID = id
-			if canonical, ok := index.byID[id]; ok {
-				project = canonical
-			}
-		}
-		index.assignments[thread] = project
 	}
 }
 func codexProjectHome() string {
@@ -187,4 +194,23 @@ func codexProjectHome() string {
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".codex")
+}
+
+func (p *Provider) Projects(ctx context.Context) ([]provider.Project, error) {
+	p.refreshProjects(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.projectMu.Lock()
+	index := p.projects
+	p.projectMu.Unlock()
+	if index == nil {
+		return nil, provider.ErrUnavailable
+	}
+	projects := make([]provider.Project, 0, len(index.byID))
+	for _, project := range index.byID {
+		projects = append(projects, project)
+	}
+	sort.Slice(projects, func(i, j int) bool { return projects[i].ID < projects[j].ID })
+	return projects, nil
 }

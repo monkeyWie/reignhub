@@ -22,6 +22,9 @@ func sidebarInteractionFixture(cx *core.Scope) *State {
 		{"id": "review", "deviceId": "remote", "providerId": "claude-code", "title": "审查多设备同步与断线恢复", "cwd": "/srv/reign", "projectKey": "shared", "createdAt": 200, "recencyAt": 900000, "updatedAt": 900, "status": "waiting"},
 		{"id": "design", "deviceId": "local", "providerId": "pi", "title": "完成侧边栏交互设计", "cwd": "/work/design", "createdAt": 100, "status": "idle"},
 	}
+	for _, ss := range s.sessions {
+		s.observeSessionActivity(str(ss, "deviceId"), []Object{ss})
+	}
 	s.pinned[sessionIdentity(s.sessions[2])] = 1
 	return s
 }
@@ -30,16 +33,17 @@ func TestSessionHoverContextMenuAndFilters(t *testing.T) {
 	var s *State
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
+		s.sessions[0]["status"] = "idle"
+		s.api = &staticWorkspaceAPI{s.api}
+		s.host = Object{"name": "Studio Mac"}
+		s.devices[1]["platform"] = "linux"
 		return core.View{Style: fill, Children: []core.Node{core.View{Style: core.Style{Height: core.Pct(100)}, StyleFunc: func() core.Style { return core.Style{Width: core.Pt(min(390, cx.Env().Window().Width))} }, Children: []core.Node{s.directory(cx)}}}}
 	}, nsgotest.Size(800, 1000), nsgotest.Environment(core.Environment{Locale: "zh-CN", Idiom: core.IdiomDesktop, OS: core.OSMacOS}))
 	local := "id:" + sessionRowID("all", s.sessions[0])
 	remote := "id:" + sessionRowID("all", s.sessions[1])
 	localRow := app.Find(local)
-	if localRow.Children[1].Children[1].Text != s.environmentName("local") {
-		t.Fatal("session row repeats Agent name beside its icon")
-	}
-	if !strings.Contains(localRow.Props.Label, "Codex") {
-		t.Fatal("accessible label lost Agent identity")
+	if app.Find("id:platform-" + sessionRowID("all", s.sessions[0])).Parent.Children[1].Text != "本机" || !strings.Contains(localRow.Props.Label, "本机 · Codex") {
+		t.Fatal("session row lost its local device or Agent identity")
 	}
 
 	if nsgotest.Target() != "macos" {
@@ -69,7 +73,7 @@ func TestSessionHoverContextMenuAndFilters(t *testing.T) {
 	if app.Exists("id:session-grouping") {
 		t.Fatal("grouping is still permanently visible")
 	}
-	openSectionFilters(app, "all")
+	openSessionFilters(app)
 	app.WaitFor("id:session-filter-panel", time.Second)
 	app.Screenshot("sidebar-filters-light")
 	openFilterDimension(app, "device")
@@ -90,28 +94,74 @@ func TestSessionHoverContextMenuAndFilters(t *testing.T) {
 	if !app.Exists(local) || !app.Exists(remote) {
 		t.Fatal("reset did not restore sessions")
 	}
-	openFilterDimension(app, "project")
-	app.Press("id:" + sessionFilterID("project", sessionProjectKey(s.sessions[0])))
-	if len(s.filteredSessions()) != 2 {
-		t.Fatal("shared repository filter did not span devices")
+	if app.Exists("id:filter-menu-project") {
+		t.Fatal("project dropdown is still visible")
 	}
 	closeSectionFilters(app)
-	app.Press("id:clear-all-filters")
 	app.Post(func() { s.cx.Post(func() { s.setAppearance("dark") }) })
 	app.Settle()
 
+	longName := strings.Repeat("Linux Studio ", 8) + "West"
+	app.Post(func() { s.devices[1]["name"] = longName; s.changed() })
 	for _, size := range []core.Size{{Width: 320, Height: 640}, {Width: 390, Height: 844}} {
 		app.Resize(size.Width, size.Height)
-		openSectionFilters(app, "all")
+		app.Settle()
+		row := app.Find(remote)
+		metadata := app.Find("id:platform-" + sessionRowID("all", s.sessions[1])).Parent
+		host := globalBounds(app.Find("id:platform-" + sessionRowID("all", s.sessions[1])))
+		name, agent := metadata.Children[1], globalBounds(metadata.Children[2])
+		label, status := globalBounds(name), globalBounds(app.Find("id:status-"+sessionRowID("all", s.sessions[1])))
+		if name.Text != longName || name.MaxLines != 1 || !strings.Contains(row.Props.Label, longName) ||
+			host.Origin.X+host.Size.Width > label.Origin.X || label.Origin.X+label.Size.Width > agent.Origin.X+0.5 ||
+			agent.Origin.X+agent.Size.Width/2 != status.Origin.X+status.Size.Width/2 || agent.Origin.Y < status.Origin.Y+status.Size.Height {
+			t.Fatalf("device label and trailing Agent at width %v: %v %v %v %v", size.Width, host, label, agent, status)
+		}
+		openSessionFilters(app)
 		app.WaitFor("id:session-filter-panel", time.Second)
 		bounds := globalBounds(app.Find("id:session-filter-panel"))
 		if bounds.Origin.X < 0 || bounds.Origin.X+bounds.Size.Width > size.Width+.5 || bounds.Origin.Y < 0 || bounds.Origin.Y+bounds.Size.Height > size.Height+.5 {
 			t.Fatal("filter panel overflows", size, bounds)
 		}
 		app.Screenshot(fmt.Sprintf("sidebar-filters-%d-dark", int(size.Width)))
-		openFilterDimension(app, "project")
-		app.Screenshot(fmt.Sprintf("sidebar-filter-projects-%d-dark", int(size.Width)))
+		openFilterDimension(app, "agent")
+		app.Screenshot(fmt.Sprintf("sidebar-filter-agents-%d-dark", int(size.Width)))
 		closeSectionFilters(app)
+	}
+}
+
+func TestSessionTitleSearchShowsMatchingRows(t *testing.T) {
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 840))
+	local := "id:" + sessionRowID("working", s.sessions[0])
+	remoteID := sessionRowID("all", s.sessions[1])
+	remote := "id:" + remoteID
+	checkAlignment := func() {
+		t.Helper()
+		searchX := globalBounds(app.Find("id:session-search-icon")).Origin.X
+		folderX := globalBounds(app.Find("id:project-" + remoteID).Children[0]).Origin.X
+		if searchX != folderX {
+			t.Fatalf("search icon starts at %v, project folder starts at %v", searchX, folderX)
+		}
+	}
+	checkAlignment()
+	if nsgotest.Target() != "macos" {
+		app.HoverAt("id:session-search", core.Point{X: 16, Y: 16})
+		app.WaitUntil(time.Second, func() bool { return app.Find("id:session-search-surface").Style.Background != 0 })
+		checkAlignment()
+		app.Screenshot("session-search-hover")
+		app.HoverOut()
+		app.WaitUntil(time.Second, func() bool { return app.Find("id:session-search-surface").Style.Background == 0 })
+	}
+	app.Type("id:session-search", "审查多设备")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists(local) && app.Exists(remote) })
+	checkAlignment()
+	if app.Exists("id:filters:all") {
+		t.Fatal("search added a count banner")
+	}
+	app.Press("id:session-search-clear")
+	app.WaitFor(local, time.Second)
+	if input := app.Find("id:session-search"); input.Text != "" || !input.Focused || app.Exists("id:session-search-clear") {
+		t.Fatal("clearing should empty and refocus the search field")
 	}
 }
 
@@ -121,7 +171,7 @@ func TestSessionContextMenuLongPress(t *testing.T) {
 	}
 	var s *State
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{Locale: "zh-CN", Idiom: core.IdiomPhone, OS: core.OSAndroid}))
-	local := "id:" + sessionRowID("all", s.sessions[0])
+	local := "id:" + sessionRowID("working", s.sessions[0])
 	app.LongPress(local)
 	app.WaitFor("id:session-pin-action", time.Second)
 	app.Press("id:session-pin-action")
@@ -140,27 +190,22 @@ func TestSessionFilterIdentityAndMembership(t *testing.T) {
 		a["cwd"], b["cwd"] = "/work/reign", "/work/reign"
 		s.sessions = append(s.sessions, a, b)
 		a["id"], b["id"] = "local-project", "remote-project"
-		s.filters.Projects = map[string]bool{sessionProjectKey(a): true}
-		if got := s.filteredSessions(); len(got) != 1 || str(got[0], "id") != "local-project" {
-			t.Fatal("project name/path collision", got)
+		s.observeSessionActivity("local", []Object{a})
+		if sessionProjectKey(a) == sessionProjectKey(b) {
+			t.Fatal("project paths crossed devices")
 		}
-		s.filters.Projects[sessionProjectKey(b)] = true
-		if len(s.filteredSessions()) != 2 {
-			t.Fatal("multi-select is not a union")
+		s.filters.Agents = map[string]bool{"codex-app": true, "claude-code": true}
+		if len(s.filteredSessions()) != 4 {
+			t.Fatal("agent multi-selection lost sessions")
 		}
 		s.filters.Devices = map[string]bool{"remote": true}
-		if len(s.filteredSessions()) != 1 {
-			t.Fatal("dimensions do not intersect")
+		if len(s.filteredSessions()) != 2 {
+			t.Fatal("dimensions did not intersect")
 		}
 		s.filters = sessionFilters{Agents: map[string]bool{"pi": true}}
-		counts := map[string]int{}
-		for _, row := range s.directoryRows() {
-			if row.Kind == "section" {
-				counts[row.Section] = row.Count
-			}
-		}
-		if counts["all"] != 0 || counts["pinned"] != 1 || counts["recent"] != 4 {
-			t.Fatal("project filter affected pins or recent sessions", counts)
+		rows := s.directoryRows()
+		if len(rows.browse) != 1 || rows.browse[0].Section != "pinned" || len(rows.working) != 0 {
+			t.Fatal("global filter membership", rows)
 		}
 		return core.View{}
 	})
@@ -179,10 +224,8 @@ func TestPinnedFiltersKeepOrderAndWorkspace(t *testing.T) {
 	editor := app.Find("id:chat-input").ID
 	local := "id:" + sessionRowID("pinned", s.sessions[2])
 	remote := "id:" + sessionRowID("pinned", s.sessions[1])
-	openSectionFilters(app, "pinned")
-	if app.Exists("id:session-grouping") {
-		t.Fatal("pinned filter exposes grouping")
-	}
+	openSessionFilters(app)
+	app.Find("id:session-grouping")
 	panel := app.Find("id:session-filter-panel").ID
 	openFilterDimension(app, "device")
 	choice := "id:" + sessionFilterID("device", "remote")
@@ -199,15 +242,11 @@ func TestPinnedFiltersKeepOrderAndWorkspace(t *testing.T) {
 	leaveFilterDimension(app, "device")
 	openFilterDimension(app, "agent")
 	app.Press("id:" + sessionFilterID("agent", "pi"))
-	app.WaitFor("id:pinned-filter-empty", time.Second)
-	app.Find("id:section:pinned")
-	app.Find("id:pinned-filters")
-	for _, section := range []string{"all", "recent"} {
-		app.Find("id:" + sessionRowID(section, s.sessions[0]))
-		for _, ss := range s.sessions[1:] {
-			if app.Exists("id:" + sessionRowID(section, ss)) {
-				t.Fatal("filtered pin leaked into another section")
-			}
+	app.WaitFor("id:all-filter-empty", time.Second)
+	app.Find("id:session-filters")
+	for _, ss := range s.sessions[1:] {
+		if app.Exists("id:" + sessionRowID("all", ss)) {
+			t.Fatal("filtered pin leaked into Projects")
 		}
 	}
 	leaveFilterDimension(app, "agent")
@@ -221,37 +260,25 @@ func TestPinnedFiltersKeepOrderAndWorkspace(t *testing.T) {
 	closeSectionFilters(app)
 }
 
-func TestCollapsedPinnedFiltersKeepSectionClosed(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		s := sidebarInteractionFixture(cx)
-		s.collapsed["section:pinned"] = true
-		return s.directory(cx)
-	}, nsgotest.Size(800, 700), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
-	openSectionFilters(app, "pinned")
-	if app.Find("id:section:pinned").Props.Expanded {
-		t.Fatal("opening the filter expanded the section")
-	}
-}
-
 func TestPinnedFilterSheetReturnsAndClears(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		return s.directory(cx)
 	}, nsgotest.Size(390, 720), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
-	openSectionFilters(app, "pinned")
+	openSessionFilters(app)
 	openFilterDimension(app, "device")
 	if app.Exists("id:filter-menu-agent") {
 		t.Fatal("sheet displays more than one menu level")
 	}
 	app.Press("id:" + sessionFilterID("device", "remote"))
-	app.WaitFor("id:pinned-filter-empty", time.Second)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:working-section") })
 	app.Press("id:back-filter-menu-device")
 	app.WaitFor("id:filter-menu-device", time.Second)
 	if app.Exists("id:filter-device-all") {
 		t.Fatal("Back left child choices visible")
 	}
 	app.Press("id:reset-session-filters")
-	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:pinned-filter-empty") })
+	app.WaitUntil(time.Second, func() bool { return app.Exists("id:working-section") })
 	app.Screenshot("pinned-filter-sheet")
 	closeSectionFilters(app)
 }
@@ -260,7 +287,7 @@ func TestFilterMenuKeyboardSelection(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		s.filters.Devices = map[string]bool{"local": true}
-		return core.View{Style: fill.Merge(core.Style{Padding: core.All(24)}), Children: []core.Node{s.sessionFiltersButton(cx, "all", core.NewSignal(cx, false), func() bool { return false })}}
+		return core.View{Style: fill.Merge(core.Style{Padding: core.All(24)}), Children: []core.Node{s.sessionFiltersButton(cx)}}
 	}, nsgotest.Size(800, 600), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	app.Press("id:session-filters")
 	app.WaitFor("id:filter-menu-device", time.Second)
@@ -271,6 +298,7 @@ func TestFilterMenuKeyboardSelection(t *testing.T) {
 	// Navigate with real keys: directly focusing the choice would hide a
 	// framework regression that updates only its reported menu focus.
 	app.Key("home")
+	app.Key("down")
 	app.Key("down")
 	app.Key("space")
 	app.WaitUntil(time.Second, func() bool { return app.Exists(choice) && app.Find(choice).Props.Checked })

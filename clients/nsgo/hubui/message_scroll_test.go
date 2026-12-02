@@ -125,7 +125,7 @@ func TestHistoryPageAlignmentDoesNotReverseScroll(t *testing.T) {
 	}
 }
 
-func TestLatestScrollRecoversFullyClippedViewport(t *testing.T) {
+func TestLatestScrollRecoversClippedViewport(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("injects native scroll reports using the test renderer")
 	}
@@ -143,14 +143,17 @@ func TestLatestScrollRecoversFullyClippedViewport(t *testing.T) {
 	}, nsgotest.Size(1100, 800))
 	app.WaitFor("text:reply 49", time.Second)
 	v := app.Find(viewportList)
-	before := v.Applied
-	app.ScrollTo(viewportList, core.Point{Y: v.Content.Height + 50})
-	app.Advance(40 * time.Millisecond)
-	v = app.Find(viewportList)
-	if v.Applied == before || v.Offset.Y >= v.Content.Height {
-		t.Fatalf("fully clipped viewport did not recover: offset=%v, height=%v", v.Offset.Y, v.Content.Height)
+	for _, excess := range []core.Points{v.Frame.Size.Height / 3, v.Frame.Size.Height + 50} {
+		before := v.Applied
+		app.ScrollTo(viewportList, core.Point{Y: v.Content.Height - v.Frame.Size.Height + excess})
+		app.Advance(40 * time.Millisecond)
+		v = app.Find(viewportList)
+		gap := v.Offset.Y + v.Frame.Size.Height - v.Content.Height
+		if v.Applied == before || gap > 1 || gap < -1 {
+			t.Fatalf("overshoot of %g left a gap of %g points", excess, gap)
+		}
+		app.WaitFor("text:reply 49", time.Second)
 	}
-	app.WaitFor("text:reply 49", time.Second)
 }
 
 func TestHistoryScrollCorrectsRepeatedOvershootOnce(t *testing.T) {

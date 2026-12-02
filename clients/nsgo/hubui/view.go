@@ -7,7 +7,7 @@ import (
 )
 
 type tones struct {
-	background, foreground, muted, mutedText, border                core.Color
+	background, foreground, readingText, muted, mutedText, border   core.Color
 	canvas, sidebar, elevated, selected, accent, brand, focus, code core.Color
 }
 
@@ -22,7 +22,7 @@ func palette(cx *core.Scope) tones {
 		}
 		return fallback
 	}
-	return tones{background: p.Background, foreground: p.Text, muted: p.Surface,
+	return tones{background: p.Background, foreground: p.Text, readingText: role("reading-foreground", p.Text), muted: p.Surface,
 		mutedText: p.TextMuted, border: p.Border, canvas: role("canvas", p.Surface),
 		sidebar: role("sidebar", p.Surface), elevated: role("elevated", p.Background),
 		selected: role("selected", p.SurfacePressed), accent: p.Accent, brand: role("brand", p.Accent), focus: p.Focus, code: role("codeSurface", p.Surface)}
@@ -202,10 +202,10 @@ func RootWithAPI(cx *core.Scope, api API, start bool) core.Node {
 
 func (s *State) workspaceView(cx *core.Scope) core.Node {
 	page := core.NewMemo(cx, func() bool { return s.width.Get() < compactBreakpoint })
-	return s.windowFrame(cx, core.View{TestID: "agenthub", Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea}}), StyleFunc: func() core.Style {
+	window := s.windowFrame(cx, core.View{TestID: "agenthub", Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea}}), StyleFunc: func() core.Style {
 		return core.Style{Background: palette(cx).canvas, Color: palette(cx).foreground, FontSize: 13}
 	}, OnLayout: func(b core.Bounds) { s.width.Set(b.Size.Width) }, Children: []core.Node{
-		core.Dynamic(func(cx *core.Scope) core.Node {
+		s.withMobilePreview(cx, core.Dynamic(func(cx *core.Scope) core.Node {
 			compact := page.Get()
 			// Only crossing the layout breakpoint replaces the workspace. Child
 			// construction also reads environment/theme data; keep those updates
@@ -232,7 +232,7 @@ func (s *State) workspaceView(cx *core.Scope) core.Node {
 					}),
 				}}}}
 			})
-		}),
+		})),
 		core.Show{When: func() bool { s.read(); return s.error != "" && !s.errorAtComposer() }, Then: func(cx *core.Scope) core.Node {
 			return s.errorOverlay(cx, false)
 		}},
@@ -240,6 +240,7 @@ func (s *State) workspaceView(cx *core.Scope) core.Node {
 		core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
 		s.hostAuthorizationLayer(),
 	}})
+	return core.View{Style: fill, Children: []core.Node{window, s.downloadFlights(cx)}}
 }
 
 func (s *State) resize(cx *core.Scope) core.Node {

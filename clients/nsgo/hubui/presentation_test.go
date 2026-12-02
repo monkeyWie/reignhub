@@ -220,7 +220,7 @@ func TestProjectGroupingCombinesWorktreesAndKeepsExecutionDirectories(t *testing
 		state.target = "device"
 		return core.View{}
 	})
-	rows := state.directoryRows()
+	rows := state.directoryRows().browse
 	found := false
 	for _, row := range rows {
 		if str(row.Session, "id") == "work" {

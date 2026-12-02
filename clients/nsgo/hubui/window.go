@@ -13,11 +13,7 @@ func customWindow(cx *core.Scope) bool {
 	return !isWeb() && desktop.IsAvailable(cx)
 }
 
-func (s *State) windowFrame(cx *core.Scope, content core.Node) core.Node {
-	if !customWindow(cx) {
-		return content
-	}
-
+func windowTitleBar(cx *core.Scope, id string, children ...core.Node) core.View {
 	// Paint the title bar ourselves while the platform keeps its own controls:
 	// traffic lights on macOS and caption buttons on Windows. GTK removes
 	// its controls with the decorations, so Linux gets GNOME-style controls.
@@ -25,7 +21,7 @@ func (s *State) windowFrame(cx *core.Scope, content core.Node) core.Node {
 	desktop.SetWindowControls(cx, desktop.WindowControls{})
 	desktop.SetMenuBar(cx, desktop.MenuBarAutoHide)
 	bar := core.View{
-		TestID:  "window-toolbar",
+		TestID:  id,
 		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 		// Windows searches native siblings from front to back for caption hits.
 		// Animated content can extend its hit-search area beyond its own bounds;
@@ -40,18 +36,27 @@ func (s *State) windowFrame(cx *core.Scope, content core.Node) core.Node {
 				Background: palette(cx).background,
 			}
 		},
-		Children: []core.Node{s.sidebarTitlebarSurface(cx), core.View{
-			TestID:  "window-drag-region",
-			Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Height: core.Pct(100), Direction: core.Row, AlignItems: core.AlignCenter},
-			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
-			Children: []core.Node{core.Show{When: func() bool { return !s.narrowLayout() }, Then: func(cx *core.Scope) core.Node {
-				return core.Group{s.sidebarToolbarSlot(cx, func() core.Points { return desktop.TitleBar(cx).Left }), s.contentToolbarSlot(cx)}
-			}}},
-		}},
+		Children: children,
 	}
 	if cx.Env().OS() == core.OSLinux {
-		bar.Children = append(bar.Children, linuxWindowControls(cx)...)
+		bar.Children = append(bar.Children, core.Show{When: func() bool { return !desktop.FullScreen(cx) }, Then: func(cx *core.Scope) core.Node { return core.Group(linuxWindowControls(cx)) }})
 	}
+	return bar
+}
+
+func (s *State) windowFrame(cx *core.Scope, content core.Node) core.Node {
+	if !customWindow(cx) {
+		return content
+	}
+
+	bar := windowTitleBar(cx, "window-toolbar", s.sidebarTitlebarSurface(cx), core.View{
+		TestID:  "window-drag-region",
+		Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Height: core.Pct(100), Direction: core.Row, AlignItems: core.AlignCenter},
+		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+		Children: []core.Node{core.Show{When: func() bool { return !s.narrowLayout() }, Then: func(cx *core.Scope) core.Node {
+			return core.Group{s.sidebarToolbarSlot(cx, func() core.Points { return desktop.TitleBar(cx).Left }), s.contentToolbarSlot(cx)}
+		}}},
+	})
 	return core.View{TestID: "window-frame", Style: fill, Children: []core.Node{
 		core.Show{When: func() bool { return !desktop.FullScreen(cx) }, Then: func(*core.Scope) core.Node { return bar }},
 		content,
@@ -106,9 +111,10 @@ func (s *State) sidebarToolbarSlot(cx *core.Scope, leading func() core.Points) c
 		return core.Style{Width: core.Pt(max(56, width))}
 	}, Children: []core.Node{
 		core.Show{When: func() bool { return s.inlineSidebarHeading(cx) && !s.sidebarCollapsed() }, Then: func(cx *core.Scope) core.Node {
+			useSidebarTheme(cx)
 			return core.Group{
 				core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{Margin: core.Edges{Left: 12}}, Children: []core.Node{s.brand(cx, 16, true)}},
-				spacer(), s.addDeviceButton(cx),
+				spacer(),
 			}
 		}},
 		s.sidebarToggle(cx),

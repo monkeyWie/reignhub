@@ -13,6 +13,13 @@ type questionDraft struct {
 	Custom bool
 }
 
+func questionSource(a Object) string {
+	if !flag(a, "allowSkip") || len(objects(a["questions"])) == 0 {
+		return ""
+	}
+	return str(object(a["params"]), "itemId")
+}
+
 func (s *State) pruneQuestionDrafts() {
 	active := map[string]bool{}
 	for _, a := range s.approvals {
@@ -169,14 +176,24 @@ func (s *State) questionCard(cx *core.Scope, a Object) core.Node {
 		if len(optionRows) > 0 {
 			children = append(children, core.View{Style: core.Style{Gap: 2}, Children: optionRows})
 		}
+		customText := func() string {
+			v := value.Get()
+			if v.Custom {
+				return v.Value
+			}
+			return ""
+		}
+		setCustom := func(text string) { set(questionDraft{Value: text, Custom: true}) }
+		submitCustom := func(text string) {
+			if index.GetUntracked() != i || strings.TrimSpace(text) == "" || disabled() {
+				return
+			}
+			setCustom(text)
+			advance()
+		}
 		input := editorInput{TestID: fmt.Sprintf("question-input-%s-%d", id, i), Label: "自定义回答", Placeholder: choose(len(options) > 0, "或输入其他回答…", "输入你的回答…"), Disabled: disabled, Masked: flag(q, "isSecret"), Multiline: !flag(q, "isSecret"),
-			Value: func() string {
-				v := value.Get()
-				if v.Custom {
-					return v.Value
-				}
-				return ""
-			}, OnChange: func(v string) { set(questionDraft{Value: v, Custom: true}) }, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(22), MaxHeight: core.Pt(100), FontSize: 14, LineHeight: 22, Padding: core.All(0)}, StyleFunc: func() core.Style { return textInputStyle(cx) }}
+			Value: customText, OnChange: setCustom, SubmitBehavior: messageSubmitBehavior(cx), OnSubmit: submitCustom,
+			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(22), MaxHeight: core.Pt(100), FontSize: 14, LineHeight: 22, Padding: core.All(0)}, StyleFunc: func() core.Style { return textInputStyle(cx) }}
 		response := []core.Node{questionLeadingIcon(cx, "question-input-icon-"+id, lucide.Pencil), input}
 		if flag(a, "allowSkip") {
 			skip := button(cx, "question-skip-"+id, "跳过", nil, "ghost", func() {
@@ -186,11 +203,9 @@ func (s *State) questionCard(cx *core.Scope, a Object) core.Node {
 			skip.Disabled = disabled
 			response = append(response, questionResponseButton(cx, skip))
 		}
-		customReady := func() bool { return value.Get().Custom && strings.TrimSpace(value.Get().Value) != "" }
+		customReady := func() bool { return strings.TrimSpace(customText()) != "" }
 		next := busyButton(cx, "question-submit-"+id, choose(i+1 < len(questions), "下一题", "发送"), nil, "primary", func() bool { return busy() && customReady() }, func() {
-			if customReady() {
-				advance()
-			}
+			submitCustom(customText())
 		}).(core.View)
 		next.Disabled = func() bool { return disabled() || !customReady() }
 		response = append(response, questionResponseButton(cx, next))

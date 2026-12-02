@@ -12,6 +12,7 @@ type terminalPanel struct {
 }
 
 type terminalTab struct {
+	route                terminalRoute
 	profile, profileName string
 	id, title            string
 	reportedPath         string
@@ -23,6 +24,9 @@ type terminalTab struct {
 	receiver             *terminalReceiver
 	inputUnconfirmed     bool
 }
+
+// A tab keeps its original host scope even when the draft binds to an Agent.
+type terminalRoute struct{ target, provider, session, draft, cwd string }
 
 func (s *State) terminalVisible() bool {
 	p := s.terminalPanels[s.key()]

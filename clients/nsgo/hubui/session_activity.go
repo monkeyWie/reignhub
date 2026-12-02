@@ -34,6 +34,9 @@ func (s *State) observeSessionActivity(target string, incoming []Object) {
 		trackingKey := sessionIdentity(entry)
 		status := strings.ToLower(str(ss, "status"))
 		if sessionRunning(ss) {
+			if s.sessionActivity[trackingKey] != "running" {
+				s.catalogueVersion++
+			}
 			s.sessionActivity[trackingKey] = "running"
 			continue
 		}
@@ -64,24 +67,12 @@ func (s *State) sessionUnread(ss Object) bool {
 	return s.unreadSessions[activityIdentity(ss)] && !s.sessionActive(ss)
 }
 
-func (s *State) anySessionUnread(sessions []Object) bool {
-	for _, ss := range sessions {
-		if s.sessionUnread(ss) {
-			return true
-		}
-	}
-	return false
-}
-
 func unreadDot(cx *core.Scope, id, title string) core.Node {
 	return core.View{TestID: "unread-" + id, Label: title, Tooltip: tooltipCard(cx, label(cx, title, 12, false)), Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).brand} }}
 }
 
 func (s *State) sessionStatusLabel(ss Object) string {
 	l := locales.For(s.cx)
-	if s.codexRecoveryIssue(ss) {
-		return l.CodexSessionUnavailable()
-	}
 	if s.sessionActive(ss) {
 		if sessionWaiting(ss) {
 			return l.SessionWaiting()
@@ -102,17 +93,16 @@ func sessionStatusVisibility(cx *core.Scope) core.Style {
 	return core.Style{GroupStyle: &core.GroupStyle{Name: "session-row", Hover: hidden, FocusWithin: hidden}}
 }
 
-func (s *State) sessionStatusIndicator(cx *core.Scope, id string, item func() directoryRow) core.Node {
-	status := core.NewMemo(cx, func() string { s.read(); return s.sessionStatusLabel(item().Session) })
-	return core.View{TestID: "status-" + id, Style: core.Style{Position: core.Absolute, Top: core.Pt(10), Right: core.Pt(choose(cx.Env().Desktop(), sidebarRowActionRight+7, 12)), Width: core.Pt(16), Height: core.Pt(18), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, StyleFunc: func() core.Style { return sessionStatusVisibility(cx) }, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-		label := status.Get()
+func (s *State) sessionStatusIndicator(cx *core.Scope, id string, item func() directoryRow, status func() string, right core.Points) core.Node {
+	return core.View{TestID: "status-" + id, Style: core.Style{Position: core.Absolute, Top: core.Pt(10), Right: core.Pt(right), Width: core.Pt(16), Height: core.Pt(18), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, StyleFunc: func() core.Style { return sessionStatusVisibility(cx) }, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+		label := status()
 		if label == "" {
 			return nil
 		}
 		ss := core.Untracked(cx, func() Object { return item().Session })
 		if s.sessionActive(ss) {
 			if sessionWaiting(ss) {
-				return core.View{Label: label, Tooltip: tooltipCard(cx, dynamicText(cx, status.Get, 12, false)), Children: []core.Node{glyph(cx, lucide.CirclePause, 14)}}
+				return core.View{Label: label, Tooltip: tooltipCard(cx, dynamicText(cx, status, 12, false)), Children: []core.Node{glyph(cx, lucide.CirclePause, 14)}}
 			}
 			return s.loadingRing("running-"+id, label, 14)
 		}

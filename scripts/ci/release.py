@@ -111,6 +111,7 @@ def verify(args):
         raise SystemExit('Expected exactly one Android APK')
     expected += [apks[0].name]
     expected += server_assets(args.version)
+    expected.append(f'reignhub-web-worker-{args.version}.tar.gz')
     actual = {p.name for p in output.iterdir() if p.is_file() and p.suffix != '.sha256' and p.name != 'SHA256SUMS'}
     if actual != set(expected):
         raise SystemExit(f'Release assets differ: missing={set(expected) - actual}, unexpected={actual - set(expected)}')

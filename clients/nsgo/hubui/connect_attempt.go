@@ -94,13 +94,13 @@ func (s *State) connect(p Object) {
 				return
 			}
 			a.complete = true
-			s.dialog.Set("")
-			s.devices = objects(v)
-			for _, d := range s.devices {
+			s.closeDialog()
+			devices := objects(v)
+			for _, d := range devices {
 				if str(d, "connectionId") == strings.NewReplacer(" ", "", "-", "").Replace(str(p, "code")) && str(d, "service") == str(p, "service") {
 					a.target = str(d, "id")
 					s.connection(a.target).attempt = a
-					s.acceptConnection(a.target, s.devices)
+					s.acceptConnection(a.target, devices)
 					s.selectDevice(a.target)
 					break
 				}
@@ -118,7 +118,7 @@ func (s *State) closeConnectAttempt() {
 		}
 	}
 	s.connectAttempt = nil
-	s.dialog.Set("")
+	s.closeDialog()
 	s.changed()
 }
 
@@ -207,7 +207,7 @@ func (s *State) connectAttemptView(cx *core.Scope) core.Node {
 
 // Pairing, connection status and every retry share this one compact panel.
 func (s *State) connectionPanel(cx *core.Scope, id string, a *connectAttempt, initial bool) core.Node {
-	close := func() { s.dialog.Set("") }
+	close := s.closeDialog
 	if initial {
 		close = s.closeConnectAttempt
 	}
@@ -336,7 +336,7 @@ func (s *State) connectionPanel(cx *core.Scope, id string, a *connectAttempt, in
 		})}
 	} else {
 		if initial && a != nil && !a.complete {
-			d.Footer = append(d.Footer, button(cx, "connect-edit", "修改", nil, "outline", func() { s.scanned = copyObject(a.params); s.closeConnectAttempt(); s.dialog.Set("connect") }), button(cx, "connect-retry", "重试", lucide.RefreshCw, "primary", func() { s.connect(a.params) }))
+			d.Footer = append(d.Footer, button(cx, "connect-edit", "修改", nil, "outline", func() { s.scanned = copyObject(a.params); s.connectAttempt = nil; s.dialog.Set("connect") }), button(cx, "connect-retry", "重试", lucide.RefreshCw, "primary", func() { s.connect(a.params) }))
 		} else if id != "" {
 			d.Footer = append(d.Footer, button(cx, "connection-retry", "重试", lucide.RefreshCw, "primary", func() { s.reconnectDevice(id) }))
 		}

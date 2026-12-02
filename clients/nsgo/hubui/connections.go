@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -27,6 +28,7 @@ type connectionHealth struct {
 	diagnostics    []connectionStep
 	observed       bool
 	lastTransport  string
+	lastCheck      time.Time
 }
 
 func (s *State) connection(id string) *connectionHealth {
@@ -65,6 +67,37 @@ func (s *State) setConnectionIssue(id, source string, err error) {
 			s.logConnection(id, "read:"+source, "操作异常", source+": "+err.Error(), "warning")
 		}
 		h.issues[source] = err.Error()
+		if source == "watch" && transportError(err) {
+			s.checkDeviceConnection(id)
+		}
+	}
+}
+
+// Hints wake the existing route monitor. Only its verified result can change
+// the connection indicator or trigger automatic reconnect.
+func (s *State) checkDeviceConnection(id string) {
+	if id == "" || id == control.LocalTarget || s.ctx.Err() != nil {
+		return
+	}
+	h := s.connection(id)
+	if h.reconnecting || time.Since(h.lastCheck) < 5*time.Second {
+		return
+	}
+	h.lastCheck = time.Now()
+	if !s.connectionReady(id) {
+		s.autoReconnect()
+		return
+	}
+	go func() {
+		_, _ = s.api.Call(s.ctx, "client.checkConnection", nil, id, nil)
+	}()
+}
+
+func (s *State) checkConnectedDevices() {
+	for _, d := range s.devices {
+		if flag(d, "connected") {
+			s.checkDeviceConnection(str(d, "id"))
+		}
 	}
 }
 
@@ -135,9 +168,7 @@ func (s *State) connectionIndicator(cx *core.Scope, target func() string, namesp
 			icon = lucide.WifiOff
 		}
 		node := button(cx, prefix+"connection-status-"+id, "", icon, "ghost", func() {
-			cx.DismissKeyboard()
-			s.connectionDetailTarget = id
-			s.dialog.Set("connection-status")
+			s.showConnectionDetails(cx, id)
 		}).(core.View)
 		if s.connectionRecovering(id) {
 			node.Children = []core.Node{reconnectingGlyph(cx)}
@@ -146,6 +177,8 @@ func (s *State) connectionIndicator(cx *core.Scope, target func() string, namesp
 		node.Style.Padding = core.All(8)
 		if prefix == "sidebar-" {
 			node.Style.Width, node.Style.Height, node.Style.MinHeight = core.Pt(40), core.Pt(36), core.Pt(36)
+		} else if prefix == "" && (isMobile(cx) || s.narrowLayout()) {
+			node.Style.Width, node.Style.Height, node.Style.MinHeight = core.Pt(44), core.Pt(44), core.Pt(44)
 		}
 		baseStyle := node.StyleFunc
 		node.StyleFunc = func() core.Style {
@@ -157,6 +190,12 @@ func (s *State) connectionIndicator(cx *core.Scope, target func() string, namesp
 		}
 		return node
 	})
+}
+
+func (s *State) showConnectionDetails(cx *core.Scope, id string) {
+	cx.DismissKeyboard()
+	s.connectionDetailTarget = id
+	s.openDeviceAction("connection-status")
 }
 
 // Connection waves travel outwards; the icon never rotates like Refresh.
@@ -212,10 +251,36 @@ func (s *State) acceptConnection(id string, devices []Object) {
 	s.presenceGeneration++
 	s.presencePolling = false
 	s.cancelTargetCatalogue(id)
-	s.devices = devices
+	s.catalogue(id).codexAccess = nil
+	// Concurrent handshakes can deliver their full snapshots out of order.
+	// Only this peer is authoritative until the next presence poll.
+	if s.deviceListReady {
+		for _, d := range devices {
+			if str(d, "id") != id {
+				continue
+			}
+			found := false
+			for i, previous := range s.savedDevices {
+				if str(previous, "id") == id {
+					s.savedDevices[i] = d
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.savedDevices = append(s.savedDevices, d)
+			}
+			break
+		}
+	} else {
+		s.savedDevices = devices
+	}
+	s.mergeDevices()
 	s.observeTransports()
 	h := s.connection(id)
 	h.established = true
+	h.retryFailures = 0
+	delete(s.retrying, id)
 	h.waitingOnline = false
 	h.issues = map[string]string{}
 	delete(s.connection("").issues, "presence")
@@ -261,7 +326,7 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 	params := Object{}
 	for _, device := range s.devices {
 		if str(device, "id") == id {
-			params = Object{"code": str(device, "connectionId"), "service": str(device, "service"), "public": device["public"], "name": s.clientName, "relayOnly": device["relayOnly"]}
+			params = Object{"code": str(device, "connectionId"), "service": str(device, "service"), "public": device["public"], "name": s.clientName, "relayOnly": device["relayOnly"], "accountMember": device["accountMember"], "automatic": automatic}
 		}
 	}
 	a := &connectAttempt{params: params, target: id, savedPairing: pair, cancel: cancel, active: true, started: time.Now(), stepStarted: time.Now()}
@@ -308,12 +373,14 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 			}
 		}
 	}()
-	s.retrying[id] = time.Now().Add(15 * time.Second)
 	s.changed()
 	go func() {
 		method, request := "client.reconnect", Object{"id": id}
 		if pair {
 			method, request = "client.connect", params
+			if flag(params, "accountMember") {
+				method = "client.accountConnect"
+			}
 		}
 		v, err := s.api.Call(ctx, method, request, "", nil)
 		finished := time.Now()
@@ -330,8 +397,6 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 				}
 				h.retryFailures++
 				s.retrying[id] = time.Now().Add(min(15*time.Second, time.Second<<min(h.retryFailures, 4)))
-			} else {
-				h.retryFailures = 0
 			}
 			s.setConnectionIssue(id, "reconnect", err)
 			if err != nil {
@@ -399,7 +464,11 @@ func (s *State) setBackground(background bool) {
 		delete(s.retrying, id)
 	}
 	s.refreshTimezone()
+	if s.ready {
+		s.refreshAccountStatus()
+	}
 	s.directoryChecked = time.Time{}
+	s.checkConnectedDevices()
 	if s.stream == nil || !s.stream.current() {
 		s.startSessionWatch()
 	} else if !s.stream.snapshotInFlight || s.stream.baseline {

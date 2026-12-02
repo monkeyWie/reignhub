@@ -13,6 +13,9 @@ import (
 )
 
 func (s *State) removalMode(ss Object) string {
+	if s.projectDraft(ss) != nil {
+		return "delete"
+	}
 	for _, p := range s.workspace(str(ss, "deviceId")).providers {
 		if str(p, "id") == str(ss, "providerId") {
 			return str(object(p["capabilities"]), "sessionRemoval")
@@ -29,6 +32,18 @@ func (s *State) requestSessionRemoval(ss Object) {
 func (s *State) removalBlocked(ss Object) string {
 	l := locales.For(s.cx)
 	key := sessionIdentity(ss)
+	if d := s.projectDraft(ss); d != nil {
+		if s.pendingSends[d.key()] != "" {
+			return l.RemovalBusy()
+		}
+		return ""
+	}
+	if str(ss, "providerId") == projectDraftProvider {
+		return l.RemovalUnsupported()
+	}
+	if s.pendingSends[str(ss, "deviceId")+"|"+str(ss, "providerId")+"|"+str(ss, "id")] != "" {
+		return l.RemovalBusy()
+	}
 	if s.uncertainRemovals[key] {
 		return l.RemovalUncertain()
 	}
@@ -73,6 +88,17 @@ func (s *State) removeSessionDialog(cx *core.Scope) core.Node {
 		if reason := s.removalBlocked(ss); reason != "" {
 			s.error = reason
 			s.changed()
+			return
+		}
+		if d := s.projectDraft(ss); d != nil {
+			delete(s.projectDrafts, d.ID)
+			s.saveProjectDrafts()
+			s.discardSessionDraft(d.Target, projectDraftProvider, d.ID)
+			s.clearRemovedSelection(d.Target, projectDraftProvider, d.ID)
+			delete(s.pinned, key)
+			s.saveSidebarPreferences()
+			s.publishWorkspaces()
+			close()
 			return
 		}
 		s.runAction(action, func(ctx context.Context) (any, error) {

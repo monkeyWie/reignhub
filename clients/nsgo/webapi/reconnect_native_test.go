@@ -15,16 +15,10 @@ import (
 
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
-	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/remote"
+	"github.com/monkeyWie/reignhub/internal/terminal"
 )
-
-type recoveryProvider struct{ provider.Provider }
-
-func (recoveryProvider) Status(context.Context) provider.Status {
-	return provider.Status{ID: "fixture", State: "ready"}
-}
 
 func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 	token := strings.Repeat("r", 32)
@@ -63,7 +57,9 @@ func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 		}
 		return nil
 	}}
-	go remote.RunHostObserved(ctx, pair, opts, &control.Dispatcher{Providers: map[string]provider.Provider{"fixture": recoveryProvider{}}}, status)
+	manager := terminal.New(ctx, nil)
+	defer manager.Close()
+	go remote.RunHostObserved(ctx, pair, opts, &control.Dispatcher{Terminals: manager}, status)
 	until := time.Now().Add(5 * time.Second)
 	for status.Snapshot().State != "connected" {
 		if time.Now().After(until) {
@@ -102,6 +98,11 @@ func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 	devices, err := h.saved()
 	if err != nil || len(devices) != 1 || str(devices[0], "platform") != runtime.GOOS {
 		t.Fatal("browser pairing did not retain the verified host platform")
+	}
+	listed, err := h.list()
+	rows, _ := listed.([]Object)
+	if err != nil || len(rows) != 1 || rows[0]["terminal"] != true || rows[0]["terminalProfiles"] != terminal.SupportsProfiles {
+		t.Fatal("verified terminal features missing from device list", rows, err)
 	}
 	first := h.client(id)
 	if resolves.Load() != 0 {

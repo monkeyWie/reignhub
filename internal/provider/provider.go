@@ -13,9 +13,12 @@ import (
 var ErrUnavailable = errors.New("provider unavailable")
 
 type Capabilities struct {
+	DirectoryBrowse  bool `json:"directoryBrowse,omitempty"`
+	ProjectList      bool `json:"projectList,omitempty"`
 	ComposerSettings bool `json:"composerSettings,omitempty"`
 	// Terminal is supplied by the desktop host, independently of the Agent.
 	Terminal         bool `json:"terminal,omitempty"`
+	ProjectTerminal  bool `json:"projectTerminal,omitempty"`
 	TerminalProfiles bool `json:"terminalProfiles,omitempty"`
 	// SessionRemoval describes the implemented outcome: archive, detach or delete.
 	// Empty means the Provider does not support removing a session.
@@ -24,6 +27,7 @@ type Capabilities struct {
 	Streaming          bool   `json:"streaming,omitempty"`
 	History            bool   `json:"history"`
 	Create             bool   `json:"create"`
+	SessionFork        bool   `json:"sessionFork,omitempty"`
 	Send               bool   `json:"send"`
 	Steer              bool   `json:"steer"`
 	Interrupt          bool   `json:"interrupt"`
@@ -67,8 +71,17 @@ type AutoConnector interface {
 	AutoConnect(context.Context) error
 }
 
+// ReadyWaiter waits for the host-managed connection without starting an Agent.
+type ReadyWaiter interface {
+	WaitReady(context.Context)
+}
+
 // Project retains an Agent's native project metadata. Its ID is Agent-local;
 // controllers group by Session.ProjectDir, never by this ID or project name.
+type ProjectLister interface {
+	Projects(context.Context) ([]Project, error)
+}
+
 type Project struct {
 	ID    string   `json:"id,omitempty"`
 	Name  string   `json:"name,omitempty"`
@@ -113,6 +126,8 @@ type Session struct {
 	Model        string `json:"model,omitempty"`
 	// CodexOwnerUnreachable identifies a held session whose IPC owner could not be reached.
 	CodexOwnerUnreachable bool `json:"codexOwnerUnreachable,omitempty"`
+	// CodexOwnerCheckPending marks a directory row whose current writer check was inconclusive.
+	CodexOwnerCheckPending bool `json:"codexOwnerCheckPending,omitempty"`
 }
 
 type SessionPage struct {
@@ -179,10 +194,11 @@ type Activity struct {
 }
 
 type Turn struct {
-	RecencyAt int64  `json:"recencyAt,omitempty"`
-	ID        string `json:"id"`
-	Status    string `json:"status"`
-	Items     []Item `json:"items"`
+	FailureCode string `json:"failureCode,omitempty"`
+	RecencyAt   int64  `json:"recencyAt,omitempty"`
+	ID          string `json:"id"`
+	Status      string `json:"status"`
+	Items       []Item `json:"items"`
 	// DurationMS is the Provider's recorded elapsed time; nil means unknown.
 	DurationMS *int64 `json:"durationMs,omitempty"`
 }
@@ -224,11 +240,18 @@ type CreateOptions struct {
 	Model string `json:"model,omitempty"`
 }
 
+// ProjectModelProvider returns the host defaults and editable choices for a new
+// conversation without opening a native session.
+type ProjectModelProvider interface {
+	ProjectModels(context.Context, string) ([]Model, error)
+}
+
 type Model struct {
-	ImageInput bool   `json:"imageInput,omitempty"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Default    bool   `json:"default"`
+	Effort     *ComposerControl `json:"effort,omitempty"`
+	ImageInput bool             `json:"imageInput,omitempty"`
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	Default    bool             `json:"default"`
 }
 
 // SessionModelProvider discovers models in the selected workspace/session.
@@ -301,6 +324,11 @@ type Provider interface {
 // session state before returning the current approvals for that session.
 type SessionApprovalProvider interface {
 	SessionApprovals(context.Context, string) ([]Approval, error)
+}
+
+// SessionForker creates a writable branch from the source's saved history.
+type SessionForker interface {
+	ForkSession(context.Context, string) (Session, error)
 }
 
 // SessionRemover owns the Agent-specific removal semantics. It must reject busy

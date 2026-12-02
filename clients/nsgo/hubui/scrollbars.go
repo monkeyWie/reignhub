@@ -34,10 +34,14 @@ func (w *workspaceScrollbars) Scrollbar(cx *core.Scope, ref *core.Ref, horizonta
 }
 
 func installScrollbars(cx *core.Scope) {
+	cx.SetScrollbars(newWorkspaceScrollbars(cx))
+}
+
+func newWorkspaceScrollbars(cx *core.Scope) *workspaceScrollbars {
 	thumb := func() core.Style {
 		return core.Style{Background: palette(cx).mutedText.Faded(.45)}
 	}
-	cx.SetScrollbars(&workspaceScrollbars{base.ScrollbarTheme{
+	return &workspaceScrollbars{base.ScrollbarTheme{
 		Mode:           base.ScrollbarScrolling,
 		Motion:         base.ScrollbarMotion{Idle: 700, Enter: 100, Exit: 180},
 		MinThumbLength: 32,
@@ -51,5 +55,5 @@ func installScrollbars(cx *core.Scope) {
 			Style:      core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Height: core.Pt(8), Padding: core.All(2)},
 			ThumbStyle: core.Style{CornerRadius: 2}, ThumbStyleFunc: thumb,
 		},
-	}})
+	}}
 }

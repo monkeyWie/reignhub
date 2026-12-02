@@ -13,7 +13,7 @@ Select checks by affected behavior. Documentation-only changes do not require na
 
 ## Go modules and build entry
 
-Root and `clients/nsgo` are separate modules. Run in each affected module:
+Root and `clients/nsgo` are separate modules. For full regression at feature or PR submission, run these commands in each affected module.
 
 ```sh
 GOWORK=off go vet ./...
@@ -45,6 +45,12 @@ Build from root with `./scripts/build.sh TARGET`. Default artifacts go to root `
 
 After changing the locally running Mac application's runtime/UI, rebuild and restart ReignHub while preserving data. Do not restart Codex App or send real Agent messages as a fixture.
 
+For a normal desktop launch after local installation, use
+`/usr/bin/env -i /usr/bin/open -a "$HOME/Applications/ReignHub.app"` with the installed bundle path.
+Launch Services supplies the user's GUI session environment. Running plain
+`open` from a build or Agent shell also passes its temporary variables to the
+app and every terminal it opens.
+
 ## TypeScript and both services
 
 ```sh
@@ -66,7 +72,7 @@ pnpm exec tsx scripts/platform/smoke-worker.mts http://127.0.0.1:18788 --go-serv
 
 Despite its name, the script tests both runtimes with a fake Agent. Apply local D1 migrations before starting Worker; see [development](../../apps/site/content/docs/contributing/development.mdx). Do not overwrite a running debug instance, database or paired identity. CI also checks Go archives and containers; see [ci.yml](../../.github/workflows/ci.yml).
 
-Go defaults to HTTP 26330 and TCP/UDP probes 26331, all configurable. Plain `go build` does not embed freshly built console assets. Use `pnpm build:web` with an external asset directory for source development, or the package builder for embedded releases. [Operations](../../deploy/service/README.md) and `scripts/ci/smoke-server.py` cover startup, assets, SQLite and probes.
+Go defaults to HTTP 26330 and TCP/UDP probes 26331 and native relay 26332 on UDP and TCP, all configurable. Plain `go build` does not embed freshly built console assets. Use `pnpm build:web` with an external asset directory for source development, or the package builder for embedded releases. [Operations](../../deploy/service/README.md) and `scripts/ci/smoke-server.py` cover startup, assets, SQLite and probes.
 
 ## Documentation and website
 

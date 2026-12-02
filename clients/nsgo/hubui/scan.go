@@ -10,8 +10,6 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-func (s *State) scan(_ *core.Scope) { s.scanned = nil; s.dialog.Set("scan") }
-
 func (s *State) scanView(cx *core.Scope, close func()) core.Node {
 	l := locales.For(cx)
 	errorText := core.NewSignal(cx, "")

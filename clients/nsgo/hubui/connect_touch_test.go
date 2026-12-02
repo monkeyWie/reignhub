@@ -37,6 +37,7 @@ func testTouchConnectionButtons(t *testing.T, height, keyboard core.Points) {
 		return RootWithAPI(cx, f, true)
 	}, nsgotest.Size(390, height), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
+	app.Press("id:remote-devices")
 	app.WaitFor("id:connect-device", time.Second)
 	checkButtons := func() {
 		t.Helper()

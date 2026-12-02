@@ -3,15 +3,12 @@ package system
 import (
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
 const DesktopSupported = true
@@ -141,8 +138,4 @@ func bundledCLIPaths(app string) []string {
 func isExecutable(st os.FileInfo) bool {
 	ext := filepath.Ext(st.Name())
 	return strings.EqualFold(ext, ".exe") || strings.EqualFold(ext, ".com")
-}
-
-func ConnectDesktop(context.Context, string, string, []provider.Instance, bool) error {
-	return errors.New(DesktopUnsupportedReason)
 }

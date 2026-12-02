@@ -60,7 +60,7 @@ func stateTurns(state map[string]any) ([]map[string]any, bool, error) {
 			continue
 		}
 		seen[id] = true
-		t := map[string]any{"id": id, "status": entity["status"], "items": entity["items"], "durationMs": entity["durationMs"]}
+		t := map[string]any{"id": id, "status": entity["status"], "items": entity["items"], "durationMs": entity["durationMs"], "error": entity["error"]}
 		if ms, ok := ipcTimestamp(entity["turnStartedAtMs"]); ok {
 			t["startedAt"] = ms / 1000
 			t["startedAtMs"] = ms
@@ -112,7 +112,8 @@ func stateTurns(state map[string]any) ([]map[string]any, bool, error) {
 }
 func stateThread(s map[string]any) thread {
 	var t thread
-	_ = json.Unmarshal(rawJSON(map[string]any{"id": s["id"], "name": s["title"], "cwd": s["cwd"], "model": s["latestModel"], "source": s["source"], "originator": s["originator"]}), &t)
+	model, _ := stateModelEffort(s)
+	_ = json.Unmarshal(rawJSON(map[string]any{"id": s["id"], "name": s["title"], "cwd": s["cwd"], "model": model, "source": s["source"], "originator": s["originator"]}), &t)
 	if ms, ok := ipcTimestamp(s["updatedAt"]); ok {
 		t.UpdatedAt = ms
 	}
@@ -143,19 +144,21 @@ func ipcTimestamp(value any) (int64, bool) {
 }
 func (p *Provider) observeIPCState(id, owner string, oldRaw json.RawMessage, next map[string]any, turns []map[string]any) {
 	log := p.stream().log
+	model, effort := stateModelEffort(next)
 	if len(oldRaw) == 0 {
 		log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: id})
-		if next["currentPermissions"] != nil || next["latestThreadSettings"] != nil || next["latestReasoningEffort"] != nil {
+		if next["currentPermissions"] != nil || next["latestThreadSettings"] != nil || effort != "" {
 			log.Publish(provider.StreamEvent{Kind: "composerSettings", SessionID: id})
 		}
 	} else {
 		priorState := decodeObject(oldRaw)
 		// Settings can change without a turn/item event. Wake the existing
 		// snapshot path so controllers receive the new session model as well.
-		if stringValue(priorState["latestModel"]) != stringValue(next["latestModel"]) {
+		priorModel, priorEffort := stateModelEffort(priorState)
+		if priorModel != model {
 			log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: id})
 		}
-		if !reflect.DeepEqual(priorState["currentPermissions"], next["currentPermissions"]) || !reflect.DeepEqual(priorState["latestThreadSettings"], next["latestThreadSettings"]) || stringValue(priorState["latestReasoningEffort"]) != stringValue(next["latestReasoningEffort"]) {
+		if !reflect.DeepEqual(priorState["currentPermissions"], next["currentPermissions"]) || !reflect.DeepEqual(priorState["latestThreadSettings"], next["latestThreadSettings"]) || priorEffort != effort {
 			log.Publish(provider.StreamEvent{Kind: "composerSettings", SessionID: id})
 		}
 		previous, _, _ := stateTurns(priorState)
@@ -170,9 +173,9 @@ func (p *Provider) observeIPCState(id, owner string, oldRaw json.RawMessage, nex
 			}
 			t := normalizeTurn(rawJSON(v))
 			old := normalizeTurn(rawJSON(prior))
-			turnChanged := !known || old.Status != t.Status || !reflect.DeepEqual(old.DurationMS, t.DurationMS) || old.RecencyAt != t.RecencyAt
+			turnChanged := !known || old.Status != t.Status || old.FailureCode != t.FailureCode || !reflect.DeepEqual(old.DurationMS, t.DurationMS) || old.RecencyAt != t.RecencyAt
 			if turnChanged && t.Status == "inProgress" {
-				log.Publish(provider.StreamEvent{Kind: "turn", SessionID: id, TurnID: t.ID, Status: t.Status, DurationMS: t.DurationMS, RecencyAt: t.RecencyAt})
+				log.Publish(provider.StreamEvent{Kind: "turn", SessionID: id, TurnID: t.ID, Status: t.Status, FailureCode: t.FailureCode, DurationMS: t.DurationMS, RecencyAt: t.RecencyAt})
 			}
 			items := map[string]provider.Item{}
 			oldOrder := []string{}
@@ -223,7 +226,7 @@ func (p *Provider) observeIPCState(id, owner string, oldRaw json.RawMessage, nex
 			// Deliver the authoritative final items before marking the turn
 			// terminal; controllers intentionally ignore late streaming deltas.
 			if turnChanged && t.Status != "inProgress" {
-				log.Publish(provider.StreamEvent{Kind: "turn", SessionID: id, TurnID: t.ID, Status: t.Status, DurationMS: t.DurationMS, RecencyAt: t.RecencyAt})
+				log.Publish(provider.StreamEvent{Kind: "turn", SessionID: id, TurnID: t.ID, Status: t.Status, FailureCode: t.FailureCode, DurationMS: t.DurationMS, RecencyAt: t.RecencyAt})
 			}
 		}
 	}
@@ -410,7 +413,16 @@ func (p *Provider) ipcTranscript(ctx context.Context, id, cursor string) (provid
 	for _, t := range visible {
 		raw := rawJSON(t)
 		normalized := normalizeTurn(raw)
-		p.attachments(ctx, id, out.Session.CWD, &normalized, raw)
+		attachmentItems := raw
+		if normalized.ID == out.PartialTurn {
+			for _, full := range bounded[start:end] {
+				if stringValue(full["id"]) == normalized.ID {
+					attachmentItems = rawJSON(full)
+					break
+				}
+			}
+		}
+		p.attachments(ctx, id, out.Session.CWD, &normalized, attachmentItems)
 		out.Turns = append(out.Turns, normalized)
 		out.Session.RecencyAt = max(out.Session.RecencyAt, provider.ConversationRecency([]provider.Turn{normalized}))
 		progress := out

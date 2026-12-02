@@ -47,6 +47,40 @@ func (f *ipcFixture) send(m codexipc.Message) {
 	if err != nil && !errors.Is(err, net.ErrClosed) { /* shutdown can close an in-flight fixture broadcast */
 	}
 }
+func (f *ipcFixture) serve() {
+	for {
+		m, err := codexipc.ReadFrame(f.wire)
+		if err != nil {
+			return
+		}
+		f.mu.Lock()
+		f.methods = append(f.methods, m.Method)
+		f.mu.Unlock()
+		if m.Type != "request" && m.Type != "broadcast" {
+			continue
+		}
+		res := codexipc.Message{Type: "response", RequestID: m.RequestID, Method: m.Method, ResultType: "success", Result: rawJSON(map[string]any{}), HandledBy: "app-owner"}
+		if m.Method == "initialize" {
+			res.Result = rawJSON(map[string]any{"clientId": "reign-test"})
+			f.send(res)
+			continue
+		}
+		if f.callback != nil {
+			custom, handled := f.callback(m)
+			if handled {
+				custom.Type = "response"
+				custom.RequestID = m.RequestID
+				custom.Method = m.Method
+				f.send(custom)
+				continue
+			}
+		}
+		if m.Type == "request" {
+			f.send(res)
+		}
+	}
+}
+
 func attachIPCFixture(t *testing.T, p *Provider, callback func(codexipc.Message) (codexipc.Message, bool)) *ipcFixture {
 	t.Helper()
 	b := newAppIPC(p)
@@ -55,39 +89,7 @@ func attachIPCFixture(t *testing.T, p *Provider, callback func(codexipc.Message)
 	p.ipc = b
 	a, wire := net.Pipe()
 	f := &ipcFixture{t: t, b: b, wire: wire, callback: callback}
-	go func() {
-		for {
-			m, err := codexipc.ReadFrame(wire)
-			if err != nil {
-				return
-			}
-			f.mu.Lock()
-			f.methods = append(f.methods, m.Method)
-			f.mu.Unlock()
-			if m.Type != "request" && m.Type != "broadcast" {
-				continue
-			}
-			res := codexipc.Message{Type: "response", RequestID: m.RequestID, Method: m.Method, ResultType: "success", Result: rawJSON(map[string]any{}), HandledBy: "app-owner"}
-			if m.Method == "initialize" {
-				res.Result = rawJSON(map[string]any{"clientId": "reign-test"})
-				f.send(res)
-				continue
-			}
-			if callback != nil {
-				custom, handled := callback(m)
-				if handled {
-					custom.Type = "response"
-					custom.RequestID = m.RequestID
-					custom.Method = m.Method
-					f.send(custom)
-					continue
-				}
-			}
-			if m.Type == "request" {
-				f.send(res)
-			}
-		}
-	}()
+	go f.serve()
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
 	c, err := codexipc.Connect(ctx, a, b)

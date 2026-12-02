@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"sync"
 	"time"
@@ -25,10 +26,14 @@ func (p *Provider) enrichSessionActivity(ctx context.Context, sessions []provide
 	slots := make(chan struct{}, 4)
 	for i := range sessions {
 		ss := &sessions[i]
+		// Each directory page reports the current check, independently of earlier reads.
+		ss.CodexOwnerUnreachable = false
+		ss.CodexOwnerCheckPending = true
 		if ss.ID == "" || filepath.Base(ss.ID) != ss.ID || ss.ID == "." || ss.ID == ".." {
 			continue
 		}
-		if b.owns(ss.ID) {
+		if b.owns(ss.ID) || ss.Status != "notLoaded" && p.loadedRuntimeClient(ss.ID) != nil {
+			ss.CodexOwnerCheckPending = false
 			continue // The private backend owns this thread and its list status.
 		}
 		locked, err := codexipc.WriterLocked(filepath.Join(b.home, "thread-writer-locks", ss.ID+".lock"))
@@ -38,7 +43,7 @@ func (p *Provider) enrichSessionActivity(ctx context.Context, sessions []provide
 		}
 		if !locked {
 			b.clearOwnerUnreachable(ss.ID)
-			ss.CodexOwnerUnreachable = false
+			ss.CodexOwnerCheckPending = false
 			// Owners may release their writer immediately after publishing the
 			// final state. Preserve that terminal observation before unsubscribing.
 			if raw := b.activityState(ss.ID); len(raw) > 0 {
@@ -66,7 +71,8 @@ func (p *Provider) enrichSessionActivity(ctx context.Context, sessions []provide
 			if len(raw) == 0 {
 				owner, err := b.followForRead(ctx, ss.ID, true)
 				if err != nil || owner == "" {
-					ss.CodexOwnerUnreachable = b.ownerUnreachable(ss.ID)
+					ss.CodexOwnerUnreachable = errors.Is(err, errOwnerUnreachable) && b.ownerUnreachable(ss.ID)
+					ss.CodexOwnerCheckPending = !ss.CodexOwnerUnreachable
 					return
 				}
 				raw, err = b.waitState(ctx, ss.ID, owner)
@@ -74,7 +80,7 @@ func (p *Provider) enrichSessionActivity(ctx context.Context, sessions []provide
 					return
 				}
 			}
-			ss.CodexOwnerUnreachable = b.ownerUnreachable(ss.ID)
+			ss.CodexOwnerCheckPending = false
 			applyIPCActivity(ss, raw)
 		}()
 	}

@@ -211,7 +211,7 @@ func TestColdCatalogueIsUsableBeforeFullScanAndMessagesLoadOnOpen(t *testing.T) 
 	f := &lazyCatalogueAPI{demoAPI: newDemoAPI(), release: make(chan struct{})}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
-	app.WaitFor("id:device-demo-device", time.Second)
+
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)
 	// A different provider must remain usable while the App directory is blocked.
 	app.WaitFor(sessionSelector("demo-device", "pi", "demo-pi"), time.Second)
@@ -250,7 +250,7 @@ func TestBackFromStalledHistoryPreservesCatalogueAcrossDiscoveryFailure(t *testi
 	f := &disappearingProviderAPI{independentStreamAPI: &independentStreamAPI{demoAPI: newDemoAPI(), snapshots: make(chan snapshotRequest, 4), events: make(chan Object, 8), approvalsStarted: make(chan struct{})}}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
-	app.WaitFor("id:device-demo-device", time.Second)
+
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)
 	app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
 	app.WaitUntil(time.Second, func() bool { return len(f.snapshots) > 0 })

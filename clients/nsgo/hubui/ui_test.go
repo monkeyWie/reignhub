@@ -28,7 +28,7 @@ func showSessionDirectory(t *testing.T, app *nsgotest.App) {
 func openDemoChat(t *testing.T, app *nsgotest.App) {
 	t.Helper()
 	showSessionDirectory(t, app)
-	app.WaitFor("id:device-demo-device", 3*time.Second)
+
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), 5*time.Second)
 	app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
 	app.WaitFor("id:chat-input", 3*time.Second)
@@ -62,6 +62,7 @@ func TestDesktopNavigationAndDrafts(t *testing.T) {
 	app.Find("role:button GPT-5.3 Codex")
 	app.Press("role:button GPT-5.3 Codex")
 	app.Find("text:GPT-5.3 Codex")
+	app.Press("id:remote-devices")
 	app.Press("id:connect-device")
 	app.Find("id:dialog-connect")
 	app.Press("id:dialog-cancel")
@@ -91,6 +92,7 @@ func TestPhoneNavigation(t *testing.T) {
 	pressWorkspaceBack(t, app)
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:mobile-sidebar") })
 	showSessionDirectory(t, app)
+	app.Press("id:remote-devices")
 	app.Press("id:device-demo-device")
 	app.Find("id:dialog-device")
 	app.Press("id:dialog-device-close")
@@ -107,6 +109,7 @@ func TestComposerSubmit(t *testing.T) {
 func TestDeviceCopyFeedback(t *testing.T) {
 	app := startDemo(t, 1320, 880)
 	app.WaitFor("id:session-sidebar", 3*time.Second)
+	app.Press("id:remote-devices")
 	app.Press("id:device-local")
 	app.WaitFor("id:device-code", 3*time.Second)
 	app.WaitUntil(3*time.Second, func() bool { return app.Find("id:device-code").Text == "266 556" })

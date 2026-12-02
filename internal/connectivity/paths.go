@@ -120,10 +120,17 @@ func (p *PathPool[T]) choose(ctx context.Context) {
 				best, sample = c, s
 			}
 		}
-		p.mu.Unlock()
 		if best == previous {
+			// Even an open socket can lose its peer. Withdraw an unresponsive
+			// route if no usable standby can take over.
+			if current.failures >= 2 {
+				var zero T
+				p.active = zero
+			}
+			p.mu.Unlock()
 			return
 		}
+		p.mu.Unlock()
 		p.generation++
 		selectCtx, cancel := context.WithTimeout(ctx, sample.timeout())
 		err := p.ops.Select(selectCtx, best, p.generation)
@@ -160,7 +167,7 @@ func (p *PathPool[T]) choose(ctx context.Context) {
 func (p *PathPool[T]) monitor() {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	var last time.Time
+	var last, lastRanking time.Time
 	for {
 		forced := false
 		select {
@@ -200,7 +207,16 @@ func (p *PathPool[T]) monitor() {
 				p.paths[c] = s
 			}
 		}
-		need := forced || changed || repeat || len(peers) > 1 && (last.IsZero() || p.used.After(last) && time.Since(last) > 30*time.Second)
+		rank := forced || changed || repeat || len(peers) > 1 && p.used.After(lastRanking) && time.Since(lastRanking) >= 30*time.Second
+		need := rank
+		if !rank && p.used.After(last) && time.Since(last) >= 10*time.Second {
+			// A single half-open path has no standby to trigger ranking.
+			// Verify just the in-use route between full ranking rounds.
+			if active, ok := p.paths[p.active]; ok && pathClass(active.name) > 0 {
+				peers = []T{p.active}
+				need = true
+			}
+		}
 		retire := p.sealed && len(p.paths) == 0
 		p.mu.Unlock()
 		if retire {
@@ -214,6 +230,9 @@ func (p *PathPool[T]) monitor() {
 			p.choose(p.ctx)
 		}
 		last = time.Now()
+		if rank {
+			lastRanking = last
+		}
 		var probes sync.WaitGroup
 		for _, c := range peers {
 			probes.Go(func() {

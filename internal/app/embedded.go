@@ -22,6 +22,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/store"
 	"github.com/monkeyWie/reignhub/internal/syncstate"
 	"github.com/monkeyWie/reignhub/internal/terminal"
+	"github.com/monkeyWie/reignhub/internal/webpreview"
 )
 
 // Embedded runs the host in the caller's process. Calls go straight to the
@@ -85,7 +86,7 @@ func startEmbeddedWithTerminals(ctx context.Context, c config.Config, providers 
 	if len(stores) > 0 {
 		attachments = stores[0]
 	}
-	d := &control.Dispatcher{Providers: providers, Execute: db.Execute, Assets: attachments}
+	d := &control.Dispatcher{Providers: providers, Execute: db.Execute, Assets: attachments, Preview: webpreview.NewHost(life)}
 	index := &syncstate.Index{DB: db, Epoch: device.Random()[:16]}
 	d.Sync = func(ctx context.Context, p provider.Provider, req control.Request) (any, error) {
 		return index.Sync(ctx, p, req.Provider, req.Epoch, req.After)
@@ -101,6 +102,8 @@ func startEmbeddedWithTerminals(ctx context.Context, c config.Config, providers 
 	go func() { defer close(r.done); manager.Run(life) }()
 	return r, nil
 }
+
+func (r *Embedded) HostFeatures() control.HostFeatures { return r.Dispatcher.HostFeatures() }
 
 func (r *Embedded) Call(ctx context.Context, req control.Request, out any) error {
 	r.calls.RLock()

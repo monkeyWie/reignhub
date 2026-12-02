@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 )
@@ -233,27 +232,38 @@ func Align(old, next Object) Object {
 			offsets[id] = i
 		}
 	}
-	for j, t := range after {
-		i, ok := offsets[fmt.Sprint(t["id"])]
-		if !ok {
-			continue
+	// A corrected page may permute previously stored IDs. Its overlapping
+	// span starts at the earliest occupied ordinal in each ordering.
+	firstOld, firstNew := len(before), -1
+	for j, turn := range after {
+		id, _ := turn["id"].(string)
+		if i, ok := offsets[id]; ok {
+			firstOld = min(firstOld, i)
+			if firstNew == -1 {
+				firstNew = j
+			}
+			if firstOld == 0 {
+				break
+			}
 		}
-		origin := PageCursor{Turn: pos.Turn + i - j}
-		if i == 0 && j == 0 && pos.Item != 0 {
-			a, b := Objects(before[0]["items"]), Objects(t["items"])
-			if len(a) > 0 {
-				for n, v := range b {
-					if v["id"] == a[0]["id"] {
-						origin.Item = pos.Item - n
-						break
-					}
+	}
+	if firstNew == -1 {
+		return next
+	}
+	origin := PageCursor{Turn: pos.Turn + firstOld - firstNew}
+	if firstNew == 0 && before[0]["id"] == after[0]["id"] && pos.Item != 0 {
+		a, b := Objects(before[0]["items"]), Objects(after[0]["items"])
+		if len(a) > 0 {
+			for n, v := range b {
+				if v["id"] == a[0]["id"] {
+					origin.Item = pos.Item - n
+					break
 				}
 			}
 		}
-		more := old["_localOlder"] == true && (origin.Turn > pos.Turn || origin.Turn == pos.Turn && origin.Item >= pos.Item || origin.Item > 0)
-		return WithOrigin(next, origin, more)
 	}
-	return next
+	more := old["_localOlder"] == true && (origin.Turn > pos.Turn || origin.Turn == pos.Turn && origin.Item >= pos.Item || origin.Item > 0)
+	return WithOrigin(next, origin, more)
 }
 
 // PagePayloadBytes estimates a page's retained payload up to the page byte

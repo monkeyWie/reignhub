@@ -8,6 +8,9 @@ import (
 
 func showAuthorizationWindow(ctx context.Context, app string) {
 	if strings.HasSuffix(app, ".app") {
-		_ = exec.CommandContext(ctx, "/usr/bin/open", app).Run()
+		cmd := exec.CommandContext(ctx, "/usr/bin/open", app)
+		// Let Launch Services supply the user's GUI session environment.
+		cmd.Env = []string{}
+		_ = cmd.Run()
 	}
 }

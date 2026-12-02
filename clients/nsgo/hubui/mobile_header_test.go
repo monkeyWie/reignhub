@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestMobileHeaderOverlaysMessages(t *testing.T)     { testMobileHeader(t, false) }
@@ -15,7 +16,15 @@ func testMobileHeader(t *testing.T, dark bool) {
 	t.Helper()
 	text := strings.Repeat("这是一段较长的回复。滚动时，消息应当从顶部悬浮导航下面经过，逐渐淡出，而不是被挤到下面。\n\n", 25)
 	transcript := Object{"turns": []Object{{"id": "turn", "status": "completed", "items": []Object{{"id": "answer", "role": "assistant", "text": text}}}}}
-	app, s := conversationFixture(t, newDemoAPI(), 390, nil, true)
+	// Mount the workspace so the anchor and its popup share the production safe area.
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, newDemoAPI())
+		s.target = "demo-device"
+		s.devices = []Object{{"id": s.target, "connected": true}}
+		s.selected = Object{"id": "header-test", "providerId": "codex-app", "title": "会话"}
+		return s.workspaceView(cx)
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
 	initialFade := globalBounds(app.Find("id:conversation-header-fade"))
 	app.Post(func() {
 		s.cx.Post(func() {
@@ -36,7 +45,7 @@ func testMobileHeader(t *testing.T, dark bool) {
 	if timeline.Origin.Y != conversation.Origin.Y || header.Origin.Y != timeline.Origin.Y {
 		t.Fatalf("header displaced the list: conversation=%v timeline=%v header=%v", conversation, timeline, header)
 	}
-	for _, id := range []string{"mobile-menu", "conversation-title-pill", "connection-status-demo-device", "attachment-cache"} {
+	for _, id := range []string{"mobile-menu", "conversation-title-pill", "conversation-more"} {
 		b := globalBounds(app.Find("id:" + id))
 		if b.Origin.X < conversation.Origin.X || b.Origin.X+b.Size.Width > conversation.Origin.X+conversation.Size.Width+.5 {
 			t.Fatalf("%s exceeds phone width: %v", id, b)
@@ -45,7 +54,8 @@ func testMobileHeader(t *testing.T, dark bool) {
 	fade := app.Find("id:conversation-header-fade")
 	fadeBounds := globalBounds(fade)
 	title := globalBounds(app.Find("id:conversation-title-pill"))
-	if initialFade != fadeBounds || fadeBounds.Size.Height == 0 || fadeBounds.Origin.Y+fadeBounds.Size.Height != title.Origin.Y+title.Size.Height {
+	edgeDifference := (fadeBounds.Origin.Y + fadeBounds.Size.Height) - (title.Origin.Y + title.Size.Height)
+	if initialFade != fadeBounds || fadeBounds.Size.Height == 0 || edgeDifference < -1 || edgeDifference > 1 {
 		t.Fatalf("loading history must keep the fade within the controls: initial=%v loaded=%v title=%v", initialFade, fadeBounds, title)
 	}
 	if fade.Props.PointerEvents != core.PointerEventsNone {
@@ -64,6 +74,29 @@ func testMobileHeader(t *testing.T, dark bool) {
 		t.Fatal("toolbar moved with messages")
 	}
 	app.Screenshot(map[bool]string{false: "mobile-floating-header", true: "mobile-floating-header-dark"}[dark])
+	if app.Exists("id:downloads") || app.Exists("id:attachment-cache") || title.Size.Width < 128 {
+		t.Fatal("secondary controls crowded the title", title)
+	}
+	wifi := globalBounds(app.Find("id:connection-status-demo-device"))
+	more := globalBounds(app.Find("id:conversation-more"))
+	if wifi.Size.Width < 43 || wifi.Origin.X+wifi.Size.Width > more.Origin.X+1 {
+		t.Fatal("connection target is not immediately before More", wifi, more)
+	}
+	app.Press("id:conversation-more")
+	app.Find("id:downloads")
+	caption := app.Find("id:conversation-actions-title")
+	if caption.Text != str(s.selected, "title") {
+		t.Fatal("menu heading does not identify conversation")
+	}
+	top := globalBounds(caption)
+	if top.Origin.Y < more.Origin.Y-1 || top.Origin.Y+top.Size.Height > more.Origin.Y+more.Size.Height+1 || top.Origin.X <= more.Origin.X-270 {
+		t.Fatal("menu heading must occupy the original More row", top, more)
+	}
+	app.Screenshot(choose(dark, "mobile-header-actions-dark", "mobile-header-actions"))
 	app.Press("id:attachment-cache")
 	app.WaitUntil(time.Second, func() bool { return s.dialog.GetUntracked() == "clear-cache" })
+}
+
+func waitCompactConnection(app *nsgotest.App, status string) {
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:connection-status-demo-device").Props.Label == status })
 }

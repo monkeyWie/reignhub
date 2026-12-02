@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,7 +22,100 @@ func (p terminalProvider) Transcript(_ context.Context, session, _ string) (prov
 	return provider.Transcript{Session: provider.Session{ID: session, CWD: p.dir}}, nil
 }
 func (p terminalProvider) Status(context.Context) provider.Status {
-	return provider.Status{State: "ready"}
+	return provider.Status{State: "ready", Capabilities: provider.Capabilities{Create: true}}
+}
+
+func TestTerminalDeviceDirectoryAndAuthorization(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var opened string
+	engineReached := errors.New("fixture reached shell creation")
+	manager := terminal.New(ctx, func(_ context.Context, path string, _ terminal.Size, _ string) (terminal.Engine, error) {
+		opened = path
+		return nil, engineReached
+	})
+	defer manager.Close()
+	d := Dispatcher{Terminals: manager, ProviderEnabled: func(string) bool {
+		t.Fatal("device terminal consulted Agent settings")
+		return false
+	}}
+	p := terminal.Params{ID: strings.Repeat("cd", 32), Size: terminal.Size{Cols: 80, Rows: 24}}
+	req := func(cwd string) Request {
+		p.CWD = cwd
+		raw, _ := json.Marshal(p)
+		return Request{Method: "terminal.open", Params: raw}
+	}
+	peer := WithRemoteIdentity(ctx, "paired-controller")
+	if out := d.HandleRemote(peer, req(dir)); out.Code != "TERMINAL_DENIED" || opened != "" {
+		t.Fatal("remote permission not enforced", out)
+	}
+	if out := d.HandleRequest(ctx, req(dir)); out.Error != engineReached.Error() || opened != dir {
+		t.Fatal("local terminal depended on remote permission", out, opened)
+	}
+	opened = ""
+	d.RemoteTerminalAllowed = func() bool { return true }
+	if out := d.HandleRemote(ctx, req(dir)); out.Code != "TERMINAL_DENIED" || opened != "" {
+		t.Fatal("missing identity accepted", out)
+	}
+	for _, cwd := range []string{"", "relative", file, filepath.Join(dir, "absent")} {
+		if out := d.HandleRemote(peer, req(cwd)); out.Error == "" || opened != "" {
+			t.Fatal("invalid device directory accepted", cwd, out)
+		}
+	}
+	mixed := req(dir)
+	mixed.Session = "chat"
+	if out := d.HandleRemote(peer, mixed); out.Error == "" || opened != "" {
+		t.Fatal("mixed scope accepted", out)
+	}
+	if out := d.HandleRemote(peer, req(dir)); out.Error != engineReached.Error() || opened != dir {
+		t.Fatal("device terminal did not open its directory", out, opened)
+	}
+}
+
+func TestTerminalProjectDraftDirectoryAndAuthorization(t *testing.T) {
+	dir := t.TempDir()
+	opened := ""
+	manager := terminal.New(context.Background(), func(_ context.Context, path string, _ terminal.Size, _ string) (terminal.Engine, error) {
+		opened = path
+		return nil, errors.New("fixture reached shell creation")
+	})
+	defer manager.Close()
+	allowed, enabled := true, true
+	d := Dispatcher{Terminals: manager, Providers: map[string]provider.Provider{"pi": terminalProvider{dir: "no native session"}}, RemoteTerminalAllowed: func() bool { return allowed }, ProviderEnabled: func(string) bool { return enabled }}
+	ctx := WithRemoteIdentity(context.Background(), "paired")
+	p := terminal.Params{ID: strings.Repeat("12", 32), DraftID: strings.Repeat("ab", 32), CWD: dir, Size: terminal.Size{Cols: 80, Rows: 24}}
+	open := func(session string, p terminal.Params) Response {
+		params, _ := json.Marshal(p)
+		opened = ""
+		return d.HandleRemote(ctx, Request{Method: "terminal.open", Provider: "pi", Session: session, Params: params})
+	}
+	if out := open("", p); opened != dir {
+		t.Fatal("did not use the selected project directory", out)
+	}
+	for _, session := range []string{"native", "draft:" + p.DraftID} {
+		if out := open(session, p); opened != "" || out.Error == "" {
+			t.Fatal("mixed native and draft scope accepted", out)
+		}
+	}
+	for _, path := range []string{"", "relative", filepath.Join(dir, "missing")} {
+		bad := p
+		bad.CWD = path
+		if out := open("", bad); out.Error == "" || opened != "" {
+			t.Fatal("invalid draft cwd reached shell creation", out)
+		}
+	}
+	allowed = false
+	if out := open("", p); out.Code != "TERMINAL_DENIED" || opened != "" {
+		t.Fatal("draft bypassed remote terminal permission", out)
+	}
+	allowed, enabled = true, false
+	if out := open("", p); out.Error == "" || opened != "" {
+		t.Fatal("draft bypassed disabled Agent", out)
+	}
 }
 
 func TestTerminalDispatchAuthorizationAndTrustedDirectory(t *testing.T) {

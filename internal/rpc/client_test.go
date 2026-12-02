@@ -82,3 +82,36 @@ func TestConcurrentDuplexAndDisconnect(t *testing.T) {
 		t.Fatal("disconnect did not fail pending call")
 	}
 }
+
+func TestCancelDuringFramePreservesSharedWriter(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	c := &Client{ctx: t.Context(), writes: make(chan struct{}, 1)}
+	writes := 0
+	c.writeRaw = func(ctx context.Context, data []byte) error {
+		writes++
+		if writes == 1 {
+			close(started)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+			}
+		}
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- c.Notify(ctx, "reading", nil) }()
+	<-started
+	cancel()
+	if err := c.Notify(ctx, "queued", nil); err != context.Canceled {
+		t.Fatal("canceled queued request", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal("caller cancellation interrupted an active frame", err)
+	}
+	if err := c.Notify(t.Context(), "next", nil); err != nil || writes != 2 {
+		t.Fatal("subsequent request lost or canceled request emitted", err, writes)
+	}
+}

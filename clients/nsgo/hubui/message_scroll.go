@@ -91,10 +91,10 @@ func (a *messageScrollAnchor) settle(e core.ScrollEvent) {
 }
 
 func (a *messageScrollAnchor) needsBoundsCorrection(e core.ScrollEvent) bool {
-	// While following, the native list normally clamps its own offset.
-	// Intervene only when the entire viewport has ended up beyond the rows.
-	disjoint := e.Offset.Y >= e.ContentSize.Height || e.Offset.Y+e.Size.Height <= 0
-	return !a.boundsCorrected && (!a.following || disjoint) && !a.dragging && !a.momentum &&
+	// A relative adjustment can leave part of the viewport below a shrinking
+	// tail even though its last row is still visible.
+	pastEnd := e.Offset.Y > max(0, e.ContentSize.Height-e.Size.Height)+1
+	return !a.boundsCorrected && (!a.following || pastEnd || e.Offset.Y+e.Size.Height <= 0) && !a.dragging && !a.momentum &&
 		a.pendingRow == nil && outsideScrollRange(e)
 }
 
@@ -145,6 +145,9 @@ func (a *messageScrollAnchor) scroll(e core.ScrollEvent) int {
 	previous := a.offset
 	a.offset = min(max(0, e.Offset.Y), end)
 	distance := end - a.offset
+	if a.following && distance <= 1 {
+		a.boundsCorrected = false
+	}
 	// The first applied report from a row jump sets a new reference point.
 	// It must not reverse an in-flight history read.
 	rebasing := a.rebasing

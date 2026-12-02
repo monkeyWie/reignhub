@@ -9,6 +9,15 @@ import (
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
+func (h *Handle) RememberCreatedSession(ctx context.Context, k persistence.DirectoryKey, row persistence.Object) error {
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	_, err = h.ExecContext(ctx, "INSERT INTO sessions(env,provider,id,value) VALUES(?,?,?,?) ON CONFLICT(env,provider,id) DO NOTHING", k.Env, k.Provider, row["id"], raw)
+	return err
+}
+
 func (h *Handle) DirectoryPosition(ctx context.Context, k persistence.DirectoryKey) (persistence.DirectoryHead, error) {
 	var p persistence.DirectoryHead
 	err := h.QueryRowContext(ctx, "SELECT epoch,cursor FROM directory_heads WHERE env=? AND provider=?", k.Env, k.Provider).Scan(&p.Epoch, &p.Cursor)

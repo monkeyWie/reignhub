@@ -1,8 +1,11 @@
 package hubui
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"github.com/liyue201/goqr"
+	"image/png"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -84,6 +87,11 @@ func TestHomeOverviewKeepsSidebarAndAgentFeedback(t *testing.T) {
 	app.Press("id:home-show-qr")
 	app.Find("id:dialog-qr")
 	app.Press("id:dialog-done")
+	app.Press("id:remote-devices")
+	app.Press("id:sidebar-show-qr")
+	app.Find("id:dialog-qr")
+	app.Press("id:dialog-done")
+	app.Press("id:dialog-devices-close")
 	app.Press("id:home-manage-access")
 	app.Find("id:revoke-fixture-phone")
 	app.Press("id:dialog-local-access-close")
@@ -130,75 +138,6 @@ func TestHomeOverviewAtNarrowDesktopWidth(t *testing.T) {
 	app.Screenshot("home-device-agents-narrow")
 }
 
-func TestCodexRestartOnlyAppearsDuringRecovery(t *testing.T) {
-	status := func(state, endpoint string) Object {
-		return Object{
-			"id": "codex-app", "name": "Codex", "installed": true,
-			"state": state, "endpoint": endpoint,
-			"instances": []Object{{"pid": 123}},
-		}
-	}
-	var update func(Object)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		s := newState(cx, newDemoAPI())
-		provider := core.NewSignalFunc(cx, status("launch-required", "websocket"), nil)
-		update = func(p Object) { cx.Post(func() { provider.Set(p) }) }
-		return s.agentControls(cx, "home-", provider.Get, func(string) {})
-	}, nsgotest.Size(640, 300), nsgotest.Environment(core.Environment{Locale: "en-US"}))
-
-	const restart = "id:home-launch-codex"
-	app.Find(restart)
-	update(status("connected", "websocket"))
-	app.WaitUntil(time.Second, func() bool { return !app.Exists(restart) })
-	update(status("connected", "ipc-recovery"))
-	app.WaitFor(restart, time.Second)
-	update(status("connected", "ipc"))
-	app.WaitUntil(time.Second, func() bool { return !app.Exists(restart) })
-	update(status("launch-required", "websocket"))
-	app.WaitFor(restart, time.Second)
-}
-
-func TestAgentListKeepsRestartHoverDuringRefresh(t *testing.T) {
-	for _, prefix := range []string{"home-", "settings-"} {
-		t.Run(prefix, func(t *testing.T) {
-			var s *State
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-				s = newState(cx, newDemoAPI())
-				s.applyColors()
-				s.localProviders = []Object{{
-					"id": "codex-app", "name": "Codex", "installed": true,
-					"state": "launch-required", "endpoint": "websocket",
-					"instances": []Object{{"pid": 123}},
-				}}
-				if prefix == "home-" {
-					return s.localOverview(cx, prefix)
-				}
-				return s.agentSettings(cx)
-			}, nsgotest.Size(760, 560), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, Locale: "en-US"}))
-
-			restart := "id:" + prefix + "launch-codex"
-			resting := app.Find(restart).Style.Background
-			app.Hover(restart)
-			button := app.Find(restart)
-			id, background := button.ID, button.Style.Background
-			if background == resting {
-				t.Fatal("restart button did not show hover feedback")
-			}
-			for range 3 {
-				app.Post(func() {
-					s.localProviders = visibleProviders(s.localProviders)
-					s.changed()
-				})
-				app.Settle()
-				button := app.Find(restart)
-				if button.ID != id || button.Style.Background != background {
-					t.Fatal("refresh replaced the restart button or reset its hover background")
-				}
-			}
-		})
-	}
-}
-
 func TestControllerHomeOffersRemoteConnection(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, &mobileDemo{newDemoAPI()}, false)
@@ -209,4 +148,45 @@ func TestControllerHomeOffersRemoteConnection(t *testing.T) {
 	}
 	app.Press("id:welcome-connect")
 	app.Find("id:dialog-connect")
+}
+
+func TestDevicePanelTracksLocalPairing(t *testing.T) {
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		return s.workspaceView(cx)
+	}, nsgotest.Size(980, 740), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	app.Press("id:remote-devices")
+	app.Find("id:device-control-list >> id:device-remote")
+	if app.Exists("id:pairing-qr") || app.Exists("id:device-control-list >> id:device-local") {
+		t.Fatal("invalid local pairing or duplicate device row")
+	}
+	remote := app.Find("id:device-remote").ID
+	for _, code := range []string{"123456", "987654"} {
+		payload := Object{"connectionId": code, "service": "https://fixture.invalid", "public": "fixture-public", "version": 2}
+		app.Post(func() { s.host["connectionId"] = code; s.host["qr"] = payload; s.changed() })
+		app.WaitFor("id:device-pairing-section >> id:pairing-qr", time.Second)
+		img, err := png.Decode(bytes.NewReader(app.Find("id:pairing-qr").Image.Source.Data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes, err := goqr.Recognize(img)
+		if err != nil || len(codes) != 1 || string(codes[0].Payload) != pairingCode(payload) {
+			t.Fatal("inline QR did not encode the current pairing")
+		}
+		app.Press("id:panel-copy-device-code")
+		if app.Clipboard != code || app.Find("id:panel-device-code").Text != code[:3]+" "+code[3:] {
+			t.Fatal("copied or displayed code differs from current pairing")
+		}
+		if code == "123456" {
+			app.Screenshot("remote-devices-pairing-panel")
+		}
+	}
+	if app.Find("id:device-remote").ID != remote {
+		t.Fatal("registration refresh remounted the paired device")
+	}
+	app.Post(func() { s.host["connectionId"] = ""; s.changed() })
+	app.WaitUntil(time.Second, func() bool {
+		return !app.Exists("id:pairing-qr") && app.Find("id:panel-copy-device-code").Props.Disabled
+	})
 }

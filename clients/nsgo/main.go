@@ -8,9 +8,6 @@ import (
 )
 
 func main() {
-	if runSharedWorker() {
-		return
-	}
 	// App mode gives every desktop a managed window that can hide to the
 	// tray. Phones and browsers still use the same single main view.
 	nsgo.Run(func(app *core.Scope) {

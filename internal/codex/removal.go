@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+
+	"github.com/monkeyWie/reignhub/internal/codexipc"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
@@ -21,6 +24,18 @@ func (p *Provider) RemoveSession(ctx context.Context, id string) error {
 	}
 	if provider.SessionBusy(out.Thread.session()) {
 		return fmt.Errorf("会话正在执行或等待处理，请结束后再移除")
+	}
+	if b := p.appBridge(); b != nil && !b.owns(id) {
+		if !safeThreadID(id) {
+			return errors.New("无效 Codex 会话 ID")
+		}
+		locked, err := codexipc.WriterLocked(filepath.Join(b.home, "thread-writer-locks", id+".lock"))
+		if err != nil {
+			return fmt.Errorf("无法确认会话写锁: %w", err)
+		}
+		if locked {
+			return errors.New("请在持有此会话的 Codex 窗口中归档，或等待该窗口释放会话")
+		}
 	}
 	err := p.call(ctx, "thread/archive", map[string]any{"threadId": id}, nil)
 	var rejected *rpc.Error

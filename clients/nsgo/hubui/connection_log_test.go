@@ -10,7 +10,7 @@ import (
 )
 
 func TestConnectionDiagnosticsKeepTransitionsAndRedactSecrets(t *testing.T) {
-	s := &State{connections: map[string]*connectionHealth{}, devices: []Object{{"id": "test", "connected": true, "service": "https://user:secret@example.test/?token=hidden"}}}
+	s := &State{ctx: t.Context(), api: newDemoAPI(), connections: map[string]*connectionHealth{}, devices: []Object{{"id": "test", "connected": true, "service": "https://user:secret@example.test/?token=hidden"}}}
 	a := &connectAttempt{params: Object{"password": "do-not-export", "public": "private-pairing-material", "service": "https://example.test/?key=private"}}
 	for _, state := range []string{"running", "success", "warning"} {
 		a.record(connectivity.Progress{ID: "same", Stage: "relay", Message: state, Detail: "wss://example.test/p2p/relay?token=hidden", State: state})

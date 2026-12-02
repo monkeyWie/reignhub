@@ -146,3 +146,84 @@ func TestFileLinkAliasesKeepDownloadableReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestCrossProjectDownloadRequiresReportedArtifact(t *testing.T) {
+	sessionDir, project := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(project, "report.zip")
+	if err := os.WriteFile(artifact, []byte("artifact"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dirURI := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(project), "/")}
+	link := map[string]any{"id": "answer", "type": "agentMessage", "text": "[Download](<" + filepath.ToSlash(artifact) + ">)"}
+	for _, tc := range []struct {
+		name, dir, output, status string
+		after, user, ready        bool
+	}{
+		{"owner reported path", dirURI.String(), "Created: " + artifact, "completed", false, false, true},
+		{"cwd without path", project, "report.zip", "completed", false, false, false},
+		{"filename prefix", project, artifact + ".bak", "completed", false, false, false},
+		{"other cwd", sessionDir, artifact, "completed", false, false, false},
+		{"failed command", project, artifact, "failed", false, false, false},
+		{"later command", project, artifact, "completed", true, false, false},
+		{"user link", project, artifact, "completed", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := link
+			if tc.user {
+				msg = map[string]any{"id": "answer", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": link["text"].(string)}}}
+			}
+			command := map[string]any{"id": "command", "type": "commandExecution", "cwd": tc.dir, "status": tc.status, "exitCode": 0, "aggregatedOutput": tc.output}
+			items := []any{command, msg}
+			if tc.after {
+				items = []any{msg, command}
+			}
+			full := rawJSON(map[string]any{"id": "turn", "items": items})
+			// A paged response can contain only the answer.
+			visible := normalizeTurn(rawJSON(map[string]any{"id": "turn", "items": []any{msg}}))
+			p := &Provider{assets: assets.New(t.TempDir())}
+			p.attachments(context.Background(), "thread", sessionDir, &visible, full)
+			got := visible.Items[0].Attachments
+			if (len(got) == 1 && got[0].State == "ready") != tc.ready {
+				t.Fatalf("unexpected attachments: %v", got)
+			}
+		})
+	}
+}
+
+func TestVisualizationExportBelongsToAgentAndThread(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	dir := filepath.Join(home, "visualizations", "2026", "11", "26", "this-thread")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "prototype.html")
+	if err := os.WriteFile(path, []byte("<button>Preview</button>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.ToSlash(path)
+	payload, _ := json.Marshal(map[string]string{"path": source})
+	marker := "visualize" + string(payload) + ""
+	raw, _ := json.Marshal(map[string]any{"id": "t", "status": "completed", "items": []any{
+		map[string]any{"id": "answer", "type": "agentMessage", "text": "Preview\n\n" + marker},
+		map[string]any{"id": "quoted", "type": "agentMessage", "text": "```text\n" + marker + "\n```"},
+		map[string]any{"id": "user", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": marker}}},
+	}})
+	p := &Provider{assets: assets.New(t.TempDir())}
+	for _, session := range []string{"this-thread", "another-thread"} {
+		turn := normalizeTurn(raw)
+		p.attachments(t.Context(), session, cwd, &turn, raw)
+		for i, item := range turn.Items {
+			if i == 0 && session == "this-thread" {
+				if len(item.Attachments) != 1 || item.Attachments[0].Kind != "visualization" || item.Attachments[0].State != "ready" || item.Attachments[0].Source != source {
+					t.Fatal("missing scoped export", item.Attachments)
+				}
+			} else if len(item.Attachments) != 0 {
+				t.Fatal("unexpected visualization export", session, item.ID)
+			}
+		}
+	}
+}

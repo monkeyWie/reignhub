@@ -22,32 +22,32 @@ func attachmentCardsFixture(t *testing.T, dark bool) (*nsgotest.App, *State, *do
 
 func attachmentCardsRoleFixture(t *testing.T, dark bool, role string, options ...nsgotest.Option) (*nsgotest.App, *State, *downloadFixture) {
 	t.Helper()
-	var buffer bytes.Buffer
-	img := image.NewRGBA(image.Rect(0, 0, 80, 60))
-	for y := range 60 {
-		for x := range 80 {
-			img.Set(x, y, color.RGBA{R: 30, G: 140, B: 100, A: 255})
-		}
-	}
-	if err := png.Encode(&buffer, img); err != nil {
-		t.Fatal(err)
-	}
-	f := &downloadFixture{demoAPI: newDemoAPI(), data: buffer.Bytes(), gate: make(chan struct{})}
+	landscape := gridPhotoPNG(t, 80, 60)
+	portrait := gridPhotoPNG(t, 60, 80)
+	f := &downloadFixture{demoAPI: newDemoAPI(), data: landscape, gate: make(chan struct{})}
 	var s *State
 	opts := append([]nsgotest.Option{nsgotest.Size(820, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: dark})}, options...)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
+		s.downloads.pick = func(_ *core.Scope, done func(string, error)) { done("fixture", nil) }
 		s.applyColors()
 		s.target, s.selected = "fixture", Object{"id": "session", "providerId": "codex-app"}
 		attachments := []Object{}
-		for i := range 5 {
+		names := []string{"", "", strings.Repeat("long-filename-", 12) + ".apk", "SHA256SUMS", "reignhub-1.0.0-rc.5-web.zip", "reignhub-web-worker-1.0.0-rc.5.tar.gz", "0001_initial.sql"}
+		for i, name := range names {
 			a := f.attachment()
 			a["id"], a["source"], a["kind"] = fmt.Sprint(i), fmt.Sprintf("attachment://fixture/%d", i), "file"
-			a["name"] = strings.Repeat("long-filename-", 12) + ".apk"
+			a["name"] = name
 			if i < 2 {
 				a["kind"], a["name"] = "image", fmt.Sprintf("photo-%d.png", i)
-				s.images[s.imageKey(a, false)] = f.data
+				a["width"], a["height"] = 80, 60
+				s.images[s.imageKey(a, false)] = landscape
+			}
+			if i == 1 {
+				a["name"] = strings.Repeat("原图文件名", 14) + ".png"
+				a["width"], a["height"], a["sha256"] = 60, 80, hashBytes(portrait)
+				s.images[s.imageKey(a, false)] = portrait
 			}
 			if i == 4 {
 				a["inline"] = true
@@ -58,11 +58,27 @@ func attachmentCardsRoleFixture(t *testing.T, dark bool, role string, options ..
 		// The fixture parent accepts clicks so browser tests can exercise a
 		// real pointer activation on otherwise noninteractive file content.
 		return core.View{Style: fill, OnPress: func(core.PressEvent) {}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{
-			s.message(cx, func() Message { return m }),
+			s.downloadButton(cx),
+			core.Scroll{TestID: "fixture-transcript", Style: fill, Children: []core.Node{s.message(cx, func() Message { return m })}},
 			core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
 		}}
 	}, opts...)
 	return app, s, f
+}
+
+func gridPhotoPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetRGBA(x, y, color.RGBA{uint8(30 + 150*x/w), uint8(100 + 100*y/h), 130, 255})
+		}
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, img); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
 }
 
 func TestAttachmentCardsSeparatePreviewDownloadAndUnsupportedFiles(t *testing.T) {
@@ -70,15 +86,15 @@ func TestAttachmentCardsSeparatePreviewDownloadAndUnsupportedFiles(t *testing.T)
 	app.WaitFor("id:download-4", time.Second) // Inline files still have a download action.
 	app.Press("id:attachment-name-2")
 	app.Settle()
-	if app.Exists("id:image-preview") || app.Exists("id:attachment-download") || f.reads.Load() != 0 {
+	if app.Exists("id:image-preview") || app.Exists("id:cancel-download") || f.reads.Load() != 0 {
 		t.Fatal("unsupported file activation started preview or download")
 	}
 	if app.Find("id:attachment-2").Props.Role == core.RoleButton {
 		t.Fatal("unsupported preview advertised an interactive card")
 	}
-	app.Press("id:attachment-name-0")
+	app.Press("id:image-0")
 	app.WaitFor("id:image-preview", time.Second)
-	if app.Exists("id:attachment-download") || f.reads.Load() != 0 {
+	if app.Exists("id:cancel-download") || f.reads.Load() != 0 {
 		t.Fatal("image preview started a download")
 	}
 	app.Press("id:preview-close")
@@ -92,11 +108,14 @@ func TestAttachmentCardsSeparatePreviewDownloadAndUnsupportedFiles(t *testing.T)
 			app.Focus("id:download-" + id)
 			app.Press("id:download-" + id)
 		}
-		app.WaitFor("id:attachment-download", time.Second)
+		app.Press("id:downloads")
+		app.WaitFor("id:cancel-download", time.Second)
 		if app.Exists("id:image-preview") {
 			t.Fatal("download activation also opened image preview")
 		}
-		app.Press("id:attachment-download-cancel")
+		app.Press("id:cancel-download")
+		app.Key("escape")
+		app.Settle()
 	}
 	app.Post(func() {
 		s.cx.Post(func() {
@@ -104,7 +123,7 @@ func TestAttachmentCardsSeparatePreviewDownloadAndUnsupportedFiles(t *testing.T)
 		})
 	})
 	app.Settle()
-	if !app.Exists("id:attachment-download") {
+	if len(s.downloads.tasks.GetUntracked()) != 4 {
 		t.Fatal("explicit remote attachment link did not start download")
 	}
 }
@@ -156,42 +175,150 @@ func testAttachmentContextualDownload(t *testing.T, role string, dark bool) {
 			app.Screenshot(fmt.Sprintf("attachment-download-hover-%s-dark-%t", role, dark))
 		}
 		app.Press(icon)
-		app.WaitFor("id:attachment-download", time.Second)
+		app.Press("id:downloads")
+		app.WaitFor("id:cancel-download", time.Second)
 		if app.Exists("id:image-preview") {
 			t.Fatal("download action also opened the preview")
 		}
-		app.Press("id:attachment-download-cancel")
+		app.Press("id:cancel-download")
+		app.Key("escape")
+		app.Settle()
 		app.HoverOut()
 	}
 	app.RightClick("id:attachment-0")
 	app.WaitFor("id:attachment-download-action", time.Second)
 	app.Press("id:attachment-download-action")
-	app.WaitFor("id:attachment-download", time.Second)
+	app.Press("id:downloads")
+	app.WaitFor("id:cancel-download", time.Second)
 	if app.Exists("id:image-preview") {
 		t.Fatal("secondary click opened preview")
 	}
-	app.Press("id:attachment-download-cancel")
+	app.Press("id:cancel-download")
+	app.Key("escape")
+	app.Settle()
 }
 
 func TestAttachmentDownloadTouchMenu(t *testing.T) {
-	if nsgotest.Target() != "" {
-		t.Skip("desktop automation does not send a finger; headless phone fixture covers touch")
+	switch nsgotest.Target() {
+	case "", "android", "ios_simulator":
+	default:
+		t.Skip("checks phone attachment actions")
 	}
 	for _, role := range []string{"assistant", "user"} {
 		t.Run(role, func(t *testing.T) {
-			app, _, f := attachmentCardsRoleFixture(t, false, role, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
-			for _, id := range []string{"0", "2"} {
-				app.LongPress("id:attachment-" + id)
-				app.WaitFor("id:attachment-download-action", time.Second)
-				if app.Exists("id:image-preview") || app.Exists("id:attachment-download") {
-					t.Fatal("long press activated the attachment before selecting an action")
-				}
-				app.Press("id:attachment-download-action")
-				app.WaitFor("id:attachment-download", time.Second)
-				app.Press("id:attachment-download-cancel")
-				app.WaitUntil(time.Second, func() bool { return f.active.Load() == 0 })
+			app, s, _ := attachmentCardsRoleFixture(t, false, role, nsgotest.Size(320, 800), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+			app.Press("id:attachment-2")
+			app.WaitFor("id:attachment-download-action", time.Second)
+			full := app.Find("id:attachment-full-name")
+			if full.Text != strings.Repeat("long-filename-", 12)+".apk" || full.Bounds().Size.Height < 2*18 || len(s.downloads.tasks.GetUntracked()) != 0 {
+				t.Fatal("file menu did not wrap the full name above its download action", full.Bounds(), full.Text)
+			}
+			app.Screenshot("phone-attachment-menu-" + role)
+			app.Press("id:attachment-download-action")
+			app.WaitUntil(time.Second, func() bool {
+				return len(s.downloads.tasks.GetUntracked()) == 1 && !app.Exists("id:attachment-download-action")
+			})
+			app.Press("id:attachment-1")
+			app.WaitFor("id:image-preview", time.Second)
+			fullImage := app.Find("id:preview-filename")
+			if fullImage.Text != strings.Repeat("原图文件名", 14)+".png" || fullImage.Bounds().Size.Height < 36 || app.Exists("id:attachment-download-action") {
+				t.Fatal("preview did not show the full selected image name", fullImage.Bounds(), fullImage.Text)
+			}
+			if s.previewIndex.GetUntracked() != 1 || len(s.downloads.tasks.GetUntracked()) != 1 {
+				t.Fatal("preview selected the wrong image or started another transfer")
+			}
+			app.Press("id:preview-previous")
+			app.WaitFor("text:photo-0.png", time.Second)
+			title := globalBounds(app.Find("id:preview-filename"))
+			image := globalBounds(app.Find("id:preview-image"))
+			download := globalBounds(app.Find("id:preview-download"))
+			dx := title.Origin.X + title.Size.Width/2 - (image.Origin.X + image.Size.Width/2)
+			dy := title.Origin.Y + title.Size.Height/2 - (download.Origin.Y + download.Size.Height/2)
+			if math.Abs(float64(dx)) > 1 || math.Abs(float64(dy)) > 1 || title.Origin.X+title.Size.Width > download.Origin.X {
+				t.Fatal("preview filename should be centered above the image between the toolbar controls", title, image, download)
 			}
 		})
+	}
+}
+
+func TestPhoneArchiveActionSheetLight(t *testing.T) { testPhoneArchiveActionSheet(t, "light") }
+func TestPhoneArchiveActionSheetDark(t *testing.T)  { testPhoneArchiveActionSheet(t, "dark") }
+
+func testPhoneArchiveActionSheet(t *testing.T, mode string) {
+	switch nsgotest.Target() {
+	case "", "android", "ios_simulator":
+	default:
+		t.Skip("phone sheet")
+	}
+	const name = "cat-kingdom-1.0.1.zip"
+	var bottomInset core.Points
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		bottomInset = core.Insets(cx).Bottom
+		s := newState(cx, newDemoAPI())
+		s.applyColors()
+		s.setAppearance(mode)
+		cx.SetLocale("zh-Hans")
+		s.target, s.selected = "fixture", Object{"id": "archive", "providerId": "codex-app"}
+		m := Message{ID: "export", Role: "assistant", Text: "《猫咪王国》1.0.1 已打包，可以下载到手机上试玩。", Attachments: []Object{{"id": "zip", "kind": "file", "state": "ready", "source": "attachment://archive", "name": name, "size": 2_460_120}}}
+		return core.View{Style: fill.Merge(core.Style{Padding: core.Symmetric(40, 18)}), StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{s.message(cx, func() Message { return m })}}
+	}, nsgotest.Size(360, 780), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app.Press("id:attachment-zip")
+	app.WaitFor("id:attachment-download-action", time.Second)
+	app.Advance(350 * time.Millisecond)
+	full := app.Find("id:attachment-full-name")
+	action := app.Find("id:attachment-download-action")
+	if full.Text != name || action.Props.Label != "下载文件" || action.Bounds().Size.Height < 44 {
+		t.Fatal("file sheet did not expose its file and primary action", full.Text, action.Props.Label, action.Bounds())
+	}
+	panel, button := globalBounds(app.Find("id:attachment-sheet")), globalBounds(action)
+	gap := panel.Origin.Y + panel.Size.Height - button.Origin.Y - button.Size.Height
+	if math.Abs(float64(gap-max(8, bottomInset))) > 1 {
+		t.Fatalf("bottom gap %g, system inset %g", gap, bottomInset)
+	}
+	app.Screenshot("archive-sheet-" + mode)
+}
+
+func TestDesktopAttachmentRevealsFullName(t *testing.T) {
+	app, _, _ := attachmentCardsFixture(t, false)
+	name := strings.Repeat("long-filename-", 12) + ".apk"
+	// The macOS driver's synthetic hover can miss AppKit tracking areas.
+	// Exercise its native context menu and check hover in the browser.
+	if nsgotest.Target() != "macos" {
+		app.Hover("id:attachment-2")
+		app.Advance(500 * time.Millisecond)
+		app.WaitFor("id:attachment-full-name", time.Second)
+		full := app.Find("id:attachment-full-name")
+		if full.Text != name || full.Bounds().Size.Height < 36 {
+			t.Fatal("hover did not expose the wrapped filename", full.Text, full.Bounds())
+		}
+	}
+	app.RightClick("id:attachment-2")
+	app.WaitFor("role:menu >> id:attachment-full-name", time.Second)
+	if got := app.Find("role:menu >> id:attachment-full-name"); got.Text != name || got.Bounds().Size.Height < 36 {
+		t.Fatal("secondary click clipped the full name")
+	}
+}
+
+func TestTouchAttachmentCaptionUsesCardWidth(t *testing.T) {
+	switch nsgotest.Target() {
+	case "", "android", "ios_simulator":
+	default:
+		t.Skip("checks the touch layout")
+	}
+	app, _, _ := attachmentCardsRoleFixture(t, false, "assistant", nsgotest.Size(360, 800),
+		nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	if app.Exists("id:attachment-name-0") {
+		t.Fatal("thumbnail displayed a filename")
+	}
+	app.ScrollTo("id:fixture-transcript", core.Point{Y: 700})
+	app.Settle()
+	for _, id := range []string{"2", "4"} {
+		card := app.Find("id:attachment-" + id).Bounds()
+		caption := app.Find("id:attachment-name-" + id).Bounds()
+		inset := card.Origin.X + card.Size.Width - caption.Origin.X - caption.Size.Width
+		if inset < 8 || inset > 12 {
+			t.Errorf("attachment %s leaves %g points after its caption", id, inset)
+		}
 	}
 }
 
@@ -201,25 +328,47 @@ func TestAttachmentCardsResponsiveGridDark(t *testing.T)  { testAttachmentCardsG
 func testAttachmentCardsGrid(t *testing.T, dark bool) {
 	app, s, _ := attachmentCardsFixture(t, dark)
 	imageID := app.Find("role:image photo-0.png").ID
-	cardID := app.Find("id:attachment-0").ID
-	for step, width := range []core.Points{820, 564, 563, 372, 371, 320, 170, 820} {
+	fileID := app.Find("id:attachment-2").ID
+	for step, width := range []core.Points{820, 796, 795, 528, 527, 320, 170, 820} {
 		if nsgotest.Target() == "" || nsgotest.Target() == "web" {
-			app.Resize(width, 900)
+			app.Resize(width, 1500)
 		}
 		app.Settle()
 		grid := globalBounds(app.Find("id:attachments-cards"))
-		columns := max(1, int((grid.Size.Width+attachmentCardGap)/(attachmentCardMinimum+attachmentCardGap)))
-		first := globalBounds(app.Find("id:attachment-0"))
-		for i := range 5 {
+		lastImage := globalBounds(app.Find("id:attachment-1"))
+		firstFile := globalBounds(app.Find("id:attachment-2"))
+		columns := max(1, int((grid.Size.Width+8)/268))
+		columnWidth := (grid.Size.Width - core.Points(columns-1)*8) / core.Points(columns)
+		for i := range 7 {
 			card := globalBounds(app.Find("id:attachment-" + fmt.Sprint(i)))
 			if card.Size.Width <= 0 || card.Origin.X < grid.Origin.X-.5 || card.Origin.X+card.Size.Width > grid.Origin.X+grid.Size.Width+.5 {
-				t.Fatalf("card overflow at width %g: grid=%v card=%v", width, grid, card)
+				t.Fatalf("card overflow at width %g: gallery=%v card=%v", width, grid, card)
 			}
-			if math.Abs(float64(card.Size.Width-first.Size.Width)) > 1 {
-				t.Fatalf("unequal card columns at width %g", width)
+			if i < 2 && app.Exists("id:attachment-name-"+fmt.Sprint(i)) {
+				t.Fatal("thumbnail displayed a filename")
 			}
-			if i < columns && math.Abs(float64(card.Origin.Y-first.Origin.Y)) > 1 || i == columns && card.Origin.Y <= first.Origin.Y {
-				t.Fatalf("incorrect column transition at width %g: columns=%d card=%v", width, columns, card)
+			if i < 2 {
+				img := app.Find("id:attachment-" + fmt.Sprint(i) + " >> role:image").Bounds().Size
+				if math.Abs(float64(card.Size.Width-columnWidth)) > 1 || math.Abs(float64(card.Size.Height-columnWidth)) > 1 ||
+					math.Abs(float64(img.Width-img.Height)) > 1 {
+					t.Fatalf("photo %d at width %g: card %v, image %v, expected square of side %g", i, width, card, img, columnWidth)
+				}
+				if i == 1 {
+					first := globalBounds(app.Find("id:attachment-0"))
+					if columns == 1 && card.Origin.Y < first.Origin.Y+first.Size.Height || columns > 1 && (card.Origin.Y != first.Origin.Y || card.Origin.X <= first.Origin.X) {
+						t.Fatalf("image grid order at width %g: %v, %v", width, first, card)
+					}
+				}
+			}
+			if i >= 2 {
+				col, row := (i-2)%columns, (i-2)/columns
+				wantX := grid.Origin.X + core.Points(col)*(columnWidth+8)
+				wantY := firstFile.Origin.Y + core.Points(row)*(firstFile.Size.Height+8)
+				if firstFile.Origin.Y < lastImage.Origin.Y+lastImage.Size.Height ||
+					math.Abs(float64(card.Origin.X-wantX)) > 1 || math.Abs(float64(card.Origin.Y-wantY)) > 1 ||
+					math.Abs(float64(card.Size.Width-columnWidth)) > 1 {
+					t.Fatalf("gallery width %g: file %d at %v, want column %d of %d at (%g, %g), width %g", grid.Size.Width, i, card, col+1, columns, wantX, wantY, columnWidth)
+				}
 			}
 			if s.cx.Env().Desktop() {
 				download := globalBounds(app.Find("id:download-" + fmt.Sprint(i)))
@@ -228,13 +377,50 @@ func testAttachmentCardsGrid(t *testing.T, dark bool) {
 				}
 			}
 		}
-		if app.Find("id:attachment-0").ID != cardID || app.Find("role:image photo-0.png").ID != imageID {
+		if app.Find("id:attachment-2").ID != fileID || app.Find("role:image photo-0.png").ID != imageID {
 			t.Fatal("resizing remounted the attachment or decoded image")
 		}
 		if width == 320 || step == 0 {
 			app.Screenshot(fmt.Sprintf("attachment-cards-%g-dark-%t", width, dark))
 		}
 	}
+}
+
+func TestPhotoFitsSquareWithoutDistortion(t *testing.T) {
+	if nsgotest.Target() == "" {
+		t.Skip("checks the pixels drawn by the platform renderer")
+	}
+	app, _, _ := attachmentCardsFixture(t, false)
+	// Both fixture images have a constant blue channel. Their 4:3 and 3:4
+	// content occupies the middle 75% of the square along the shorter axis.
+	app.WaitUntil(3*time.Second, func() bool {
+		frame := app.Capture()
+		if pixels, ok := frame.(*image.NRGBA); ok && nsgotest.Target() == "macos" && len(bytes.Trim(pixels.Pix, "\x00")) == 0 {
+			t.Skip("macOS test window capture returned a fully transparent frame")
+		}
+		root := app.Find("id:attachments-cards")
+		for root.Parent != nil {
+			root = root.Parent
+		}
+		sx := float64(frame.Bounds().Dx()) / float64(root.Frame.Size.Width)
+		sy := float64(frame.Bounds().Dy()) / float64(root.Frame.Size.Height)
+		for i := range 2 {
+			b := globalBounds(app.Find(fmt.Sprintf("id:attachment-%d >> role:image", i)))
+			painted := func(fx, fy float64) bool {
+				x := (float64(b.Origin.X) + fx*float64(b.Size.Width)) * sx
+				y := (float64(b.Origin.Y) + fy*float64(b.Size.Height)) * sy
+				_, _, blue, _ := frame.At(int(x), int(y)).RGBA()
+				return blue>>8 >= 126 && blue>>8 <= 134
+			}
+			for _, fraction := range []float64{.10, .15, .50, .85, .90} {
+				inside := fraction > .125 && fraction < .875
+				if painted(fraction, .5) != (i == 0 || inside) || painted(.5, fraction) != (i == 1 || inside) {
+					return false
+				}
+			}
+		}
+		return true
+	})
 }
 
 func TestUserMessageAttachmentPlacement(t *testing.T) { testMessageAttachmentPlacement(t, "user") }
@@ -255,17 +441,71 @@ func testMessageAttachmentPlacement(t *testing.T, role string) {
 			t.Fatal("file attachments must follow the text")
 		}
 		if role == "user" {
-			if image.Origin.Y+image.Size.Height > body.Origin.Y+.5 || image.Size.Width > 89 || image.Size.Height > 89 {
+			if image.Origin.Y+image.Size.Height > body.Origin.Y+.5 || image.Size.Width > 89 || image.Size.Height != image.Size.Width {
 				t.Fatalf("user image is not a compact preview above the bubble: %v %v", image, body)
 			}
 			images := globalBounds(app.Find("id:user-images-cards"))
 			last := globalBounds(app.Find("id:attachment-1"))
-			if math.Abs(float64(last.Origin.X+last.Size.Width-images.Origin.X-images.Size.Width)) > 1 {
+			if last.Size != image.Size || math.Abs(float64(last.Origin.X+last.Size.Width-images.Origin.X-images.Size.Width)) > 1 {
 				t.Fatal("user previews are not right aligned")
 			}
 		} else if image.Origin.Y < body.Origin.Y+body.Size.Height {
 			t.Fatal("Agent image appears above its text")
 		}
 		app.Screenshot(fmt.Sprintf("message-attachments-%s-%g", role, width))
+	}
+}
+
+func TestMobilePhotoStripsScrollThroughLastImage(t *testing.T) {
+	var state *State
+	var photo bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for i := range img.Pix {
+		img.Pix[i] = [...]byte{38, 135, 99, 255}[i%4]
+	}
+	if err := png.Encode(&photo, img); err != nil {
+		t.Fatal(err)
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		state = newState(cx, newDemoAPI())
+		m := Message{ID: "photos", Role: "user", Text: "Photos"}
+		for i := range 8 {
+			name := fmt.Sprintf("photo-%d.png", i)
+			state.uploads = append(state.uploads, &Upload{Name: name, MIME: "image/png", Status: "ready", Data: photo.Bytes()})
+			a := Object{"id": fmt.Sprint(i), "name": name, "kind": "image", "source": "attachment://" + name}
+			state.images[state.imageKey(a, false)] = photo.Bytes()
+			m.Attachments = append(m.Attachments, a)
+		}
+		return core.View{Style: fill.Merge(core.Style{Padding: core.All(16)}), Children: []core.Node{state.uploadPreviews(cx), state.message(cx, func() Message { return m }), core.Dynamic(func(cx *core.Scope) core.Node { return state.dialogView(cx, state.dialog.Get()) })}}
+	}, nsgotest.Size(320, 720), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	for _, strip := range []struct {
+		list, first, last string
+		size              core.Points
+	}{
+		{"upload-previews", "upload-photo-0.png", "upload-photo-7.png", 64},
+		{"user-images-photos", "attachment-0", "attachment-7", 88},
+	} {
+		id := "id:" + strip.list
+		v := app.Find(id)
+		first, last := app.Find("id:"+strip.first).Bounds(), app.Find("id:"+strip.last).Bounds()
+		if first.Size.Width != strip.size || last.Size.Width != strip.size || first.Origin.Y != last.Origin.Y || v.Content.Width <= v.Bounds().Size.Width || first.Origin.X < v.Bounds().Origin.X-1 {
+			t.Fatalf("strip %s wrapped, shrank or clipped its first image: %v %v viewport=%v content=%v", id, first, last, v.Bounds(), v.Content)
+		}
+		for range 4 {
+			w := v.Bounds().Size.Width
+			app.DragAt(id, core.Point{X: w - 14, Y: 32}, core.Point{X: -w / 2}, core.Point{X: 24 - w})
+			app.Advance(200 * time.Millisecond)
+		}
+		app.WaitUntil(time.Second, func() bool {
+			v := app.Find(id)
+			last := app.Find("id:" + strip.last).Bounds()
+			return v.Offset.X > 0 && last.Origin.X+last.Size.Width <= v.Bounds().Origin.X+v.Bounds().Size.Width+1
+		})
+	}
+	app.Screenshot("phone-photo-strips")
+	app.Press("id:attachment-7")
+	app.WaitFor("id:image-preview", time.Second)
+	if state.previewIndex.GetUntracked() != 7 {
+		t.Fatal("scrolled thumbnail opened wrong photo")
 	}
 }

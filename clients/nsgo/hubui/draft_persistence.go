@@ -197,7 +197,9 @@ func (s *State) loadDraft() {
 			if s.key() == key {
 				s.draft.Set(draft.Text)
 				s.uploads = draft.Uploads
-				s.restoreDraftModel(draft)
+				if s.projectDraft(s.selected) == nil {
+					s.restoreDraftModel(draft)
+				}
 				s.resumeDraftUploads()
 			}
 			s.changed()

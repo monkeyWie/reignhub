@@ -96,6 +96,12 @@ func (s *State) groupInfo(cx *core.Scope, item func() directoryRow, compact bool
 				return lucide.Folder()
 			}
 		}, func() string { return item().Title }, true),
+		core.Show{When: func() bool { return item().Kind == "location" }, Then: func(cx *core.Scope) core.Node {
+			return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
+				infoRow(cx, "project-info-device", func() *core.SVG { return s.hostIcon(cx, item().Target) }, func() string { s.read(); return s.environmentName(item().Target) }, false),
+				infoRow(cx, "project-info-agent", func() *core.SVG { return agentIcon(item().Provider) }, func() string { s.read(); return s.providerName(item().Target, item().Provider) }, false),
+			}}
+		}},
 		infoRow(cx, "group-info-count", lucide.MessageCircle, func() string {
 			v := item()
 			text := locales.For(cx).FilterMatches(fmt.Sprint(v.Count))
@@ -118,12 +124,16 @@ func (s *State) groupInfo(cx *core.Scope, item func() directoryRow, compact bool
 							}
 							return values
 						}, func(v groupInfoLine) string { return v.Key }, func(cx *core.Scope, value func() groupInfoLine, _ func() int) core.Node {
-							return infoRow(cx, "group-info-location", func() *core.SVG {
+							text := dynamicText(cx, func() string { return value().Text }, 12, false)
+							if compact && item().Kind != "location" {
+								text.MaxLines = 2
+							}
+							return infoRowText(cx, "group-info-location", func() *core.SVG {
 								if value().Repository {
 									return lucide.FolderGit2()
 								}
 								return lucide.Folder()
-							}, func() string { return value().Text }, false)
+							}, text, false)
 						}),
 					}},
 				}},

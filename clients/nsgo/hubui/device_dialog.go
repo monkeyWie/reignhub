@@ -3,6 +3,7 @@ package hubui
 import (
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -73,4 +74,91 @@ func (s *State) deviceDialog(cx *core.Scope, id string, d ui.Dialog, close func(
 			return dynamicText(cx, func() string { s.read(); return s.error }, 12, false)
 		}}}
 	return modalWithHeader(cx, d, header)
+}
+
+// Device actions can also be reached from the workspace overview.
+func (s *State) openDeviceAction(kind string) {
+	if s.dialog.GetUntracked() == "devices" {
+		s.dialogReturn = "devices"
+	}
+	s.dialog.Set(kind)
+}
+
+func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.Node {
+	l := locales.For(cx)
+	d.Label = l.RemoteAccess()
+	d.Style.Width = core.Pt(620)
+	header := dialogHeader(cx, "dialog-devices-close", d.Label, close)
+	var sections []core.Node
+	if s.api.CanHost() {
+		sections = append(sections, s.devicePairingSection(cx), sectionDivider(cx))
+	}
+
+	actions := []core.Node{label(cx, l.ControlList(), 16, false), spacer()}
+	if isMobile(cx) {
+		actions = append(actions, sidebarIconButton(cx, "scan-qr", l.ScanDeviceCode(), lucide.ScanLine, func() { s.scanned = nil; s.openDeviceAction("scan") }))
+	}
+	actions = append(actions, sidebarIconButton(cx, "connect-device", l.AddDevice(), lucide.Plus, func() { s.scanned = nil; s.openDeviceAction("connect") }))
+	remotes := core.NewMemoFunc(cx, func() []Object {
+		s.read()
+		var devices []Object
+		for _, d := range s.devices {
+			if str(d, "id") != control.LocalTarget && !flag(d, "local") {
+				devices = append(devices, d)
+			}
+		}
+		return devices
+	}, nil)
+	sections = append(sections, core.View{TestID: "device-control-list", Style: core.Style{Gap: 2, MinHeight: core.Pt(84)}, Children: []core.Node{
+		row(actions...),
+		core.Show{When: func() bool { return len(remotes.Get()) == 0 }, Then: func(cx *core.Scope) core.Node { return label(cx, l.NoDevices(), 13, true) }},
+		core.Each(remotes.Get, func(d Object) string { return str(d, "id") }, func(cx *core.Scope, d func() Object, _ func() int) core.Node {
+			id := str(d(), "id")
+			name := func() string { return deviceName(d()) }
+			return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: sidebarActionGap}, Children: []core.Node{
+				core.View{TestID: "device-" + id, Role: core.RoleButton, LabelFunc: name, OnPress: func(core.PressEvent) { s.manageDevice(id) }, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(44), Padding: core.Symmetric(8, 8), CornerRadius: 8}, StyleFunc: func() core.Style { return pressStyle(cx) }, Children: []core.Node{
+					s.hostGlyph(cx, id, 16), singleLine(cx, name, 13, false), spacer(), dynamicText(cx, func() string {
+						s.read()
+						if flag(d(), "connected") || s.connectionRecovering(id) {
+							return ""
+						}
+						return s.deviceListStatus(d())
+					}, 11, true),
+				}}, s.connectionIndicator(cx, func() string { return id }, "sidebar-"),
+			}}
+		}),
+	}})
+	body := core.View{Style: core.Style{Gap: 16, MinWidth: core.Pt(0)}, Children: sections}
+	d.Children = []core.Node{body}
+	if !ui.Touch(cx) {
+		d.Children = []core.Node{core.Scroll{TestID: "device-panel-list", StyleFunc: func() core.Style {
+			return core.Style{MaxHeight: core.Pt(max(44, min(620, cx.Env().Window().Height-128)))}
+		}, Children: []core.Node{body}}}
+	}
+	return modalWithHeader(cx, d, header)
+}
+
+func (s *State) devicePairingSection(cx *core.Scope) core.Node {
+	l := locales.For(cx)
+	name := func() string { return s.localDeviceName(cx) }
+	identity := core.View{TestID: "device-local", Role: core.RoleButton, LabelFunc: func() string { return name() + " · " + l.LocalManagement() }, OnPress: func(core.PressEvent) { s.manageDevice(control.LocalTarget) },
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, AlignSelf: core.AlignStart, Gap: 8, MinHeight: core.Pt(36), MaxWidth: core.Pct(100), CornerRadius: 6}, StyleFunc: func() core.Style { return pressStyle(cx) },
+		Children: []core.Node{s.hostGlyph(cx, control.LocalTarget, 20), singleLine(cx, name, 17, false), glyph(cx, lucide.ChevronRight, 14)}}
+	info := core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{
+		label(cx, l.LocalDevice(), 12, true), identity,
+		core.View{Style: core.Style{Margin: core.Edges{Top: 12}}, Children: []core.Node{label(cx, l.ConnectionCode(), 12, true)}},
+		row(s.localDeviceCode(cx, "panel-device-code", 30), s.copyButton(cx, "panel-copy-device-code", "", "ghost", func() string { return str(s.host, "connectionId") }, func() bool { s.read(); return str(s.host, "connectionId") == "" })),
+	}}
+	qr := core.View{TestID: "sidebar-show-qr", Role: core.RoleButton, Label: l.EnlargeQR(), Disabled: s.deviceQRUnavailable,
+		OnPress: func(core.PressEvent) { s.openDeviceAction("qr") }, Style: core.Style{AlignSelf: core.AlignCenter, FlexShrink: 0},
+		StyleFunc: func() core.Style {
+			return core.Style{FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: palette(cx).focus}}
+		},
+		Children: []core.Node{pairingQRImage(cx, s.pairingPayload(cx), 168)}}
+	return core.View{TestID: "device-pairing-section", Style: core.Style{Gap: 16, MinWidth: core.Pt(0), Padding: core.Symmetric(6, 0)}, StyleFunc: func() core.Style {
+		if cx.Env().Window().Width < 460 {
+			return core.Style{Direction: core.Column, AlignItems: core.AlignStretch}
+		}
+		return core.Style{Direction: core.Row, AlignItems: core.AlignCenter}
+	}, Children: []core.Node{info, qr}}
 }

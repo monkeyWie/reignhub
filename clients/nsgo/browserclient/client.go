@@ -64,7 +64,7 @@ type cached struct {
 type Client struct {
 	routes       *connectivity.PathPool[*Client]
 	node         *nativepath.Link
-	hostPlatform string
+	hostFeatures control.HostFeatures
 	meter        transport.Meter
 	mu           sync.Mutex
 	sender       transport.Sender
@@ -255,7 +255,9 @@ func (c *Client) verify(ctx context.Context) (*Client, error) {
 		return nil, fmt.Errorf("设备响应验证失败: %w", e)
 	}
 	if status, ok := network.(Object); ok {
-		c.hostPlatform, _ = status["platform"].(string)
+		c.hostFeatures.Platform, _ = status["platform"].(string)
+		c.hostFeatures.Terminal, _ = status["terminal"].(bool)
+		c.hostFeatures.TerminalProfiles, _ = status["terminalProfiles"].(bool)
 	}
 	c.note("connected", "connected", "设备连接成功", c.Path(), "success")
 	c.meter.Connected()
@@ -962,15 +964,21 @@ func (c *Client) sendPart(part []byte, pc peer, crypto *cryptor, direct, probe b
 	return nil
 }
 
-// HostPlatform is the OS reported during encrypted connection verification.
-func (c *Client) HostPlatform() string {
+// HostFeatures comes from the encrypted connection verification.
+func (c *Client) HostFeatures() control.HostFeatures {
 	if c.routes != nil {
 		if v := c.routes.Active(); v != nil {
-			return v.HostPlatform()
+			return v.HostFeatures()
 		}
-		return ""
+		return control.HostFeatures{}
 	}
-	return c.hostPlatform
+	return c.hostFeatures
+}
+
+func (c *Client) CheckPaths() {
+	if c.routes != nil {
+		c.routes.Check()
+	}
 }
 
 func (c *Client) Path() string {

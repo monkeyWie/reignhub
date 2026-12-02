@@ -56,10 +56,13 @@ func testBrowserBackStaysInCompactWorkspace(t *testing.T) {
 		}
 	}
 	showSessionDirectory(t, app)
+	app.Press("id:remote-devices")
 	app.Press("id:connect-device")
 	app.WaitFor("id:dialog-connect", time.Second)
 	pressBrowserBack(t, app)
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-connect") })
+	app.Find("id:dialog-devices")
+	pressBrowserBack(t, app)
 	app.Find("id:session-sidebar")
 	pressBrowserBack(t, app)
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:mobile-sidebar") })

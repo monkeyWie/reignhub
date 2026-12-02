@@ -31,3 +31,12 @@ func (s *State) terminalSettings(cx *core.Scope) core.Node {
 		},
 	})
 }
+
+func (s *State) previewSettings(cx *core.Scope) core.Node {
+	checked := func() bool { s.read(); return flag(s.host, "remotePreviewEnabled") }
+	look := ui.NewSwitchLook(cx, checked, ui.SizeSmall)
+	return row(core.View{Style: fill, Children: []core.Node{label(cx, locales.For(s.cx).AutoForwardPorts(), 14, false), label(cx, locales.For(s.cx).AutoForwardHint(), 12, true)}},
+		base.Switch{TestID: "remote-preview-enabled", Label: locales.For(s.cx).AutoForwardPorts(), Checked: checked, Disabled: func() bool { return s.actionPending("remote-preview-enabled") }, TrackStyleFunc: look.Track, ThumbStyleFunc: look.Thumb, OnChange: func(v bool) {
+			s.call("remote-preview-enabled", "host.preview.enabled", Object{"enabled": v}, func(any) { s.host = copyObject(s.host); s.host["remotePreviewEnabled"] = v })
+		}})
+}

@@ -3,6 +3,7 @@ package hubui
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -98,5 +99,29 @@ func TestItemPageRefreshJoinsAtExactMessage(t *testing.T) {
 	got = mergeLatest(old, page)
 	if len(objects(objects(got["turns"])[0]["items"])) != 1 || str(got, "nextCursor") != "before-b" {
 		t.Fatal("bridged a gap", got)
+	}
+}
+
+func TestDisjointPreviewKeepsOfflineOrder(t *testing.T) {
+	page := func(ids ...string) Object {
+		var turns []Object
+		for _, id := range ids {
+			turns = append(turns, Object{"id": id, "status": "completed"})
+		}
+		return Object{"turns": turns, "nextCursor": "earlier"}
+	}
+	old := page("morning", "noon")
+	got := objects(previewTranscript(old, page("evening"))["turns"])
+	if len(got) != 2 || str(got[0], "id") != "morning" || str(got[1], "id") != "noon" {
+		t.Fatal("an unanchored preview moved older cached turns behind the new turn", got)
+	}
+	old = page("morning", "noon", "evening")
+	got = objects(previewTranscript(old, page("morning", "evening", "night"))["turns"])
+	var ids []string
+	for _, turn := range got {
+		ids = append(ids, str(turn, "id"))
+	}
+	if !slices.Equal(ids, []string{"morning", "noon", "evening", "night"}) {
+		t.Fatal("preview moved a missing middle turn to the end", ids)
 	}
 }

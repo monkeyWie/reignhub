@@ -10,9 +10,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/terminal"
+	"github.com/monkeyWie/reignhub/internal/webpreview"
 	"github.com/monkeyWie/reignhub/internal/workspace"
 )
 
@@ -69,18 +71,28 @@ type PeerStatus struct {
 	ID   string `json:"id"`
 	Path string `json:"path"`
 }
+type HostFeatures struct {
+	WebPreview       bool   `json:"webPreview,omitempty"`
+	Terminal         bool   `json:"terminal,omitempty"`
+	TerminalProfiles bool   `json:"terminalProfiles,omitempty"`
+	Platform         string `json:"platform,omitempty"`
+}
+
 type NetworkStatus struct {
-	Platform string       `json:"platform,omitempty"`
-	State    string       `json:"state"`
-	Relay    string       `json:"relay,omitempty"`
-	Detail   string       `json:"detail,omitempty"`
-	Peers    []PeerStatus `json:"peers"`
+	HostFeatures
+	State  string       `json:"state"`
+	Relay  string       `json:"relay,omitempty"`
+	Detail string       `json:"detail,omitempty"`
+	Peers  []PeerStatus `json:"peers"`
 }
 type Dispatcher struct {
+	Preview               *webpreview.Host
 	Terminals             *terminal.Manager
+	RemotePreviewAllowed  func() bool
 	RemoteTerminalAllowed func() bool
 	Assets                interface {
 		Handle(context.Context, string, string, provider.AttachmentParams) (any, error)
+		Input(scope, id string) (provider.Attachment, string, error)
 	}
 	mutationMu      [64]sync.Mutex
 	Execute         func(Request, func() Response) Response
@@ -89,6 +101,10 @@ type Dispatcher struct {
 	Network         func() NetworkStatus
 	Local           func(context.Context, Request) (any, error)
 	Sync            func(context.Context, provider.Provider, Request) (any, error)
+}
+
+func (d *Dispatcher) HostFeatures() HostFeatures {
+	return HostFeatures{WebPreview: d.Preview != nil, Platform: runtime.GOOS, Terminal: d.Terminals != nil, TerminalProfiles: d.Terminals != nil && terminal.SupportsProfiles}
 }
 
 func (d *Dispatcher) Handle(ctx context.Context, r Request) Response {
@@ -131,7 +147,7 @@ func (d *Dispatcher) HandleRemote(ctx context.Context, r Request) Response {
 // HandleRequest applies the same command ordering and receipt semantics to
 // local and remote callers. Remote authorization is checked before this layer.
 func (d *Dispatcher) HandleRequest(ctx context.Context, r Request) Response {
-	if strings.HasPrefix(r.Method, "host.") || strings.HasPrefix(r.Method, "client.") || strings.HasPrefix(r.Method, "terminal.") {
+	if strings.HasPrefix(r.Method, "host.") || strings.HasPrefix(r.Method, "client.") || strings.HasPrefix(r.Method, "terminal.") || strings.HasPrefix(r.Method, "preview.") {
 		return d.Handle(ctx, r)
 	}
 	if d.Execute != nil && !ReadOnly(r.Method) && r.Method != "watch" && r.Method != "network" && !strings.HasPrefix(r.Method, "attachment.") {
@@ -181,6 +197,20 @@ func watch(ctx context.Context, p provider.Provider, r Request) (provider.Stream
 }
 
 func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
+	if r.Method == "host.attachment.path" {
+		if d.Assets == nil {
+			return nil, fmt.Errorf("附件服务不可用")
+		}
+		var params provider.AttachmentParams
+		if r.Provider == "" || r.Session == "" || json.Unmarshal(r.Params, &params) != nil || params.ID == "" {
+			return nil, fmt.Errorf("无效附件参数")
+		}
+		_, path, err := d.Assets.Input(r.Provider+"\x00"+r.Session, params.ID)
+		return path, err
+	}
+	if strings.HasPrefix(r.Method, "preview.") || r.Method == "host.preview.share" || r.Method == "host.preview.unshare" {
+		return d.webPreview(ctx, r)
+	}
 	if strings.HasPrefix(r.Method, "terminal.") {
 		return d.terminal(ctx, r)
 	}
@@ -195,14 +225,16 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		if d.Network != nil {
 			status = d.Network()
 		}
-		status.Platform = runtime.GOOS
+		status.HostFeatures = d.HostFeatures()
 		return status, nil
 	}
 	if r.Method == "providers" {
 		statuses := []provider.Status{}
 		for id, p := range d.Providers {
 			s := p.Status(ctx)
+			s.Capabilities.DirectoryBrowse = s.Capabilities.Create
 			s.Capabilities.Terminal = d.Terminals != nil
+			s.Capabilities.ProjectTerminal = d.Terminals != nil && s.Capabilities.Create
 			s.Capabilities.TerminalProfiles = d.Terminals != nil && terminal.SupportsProfiles
 			s.Enabled = d.ProviderEnabled == nil || d.ProviderEnabled(id)
 			if !s.Enabled && s.State != "unsupported" {
@@ -237,16 +269,56 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		}
 		return d.Assets.Handle(ctx, r.Provider+"\x00"+r.Session, r.Method, params)
 	}
+	var status provider.Status
 	if r.Method != "connectDesktop" {
-		s := p.Status(ctx)
-		if !s.Ready() {
-			return nil, fmt.Errorf("Agent 尚未就绪: %s", s.Detail)
+		status = p.Status(ctx)
+		waiter, canWait := p.(provider.ReadyWaiter)
+		switch r.Method {
+		case "create", "composer.configure", "send", "steer":
+			if canWait && status.State == "detected" {
+				wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+				waiter.WaitReady(wait)
+				cancel()
+				if d.ProviderEnabled != nil && !d.ProviderEnabled(r.Provider) {
+					return nil, fmt.Errorf("此 Agent 已在本机关闭")
+				}
+				if ctx.Err() != nil {
+					return nil, fmt.Errorf("等待 Agent 连接已结束，操作尚未提交")
+				}
+				status = p.Status(ctx)
+			}
+		}
+		if !status.Ready() {
+			return nil, fmt.Errorf("Agent 尚未就绪: %s", status.Detail)
 		}
 	}
 	switch r.Method {
+	case "projects":
+		if projects, ok := p.(provider.ProjectLister); ok {
+			return projects.Projects(ctx)
+		}
+		return nil, fmt.Errorf("此 Agent 不支持项目目录")
+	case "directory.list", "directory.create":
+		if !status.Capabilities.Create {
+			return nil, fmt.Errorf("此 Agent 不支持新建会话")
+		}
+		var params struct{ Path, Name string }
+		if err := json.Unmarshal(r.Params, &params); err != nil {
+			return nil, err
+		}
+		if r.Method == "directory.list" {
+			return workspace.ListFolders(ctx, params.Path, r.Cursor)
+		}
+		return workspace.CreateFolder(params.Path, params.Name)
+	case "session.fork":
+		forker, ok := p.(provider.SessionForker)
+		if !ok || strings.TrimSpace(r.Session) == "" {
+			return nil, fmt.Errorf("此会话不支持创建分支")
+		}
+		return forker.ForkSession(ctx, r.Session)
 	case "session.remove":
 		remover, ok := p.(provider.SessionRemover)
-		if !ok || p.Status(ctx).Capabilities.SessionRemoval == "" {
+		if !ok || status.Capabilities.SessionRemoval == "" {
 			return nil, fmt.Errorf("此 Agent 暂不支持移除会话")
 		}
 		if strings.TrimSpace(r.Session) == "" {
@@ -342,6 +414,11 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		}
 		return nil, agent.ConfigureComposer(ctx, r.Session, change)
 	case "models":
+		if r.Session == "" && r.Options.CWD != "" {
+			if models, ok := p.(provider.ProjectModelProvider); ok {
+				return models.ProjectModels(ctx, r.Options.CWD)
+			}
+		}
 		if models, ok := p.(provider.SessionModelProvider); ok && r.Session != "" {
 			return models.SessionModels(ctx, r.Session)
 		}
@@ -399,7 +476,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 // are never cached or transparently retried.
 func ReadOnly(method string) bool {
 	switch method {
-	case "providers", "network", "sessions", "transcript", "approvals", "sync", "models", "composer.settings", "turn.status":
+	case "providers", "projects", "directory.list", "network", "sessions", "transcript", "approvals", "sync", "models", "composer.settings", "turn.status":
 		return true
 	}
 	return false

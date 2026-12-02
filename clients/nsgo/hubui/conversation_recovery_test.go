@@ -3,6 +3,7 @@ package hubui
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,15 +24,12 @@ func conversationFixture(t *testing.T, api API, width core.Points, transcript Ob
 		state.devices = []Object{{"id": "demo-device", "connected": connected}}
 		state.target = "demo-device"
 		state.selected = Object{"id": "demo-chat", "providerId": "codex-app", "title": "会话"}
+		state.applyCataloguePage("codex-app", []Object{state.selected}, false)
 		state.model = "test-model"
 		if transcript != nil {
 			state.setTranscript(transcript)
 		}
-		view := state.conversation(cx, true).(core.View)
-		view.StyleFunc = func() core.Style {
-			return core.Style{Background: palette(cx).background, Color: palette(cx).foreground}
-		}
-		return view
+		return state.conversation(cx, true)
 	}, nsgotest.Size(width, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	return app, state
 }
@@ -332,7 +330,7 @@ func TestReconnectPreservesLiveReplyAndReplaysFromCursor(t *testing.T) {
 	app.WaitUntil(time.Second, func() bool { app.Settle(); return s.streamCursor == 11 })
 	f.offline.Store(true)
 	app.Post(func() { s.cx.Post(func() { s.devices[0]["connected"] = false; s.changed() }) })
-	app.WaitFor("role:button 未连接", time.Second)
+	waitCompactConnection(app, "未连接")
 	// Return to the foreground while offline: transcript reads succeed from an
 	// older cache, but must not erase the visible streamed reply.
 	app.Post(func() { s.cx.Post(s.startSessionWatch) })
@@ -393,4 +391,67 @@ func TestUserBubblePreservesTypedLineBreaks(t *testing.T) {
 	app, _ := conversationFixture(t, newDemoAPI(), 720, outgoingTranscript(Object{"id": "prompt", "role": "user", "text": strings.ReplaceAll(message, "\n", "\r\n")}), true)
 	app.WaitFor("text:"+message, time.Second)
 	app.Screenshot("user-message-line-breaks")
+}
+
+func TestWorkspaceKeyboardKeepsMessagesAboveComposer(t *testing.T) {
+	native := nsgotest.Target() == "ios_simulator" || nsgotest.Target() == "android"
+	var options []nsgotest.Option
+	if !native {
+		options = []nsgotest.Option{nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, SafeArea: core.Edges{Top: 24, Bottom: 20}})}
+	}
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.setTranscript(Object{"turns": []Object{{"id": "ime", "status": "completed", "items": []Object{{"id": "last", "role": "assistant", "text": strings.Repeat("A line of the reply.\n\n", 80) + "Last line."}}}}})
+		return s.workspaceView(cx)
+	}, options...)
+	list := "id:chat-message-list"
+	card := "id:composer-card"
+	bottom := func(id string) core.Points {
+		b := globalBounds(app.Find(id))
+		return b.Origin.Y + b.Size.Height
+	}
+	app.WaitFor("id:message-actions-ime|last", 5*time.Second)
+	closedHeight := app.Find(list).Bounds().Size.Height
+	// The composer has its own small breathing room above the usable bottom.
+	gap := s.cx.Env().Window().Height - core.Insets(s.cx).Bottom - bottom(card)
+	setKeyboard := func(open bool) {
+		t.Helper()
+		if open {
+			app.Press("id:chat-input")
+		} else {
+			app.Post(s.cx.DismissKeyboard)
+		}
+		if !native {
+			app.SetEnvironment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, KeyboardHeight: choose(open, core.Points(300), 0), SafeArea: core.Edges{Top: 24, Bottom: 20}})
+		}
+		app.WaitUntil(5*time.Second, func() bool {
+			return (s.cx.Env().KeyboardHeight() > 100) == open && (app.Find(list).Bounds().Size.Height < closedHeight-80) == open
+		})
+	}
+	checkLatest := func() {
+		t.Helper()
+		app.WaitUntil(3*time.Second, func() bool {
+			listBottom, composerTop := bottom(list), globalBounds(app.Find(card)).Origin.Y
+			usableBottom := s.cx.Env().Window().Height - max(core.Insets(s.cx).Bottom, s.cx.Env().KeyboardHeight())
+			return listBottom <= composerTop+1 && bottom("id:message-actions-ime|last") <= listBottom+1 &&
+				math.Abs(float64(usableBottom-bottom(card)-gap)) <= 2
+		})
+	}
+	setKeyboard(true)
+	checkLatest()
+	app.Screenshot("mobile-keyboard-latest-visible")
+	setKeyboard(false)
+	checkLatest()
+
+	app.Scroll(list, -400)
+	app.WaitFor("id:jump-to-latest", time.Second)
+	before := globalBounds(app.Find("id:message-ime|last")).Origin.Y
+	for _, open := range []bool{true, false} {
+		setKeyboard(open)
+		app.WaitUntil(3*time.Second, func() bool {
+			current := globalBounds(app.Find("id:message-ime|last")).Origin.Y
+			return app.Exists("id:jump-to-latest") && math.Abs(float64(current-before)) <= 2
+		})
+	}
 }

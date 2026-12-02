@@ -126,7 +126,10 @@ func (s *State) approvalAction(a, decision Object) {
 				kept = append(kept, existing)
 			}
 		}
-		s.approvals = kept
+		if w := s.stream; w != nil && w.current() {
+			w.approvalRevision.Add(1)
+		}
+		s.setApprovals(kept)
 	}, func() bool { return s.key() == key })
 }
 

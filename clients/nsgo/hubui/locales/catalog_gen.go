@@ -43,21 +43,21 @@ func For(cx *core.Scope) Messages {
 // its method, for the TSX declarations of the messages
 // (tsx.RegisterMessages).
 var Parameters = map[string][]string{
-	"UploadFailed":               {"error_"},
-	"SecondsAgo":                 {"seconds"},
-	"CodexSessionRecoveryRemote": {"device"},
-	"FilterMatches":              {"count"},
-	"ActiveSessionCount":         {"count"},
-	"MoreProjectDetails":         {"count"},
-	"DetachedGitHead":            {"commit"},
-	"WorkedFor":                  {"duration"},
-	"WorkSeconds":                {"seconds"},
-	"WorkMinutesSeconds":         {"minutes", "seconds"},
-	"WorkHoursMinutesSeconds":    {"hours", "minutes", "seconds"},
-	"ControllerAuthorizedAt":     {"time_"},
-	"NumberedTerminal":           {"number"},
-	"KillTerminalTab":            {"number"},
-	"FullAccessWarning":          {"agent", "device"},
+	"UploadFailed":            {"error_"},
+	"SecondsAgo":              {"seconds"},
+	"FilterMatches":           {"count"},
+	"ActiveSessionCount":      {"count"},
+	"MoreProjectDetails":      {"count"},
+	"DetachedGitHead":         {"commit"},
+	"WorkedFor":               {"duration"},
+	"WorkSeconds":             {"seconds"},
+	"WorkMinutesSeconds":      {"minutes", "seconds"},
+	"WorkHoursMinutesSeconds": {"hours", "minutes", "seconds"},
+	"ControllerAuthorizedAt":  {"time_"},
+	"NumberedTerminal":        {"number"},
+	"KillTerminalTab":         {"number"},
+	"FullAccessWarning":       {"agent", "device"},
+	"SessionBoundAgent":       {"agent"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -65,22 +65,22 @@ var Parameters = map[string][]string{
 // of the others; a key or a field left out leaves the message to the
 // catalog.
 type Translation struct {
-	Texts                      map[string]string
-	UploadFailed               func(error_ string) string
-	SecondsAgo                 func(seconds int) string
-	CodexSessionRecoveryRemote func(device string) string
-	FilterMatches              func(count string) string
-	ActiveSessionCount         func(count string) string
-	MoreProjectDetails         func(count string) string
-	DetachedGitHead            func(commit string) string
-	WorkedFor                  func(duration string) string
-	WorkSeconds                func(seconds int) string
-	WorkMinutesSeconds         func(minutes int, seconds int) string
-	WorkHoursMinutesSeconds    func(hours int, minutes int, seconds int) string
-	ControllerAuthorizedAt     func(time_ string) string
-	NumberedTerminal           func(number int) string
-	KillTerminalTab            func(number int) string
-	FullAccessWarning          func(agent string, device string) string
+	Texts                   map[string]string
+	UploadFailed            func(error_ string) string
+	SecondsAgo              func(seconds int) string
+	FilterMatches           func(count string) string
+	ActiveSessionCount      func(count string) string
+	MoreProjectDetails      func(count string) string
+	DetachedGitHead         func(commit string) string
+	WorkedFor               func(duration string) string
+	WorkSeconds             func(seconds int) string
+	WorkMinutesSeconds      func(minutes int, seconds int) string
+	WorkHoursMinutesSeconds func(hours int, minutes int, seconds int) string
+	ControllerAuthorizedAt  func(time_ string) string
+	NumberedTerminal        func(number int) string
+	KillTerminalTab         func(number int) string
+	FullAccessWarning       func(agent string, device string) string
+	SessionBoundAgent       func(agent string) string
 }
 
 var supplied = map[string]Translation{}
@@ -102,6 +102,12 @@ const (
 	textRateHint
 	textLocalDevice
 	textLocalExecution
+	textRemoteAccess
+	textControlList
+	textConnectionCode
+	textPairingQRUnavailable
+	textEnlargeQR
+	textNoDevices
 	textAddDevice
 	textSessions
 	textSidebarEmpty
@@ -110,17 +116,11 @@ const (
 	textViewDetails
 	textInstallAgent
 	textConfigureAgent
-	textOpenAgentApp
-	textLaunchCodex
-	textRestartCodex
-	textRestartCodexApp
-	textCodexRecoveryRetry
-	textCodexSessionUnavailable
-	textCodexSessionRecovery
-	textCodexSessionRecoveryUnavailable
-	textCodexSessionReconnecting
-	textRestartCodexConfirm
-	textRestartCodexWindowsConfirm
+	textLockedChat
+	textLockedChatHint
+	textRetryChat
+	textForkChat
+	textForkUnconfirmed
 	textAgentConnecting
 	textSavingAgent
 	textAgentSwitchHint
@@ -129,13 +129,17 @@ const (
 	textHideSidebar
 	textShowSidebar
 	textNewSession
-	textSessionGrouping
+	textSessionListView
+	textFlatView
 	textGroupByProject
 	textGroupByDevice
 	textGroupByAgent
 	textPinnedSessions
-	textRecentSessions
-	textNoRecentSessions
+	textWorkingSessions
+	textSessionSort
+	textSortActivity
+	textSortNewestCreated
+	textSortOldestCreated
 	textNoProjectSessions
 	textAllSessionsPinned
 	textSessionCompletedUnread
@@ -276,6 +280,88 @@ const (
 	textEffortExtraHigh
 	textEffortMax
 	textPermissionUnsynced
+	textSearchSessions
+	textClearSearch
+	textNoSessionSearchResults
+	textSearchProjects
+	textAllProjectDevices
+	textAllProjectAgents
+	textNewProject
+	textChooseOtherFolder
+	textFolderPath
+	textOpenFolder
+	textParentFolder
+	textUseFolder
+	textNewFolder
+	textFolderName
+	textMoreFolders
+	textNoProjectMatches
+	textChooseProjectDevice
+	textChooseProjectAgent
+	textCreateChatAction
+	textBackToProjects
+	textLoadingFolders
+	textNoSubfolders
+	textProjectListUnavailable
+	textCreationUnconfirmed
+	textFolderUnconfirmed
+	textAgentDefault
+	textAgentCannotCreate
+	textTurnFailed
+	textTurnInvalidKey
+	textTurnUnauthorized
+	textTurnRateLimit
+	textTurnUsageLimit
+	textTurnContextLimit
+	textTurnModelMissing
+	textWaitingForFirstHistory
+	textWebPreview
+	textPorts
+	textOpenRemoteDesktopFailed
+	textPreviewNativeOnly
+	textSelectServiceDevice
+	textConnectServiceDevice
+	textUpdatePreviewHost
+	textStopBeforePortChange
+	textStopIdlePorts
+	textConnectingWebService
+	textForwardingFailed
+	textOpenPreviewInBrowser
+	textWebLoadFailed
+	textCloseWebPreview
+	textPortListFailed
+	textPortOfService
+	textPortOnController
+	textSharePort
+	textForwardAndOpen
+	textCopyPreviewOrigin
+	textOpenWebService
+	textStopForwarding
+	textUnsharePort
+	textOpenMessageService
+	textNoPorts
+	textPortsLabel
+	textClosePorts
+	textAutoForwardPorts
+	textAutoForwardHint
+	textPortFromMessage
+	textPortFromDevice
+	textManualPort
+	textMoreConversationActions
+	textDeviceConnection
+	textDownloads
+	textManageAttachmentCache
+	textHideWebPreview
+	textRestoreWebPreview
+	textResizeWebPreview
+	textInteractivePreview
+	textVisualizationUnavailable
+	textPhoneLayout
+	textDesktopLayout
+	textExpandVisualization
+	textDropAttachments
+	textAttachmentsUnavailable
+	textDownloadFile
 	numTexts
 )
 
@@ -297,6 +383,12 @@ var keyOfText = [numTexts]string{
 	"rateHint",
 	"localDevice",
 	"localExecution",
+	"remoteAccess",
+	"controlList",
+	"connectionCode",
+	"pairingQRUnavailable",
+	"enlargeQR",
+	"noDevices",
 	"addDevice",
 	"sessions",
 	"sidebarEmpty",
@@ -305,17 +397,11 @@ var keyOfText = [numTexts]string{
 	"viewDetails",
 	"installAgent",
 	"configureAgent",
-	"openAgentApp",
-	"launchCodex",
-	"restartCodex",
-	"restartCodexApp",
-	"codexRecoveryRetry",
-	"codexSessionUnavailable",
-	"codexSessionRecovery",
-	"codexSessionRecoveryUnavailable",
-	"codexSessionReconnecting",
-	"restartCodexConfirm",
-	"restartCodexWindowsConfirm",
+	"lockedChat",
+	"lockedChatHint",
+	"retryChat",
+	"forkChat",
+	"forkUnconfirmed",
 	"agentConnecting",
 	"savingAgent",
 	"agentSwitchHint",
@@ -324,13 +410,17 @@ var keyOfText = [numTexts]string{
 	"hideSidebar",
 	"showSidebar",
 	"newSession",
-	"sessionGrouping",
+	"sessionListView",
+	"flatView",
 	"groupByProject",
 	"groupByDevice",
 	"groupByAgent",
 	"pinnedSessions",
-	"recentSessions",
-	"noRecentSessions",
+	"workingSessions",
+	"sessionSort",
+	"sortActivity",
+	"sortNewestCreated",
+	"sortOldestCreated",
 	"noProjectSessions",
 	"allSessionsPinned",
 	"sessionCompletedUnread",
@@ -471,6 +561,88 @@ var keyOfText = [numTexts]string{
 	"effortExtraHigh",
 	"effortMax",
 	"permissionUnsynced",
+	"searchSessions",
+	"clearSearch",
+	"noSessionSearchResults",
+	"searchProjects",
+	"allProjectDevices",
+	"allProjectAgents",
+	"newProject",
+	"chooseOtherFolder",
+	"folderPath",
+	"openFolder",
+	"parentFolder",
+	"useFolder",
+	"newFolder",
+	"folderName",
+	"moreFolders",
+	"noProjectMatches",
+	"chooseProjectDevice",
+	"chooseProjectAgent",
+	"createChatAction",
+	"backToProjects",
+	"loadingFolders",
+	"noSubfolders",
+	"projectListUnavailable",
+	"creationUnconfirmed",
+	"folderUnconfirmed",
+	"agentDefault",
+	"agentCannotCreate",
+	"turnFailed",
+	"turnInvalidKey",
+	"turnUnauthorized",
+	"turnRateLimit",
+	"turnUsageLimit",
+	"turnContextLimit",
+	"turnModelMissing",
+	"waitingForFirstHistory",
+	"webPreview",
+	"ports",
+	"openRemoteDesktopFailed",
+	"previewNativeOnly",
+	"selectServiceDevice",
+	"connectServiceDevice",
+	"updatePreviewHost",
+	"stopBeforePortChange",
+	"stopIdlePorts",
+	"connectingWebService",
+	"forwardingFailed",
+	"openPreviewInBrowser",
+	"webLoadFailed",
+	"closeWebPreview",
+	"portListFailed",
+	"portOfService",
+	"portOnController",
+	"sharePort",
+	"forwardAndOpen",
+	"copyPreviewOrigin",
+	"openWebService",
+	"stopForwarding",
+	"unsharePort",
+	"openMessageService",
+	"noPorts",
+	"portsLabel",
+	"closePorts",
+	"autoForwardPorts",
+	"autoForwardHint",
+	"portFromMessage",
+	"portFromDevice",
+	"manualPort",
+	"moreConversationActions",
+	"deviceConnection",
+	"downloads",
+	"manageAttachmentCache",
+	"hideWebPreview",
+	"restoreWebPreview",
+	"resizeWebPreview",
+	"interactivePreview",
+	"visualizationUnavailable",
+	"phoneLayout",
+	"desktopLayout",
+	"expandVisualization",
+	"dropAttachments",
+	"attachmentsUnavailable",
+	"downloadFile",
 }
 
 // textsEn are the messages without arguments in en.
@@ -490,6 +662,12 @@ var textsEn = i18n.NewTexts(""+
 	"RPC frame bytes averaged over five seconds; excludes encryption, socket headers and retransmissions."+
 	"This device"+
 	"Local"+
+	"Remote access"+
+	"Controlled devices"+
+	"Connection code"+
+	"QR code unavailable"+
+	"Enlarge QR code"+
+	"No devices yet"+
 	"Add device"+
 	"Sessions"+
 	"Your sessions will appear here"+
@@ -498,17 +676,11 @@ var textsEn = i18n.NewTexts(""+
 	"View details"+
 	"Install"+
 	"Set up"+
-	"Open the app"+
-	"Start Codex"+
-	"Restart Codex"+
-	"Restart Codex App"+
+	"Open in another app"+
+	"Messages still sync, but you can’t send from here yet. Close this chat in the other app and retry."+
 	"Retry"+
-	"Codex session disconnected"+
-	"Sending and live replies are paused. If this session is open in VS Code, continue in that window. If it is open in Codex App, you can restart the app here."+
-	"Sending and live replies are paused. You can continue in Codex App."+
-	"Reconnecting to Codex…"+
-	"ReignHub will close and reopen Codex to connect it. Restarting Codex may interrupt work in progress."+
-	"ReignHub will forcibly stop and reopen Codex to connect it. This may interrupt work in progress."+
+	"Branch chat"+
+	"Check the session list to see whether the branch was created."+
 	"Connecting…"+
 	"Saving"+
 	"Use this Agent in ReignHub"+
@@ -517,13 +689,17 @@ var textsEn = i18n.NewTexts(""+
 	"Hide sidebar"+
 	"Show sidebar"+
 	"New session"+
-	"Group sessions"+
+	"List view"+
+	"Flat list"+
 	"By project"+
-	"Device → project"+
-	"Device → Agent → project"+
+	"By device"+
+	"By device and Agent"+
 	"Pinned"+
-	"Recent"+
-	"No recent sessions"+
+	"Working"+
+	"Sort by"+
+	"Recently updated"+
+	"Newest created"+
+	"Oldest created"+
 	"No sessions yet"+
 	"All sessions are pinned"+
 	"Completed · unread"+
@@ -663,7 +839,89 @@ var textsEn = i18n.NewTexts(""+
 	"High"+
 	"Extra high"+
 	"Maximum"+
-	"Permission not synced",
+	"Permission not synced"+
+	"Search sessions"+
+	"Clear search"+
+	"No matching sessions"+
+	"Search projects"+
+	"All devices"+
+	"All Agents"+
+	"New project"+
+	"Choose a folder"+
+	"Folder path"+
+	"Open folder"+
+	"Parent folder"+
+	"Use this folder"+
+	"New folder"+
+	"Folder name"+
+	"More folders"+
+	"No matching projects"+
+	"Choose a device"+
+	"Choose an Agent"+
+	"Create"+
+	"Back"+
+	"Loading folders…"+
+	"No subfolders"+
+	"Project list unavailable"+
+	"Creating a session may have succeeded. Check your sessions."+
+	"Check the folder list to confirm whether the new folder was created."+
+	"Agent default"+
+	"This Agent cannot start a session"+
+	"The agent could not complete this turn."+
+	"The configured API key was rejected. Check the API key on the host."+
+	"Authentication failed. Check the agent credentials on the host."+
+	"The model service is rate-limiting requests. Try again later."+
+	"The model service usage limit has been reached."+
+	"The conversation exceeds the model’s context limit."+
+	"The selected model could not be found."+
+	"Waiting for Codex to sync the first messages…"+
+	"Web preview"+
+	"Port forwarding"+
+	"Could not open the default browser"+
+	"Open remote previews in the ReignHub desktop or mobile app"+
+	"Select the device running the service"+
+	"Connect to the device running the service"+
+	"Update ReignHub on this device to forward ports"+
+	"Stop the current forwarding to change its local port"+
+	"Stop an unused port to start another"+
+	"Connecting to the web service…"+
+	"Could not forward the port: "+
+	"Open in browser"+
+	"Could not load the page: "+
+	"Close preview"+
+	"Could not load shared ports"+
+	"Service port or localhost URL"+
+	"Local port (automatic)"+
+	"Share port"+
+	"Forward and open"+
+	"Copy local address"+
+	"Open page"+
+	"Stop forwarding"+
+	"Stop sharing"+
+	"Open service from message"+
+	"No ports"+
+	"Ports"+
+	"Close"+
+	"Automatically forward web services"+
+	"Allow paired devices to open web services on this device’s loopback interface"+
+	"Message link"+
+	"Shared by device"+
+	"Added manually"+
+	"More conversation actions"+
+	"Device connection"+
+	"Downloads"+
+	"Attachment cache"+
+	"Hide web preview"+
+	"Return to web preview"+
+	"Resize web preview"+
+	"Interactive preview"+
+	"Preview unavailable on the source device"+
+	"Phone viewport"+
+	"Desktop viewport"+
+	"Open full screen"+
+	"Drop to attach files"+
+	"This conversation can’t accept attachments right now."+
+	"Download file",
 	[]uint16{
 		6,
 		17,
@@ -680,6 +938,12 @@ var textsEn = i18n.NewTexts(""+
 		100,
 		11,
 		5,
+		13,
+		18,
+		15,
+		19,
+		15,
+		14,
 		10,
 		8,
 		30,
@@ -688,17 +952,11 @@ var textsEn = i18n.NewTexts(""+
 		12,
 		7,
 		6,
-		12,
-		11,
-		13,
-		17,
-		5,
-		26,
-		155,
-		67,
-		24,
+		19,
 		100,
-		96,
+		5,
+		11,
+		61,
 		13,
 		6,
 		26,
@@ -707,13 +965,17 @@ var textsEn = i18n.NewTexts(""+
 		12,
 		12,
 		11,
-		14,
+		9,
+		9,
 		10,
-		18,
-		28,
+		9,
+		19,
 		6,
-		6,
-		18,
+		7,
+		7,
+		16,
+		14,
+		14,
 		15,
 		23,
 		19,
@@ -854,6 +1116,88 @@ var textsEn = i18n.NewTexts(""+
 		10,
 		7,
 		21,
+		15,
+		12,
+		20,
+		15,
+		11,
+		10,
+		11,
+		15,
+		11,
+		11,
+		13,
+		15,
+		10,
+		11,
+		12,
+		20,
+		15,
+		15,
+		6,
+		4,
+		18,
+		13,
+		24,
+		59,
+		68,
+		13,
+		33,
+		39,
+		67,
+		63,
+		61,
+		47,
+		53,
+		38,
+		47,
+		11,
+		15,
+		34,
+		58,
+		37,
+		41,
+		47,
+		52,
+		36,
+		32,
+		28,
+		15,
+		25,
+		13,
+		27,
+		29,
+		22,
+		10,
+		16,
+		18,
+		9,
+		15,
+		12,
+		25,
+		8,
+		5,
+		5,
+		34,
+		79,
+		12,
+		16,
+		14,
+		25,
+		17,
+		9,
+		16,
+		16,
+		21,
+		18,
+		19,
+		40,
+		14,
+		16,
+		16,
+		20,
+		55,
+		13,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
@@ -873,6 +1217,12 @@ var textsZhHans = i18n.NewTexts(""+
 	"最近五秒的 RPC 分片平均速率，不含加密、网络头和重传开销。"+
 	"本机"+
 	"本地"+
+	"远程访问"+
+	"控制列表"+
+	"连接码"+
+	"二维码暂不可用"+
+	"放大二维码"+
+	"暂无设备"+
 	"添加设备"+
 	"会话"+
 	"会话会显示在这里"+
@@ -881,17 +1231,11 @@ var textsZhHans = i18n.NewTexts(""+
 	"查看详情"+
 	"去安装"+
 	"去配置"+
-	"请打开应用"+
-	"启动 Codex"+
-	"重启 Codex"+
-	"重启 Codex App"+
+	"已在另一个应用中打开"+
+	"消息仍会同步，暂时无法在这里发送。请在另一个应用中关闭此会话后重试。"+
 	"重试"+
-	"Codex 会话连接异常"+
-	"此会话暂时无法发送消息或同步回复。如果会话仍在 VS Code 中打开，请回到原窗口继续。如果在 Codex App 中打开，可以在这里重启 App。"+
-	"此会话暂时无法发送消息或同步回复。你可以在 Codex App 中继续。"+
-	"正在重新连接 Codex…"+
-	"ReignHub 将退出并重新打开 Codex 以建立连接。重启可能中断正在执行的任务。"+
-	"ReignHub 将强制结束 Codex 进程，再重新打开以建立连接。这可能中断正在执行的任务。"+
+	"创建聊天分支"+
+	"分支创建结果待确认，请查看会话列表。"+
 	"连接中…"+
 	"正在保存"+
 	"在 ReignHub 中使用此 Agent"+
@@ -900,13 +1244,17 @@ var textsZhHans = i18n.NewTexts(""+
 	"收起侧边栏"+
 	"展开侧边栏"+
 	"新建会话"+
-	"会话分组"+
-	"按项目聚合"+
-	"设备 → 项目"+
-	"设备 → Agent → 项目"+
+	"列表视图"+
+	"平铺"+
+	"按项目"+
+	"按设备"+
+	"按设备和 Agent"+
 	"置顶"+
-	"最近"+
-	"暂无最近会话"+
+	"工作中"+
+	"排序"+
+	"最近更新"+
+	"最新创建"+
+	"最早创建"+
 	"暂无会话"+
 	"会话均已置顶"+
 	"已完成 · 未读"+
@@ -1046,7 +1394,89 @@ var textsZhHans = i18n.NewTexts(""+
 	"高"+
 	"极高"+
 	"最高"+
-	"权限未同步",
+	"权限未同步"+
+	"搜索会话"+
+	"清空搜索"+
+	"没有匹配的会话"+
+	"搜索项目"+
+	"所有设备"+
+	"所有 Agent"+
+	"新建项目"+
+	"选择其他目录"+
+	"目录路径"+
+	"打开目录"+
+	"上级目录"+
+	"使用此目录"+
+	"新建文件夹"+
+	"文件夹名称"+
+	"更多目录"+
+	"没有匹配的项目"+
+	"选择设备"+
+	"选择 Agent"+
+	"创建"+
+	"返回"+
+	"正在读取目录…"+
+	"没有子目录"+
+	"项目列表暂时不可用"+
+	"会话创建结果待确认，请查看会话列表。"+
+	"文件夹创建结果待确认，请查看目录列表。"+
+	"Agent 默认"+
+	"此 Agent 无法新建会话"+
+	"本轮执行失败。"+
+	"API 密钥无效，请检查被控端配置的 API 密钥。"+
+	"身份验证失败，请检查被控端的 Agent 登录或凭据配置。"+
+	"模型服务请求过于频繁，请稍后再试。"+
+	"模型服务的使用额度已耗尽。"+
+	"会话内容超出了模型的上下文限制。"+
+	"找不到所选模型。"+
+	"正在等待 Codex 同步首轮消息…"+
+	"网页预览"+
+	"端口转发"+
+	"无法打开默认浏览器"+
+	"远程网页预览需要使用 ReignHub 桌面或移动应用"+
+	"请选择服务所在的设备"+
+	"请先连接服务所在的设备"+
+	"请更新被控端 ReignHub 以使用端口转发"+
+	"请先停止现有转发，再更改本机端口"+
+	"请先停止闲置的端口转发"+
+	"正在连接网页服务…"+
+	"无法建立端口转发："+
+	"用浏览器打开"+
+	"网页加载失败："+
+	"关闭预览"+
+	"无法读取设备共享的端口"+
+	"服务端口或 localhost 地址"+
+	"本机端口（自动）"+
+	"共享端口"+
+	"转发并打开"+
+	"复制本地地址"+
+	"打开网页"+
+	"停止转发"+
+	"取消共享"+
+	"打开消息中的服务"+
+	"暂无端口"+
+	"端口"+
+	"关闭"+
+	"自动转发网页端口"+
+	"允许已配对设备打开本机的 localhost 网页服务"+
+	"消息链接"+
+	"设备共享"+
+	"手动添加"+
+	"更多会话操作"+
+	"设备连接"+
+	"下载列表"+
+	"管理附件缓存"+
+	"收起网页"+
+	"恢复网页预览"+
+	"调整网页高度"+
+	"交互预览"+
+	"所在设备未提供此预览"+
+	"切换到手机布局"+
+	"切换到桌面布局"+
+	"全屏查看"+
+	"松开以添加附件"+
+	"当前会话暂时无法添加附件"+
+	"下载文件",
 	[]uint16{
 		6,
 		12,
@@ -1064,6 +1494,12 @@ var textsZhHans = i18n.NewTexts(""+
 		6,
 		6,
 		12,
+		12,
+		9,
+		21,
+		15,
+		12,
+		12,
 		6,
 		24,
 		21,
@@ -1071,17 +1507,11 @@ var textsZhHans = i18n.NewTexts(""+
 		12,
 		9,
 		9,
-		15,
-		12,
-		12,
-		16,
+		30,
+		102,
 		6,
-		24,
-		177,
-		86,
-		27,
-		100,
-		112,
+		18,
+		54,
 		12,
 		12,
 		31,
@@ -1091,12 +1521,16 @@ var textsZhHans = i18n.NewTexts(""+
 		15,
 		12,
 		12,
-		15,
-		17,
-		27,
 		6,
-		6,
+		9,
+		9,
 		18,
+		6,
+		9,
+		6,
+		12,
+		12,
+		12,
 		12,
 		18,
 		19,
@@ -1237,6 +1671,88 @@ var textsZhHans = i18n.NewTexts(""+
 		6,
 		6,
 		15,
+		12,
+		12,
+		21,
+		12,
+		12,
+		12,
+		12,
+		18,
+		12,
+		12,
+		12,
+		15,
+		15,
+		15,
+		12,
+		21,
+		12,
+		12,
+		6,
+		6,
+		21,
+		15,
+		27,
+		54,
+		57,
+		12,
+		28,
+		21,
+		60,
+		73,
+		51,
+		39,
+		48,
+		24,
+		40,
+		12,
+		12,
+		27,
+		61,
+		30,
+		33,
+		49,
+		48,
+		33,
+		27,
+		27,
+		18,
+		21,
+		12,
+		33,
+		32,
+		24,
+		12,
+		15,
+		18,
+		12,
+		12,
+		12,
+		24,
+		12,
+		6,
+		6,
+		24,
+		59,
+		12,
+		12,
+		12,
+		18,
+		12,
+		12,
+		18,
+		12,
+		18,
+		18,
+		12,
+		30,
+		21,
+		21,
+		12,
+		21,
+		36,
+		12,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -1299,9 +1815,6 @@ func Supply(lang string, t Translation) {
 	if t.SecondsAgo != nil {
 		s.SecondsAgo = t.SecondsAgo
 	}
-	if t.CodexSessionRecoveryRemote != nil {
-		s.CodexSessionRecoveryRemote = t.CodexSessionRecoveryRemote
-	}
 	if t.FilterMatches != nil {
 		s.FilterMatches = t.FilterMatches
 	}
@@ -1337,6 +1850,9 @@ func Supply(lang string, t Translation) {
 	}
 	if t.FullAccessWarning != nil {
 		s.FullAccessWarning = t.FullAccessWarning
+	}
+	if t.SessionBoundAgent != nil {
+		s.SessionBoundAgent = t.SessionBoundAgent
 	}
 	supplied[lang] = s
 	Catalog.Add(lang)
@@ -1502,6 +2018,48 @@ func LocalExecution(cx *core.Scope) string { return For(cx).LocalExecution() }
 // LocalExecution is the package's LocalExecution in the language of msgs.
 func (msgs Messages) LocalExecution() string { return msgs.text(textLocalExecution) }
 
+// RemoteAccess says "Remote access"
+// in the language the app shows under cx.
+func RemoteAccess(cx *core.Scope) string { return For(cx).RemoteAccess() }
+
+// RemoteAccess is the package's RemoteAccess in the language of msgs.
+func (msgs Messages) RemoteAccess() string { return msgs.text(textRemoteAccess) }
+
+// ControlList says "Controlled devices"
+// in the language the app shows under cx.
+func ControlList(cx *core.Scope) string { return For(cx).ControlList() }
+
+// ControlList is the package's ControlList in the language of msgs.
+func (msgs Messages) ControlList() string { return msgs.text(textControlList) }
+
+// ConnectionCode says "Connection code"
+// in the language the app shows under cx.
+func ConnectionCode(cx *core.Scope) string { return For(cx).ConnectionCode() }
+
+// ConnectionCode is the package's ConnectionCode in the language of msgs.
+func (msgs Messages) ConnectionCode() string { return msgs.text(textConnectionCode) }
+
+// PairingQRUnavailable says "QR code unavailable"
+// in the language the app shows under cx.
+func PairingQRUnavailable(cx *core.Scope) string { return For(cx).PairingQRUnavailable() }
+
+// PairingQRUnavailable is the package's PairingQRUnavailable in the language of msgs.
+func (msgs Messages) PairingQRUnavailable() string { return msgs.text(textPairingQRUnavailable) }
+
+// EnlargeQR says "Enlarge QR code"
+// in the language the app shows under cx.
+func EnlargeQR(cx *core.Scope) string { return For(cx).EnlargeQR() }
+
+// EnlargeQR is the package's EnlargeQR in the language of msgs.
+func (msgs Messages) EnlargeQR() string { return msgs.text(textEnlargeQR) }
+
+// NoDevices says "No devices yet"
+// in the language the app shows under cx.
+func NoDevices(cx *core.Scope) string { return For(cx).NoDevices() }
+
+// NoDevices is the package's NoDevices in the language of msgs.
+func (msgs Messages) NoDevices() string { return msgs.text(textNoDevices) }
+
 // AddDevice says "Add device"
 // in the language the app shows under cx.
 func AddDevice(cx *core.Scope) string { return For(cx).AddDevice() }
@@ -1558,114 +2116,40 @@ func ConfigureAgent(cx *core.Scope) string { return For(cx).ConfigureAgent() }
 // ConfigureAgent is the package's ConfigureAgent in the language of msgs.
 func (msgs Messages) ConfigureAgent() string { return msgs.text(textConfigureAgent) }
 
-// OpenAgentApp says "Open the app"
+// LockedChat says "Open in another app"
 // in the language the app shows under cx.
-func OpenAgentApp(cx *core.Scope) string { return For(cx).OpenAgentApp() }
+func LockedChat(cx *core.Scope) string { return For(cx).LockedChat() }
 
-// OpenAgentApp is the package's OpenAgentApp in the language of msgs.
-func (msgs Messages) OpenAgentApp() string { return msgs.text(textOpenAgentApp) }
+// LockedChat is the package's LockedChat in the language of msgs.
+func (msgs Messages) LockedChat() string { return msgs.text(textLockedChat) }
 
-// LaunchCodex says "Start Codex"
+// LockedChatHint says "Messages still sync, but you can’t send from here yet. Close this chat in the other app and retry."
 // in the language the app shows under cx.
-func LaunchCodex(cx *core.Scope) string { return For(cx).LaunchCodex() }
+func LockedChatHint(cx *core.Scope) string { return For(cx).LockedChatHint() }
 
-// LaunchCodex is the package's LaunchCodex in the language of msgs.
-func (msgs Messages) LaunchCodex() string { return msgs.text(textLaunchCodex) }
+// LockedChatHint is the package's LockedChatHint in the language of msgs.
+func (msgs Messages) LockedChatHint() string { return msgs.text(textLockedChatHint) }
 
-// RestartCodex says "Restart Codex"
+// RetryChat says "Retry"
 // in the language the app shows under cx.
-func RestartCodex(cx *core.Scope) string { return For(cx).RestartCodex() }
+func RetryChat(cx *core.Scope) string { return For(cx).RetryChat() }
 
-// RestartCodex is the package's RestartCodex in the language of msgs.
-func (msgs Messages) RestartCodex() string { return msgs.text(textRestartCodex) }
+// RetryChat is the package's RetryChat in the language of msgs.
+func (msgs Messages) RetryChat() string { return msgs.text(textRetryChat) }
 
-// RestartCodexApp says "Restart Codex App"
+// ForkChat says "Branch chat"
 // in the language the app shows under cx.
-func RestartCodexApp(cx *core.Scope) string { return For(cx).RestartCodexApp() }
+func ForkChat(cx *core.Scope) string { return For(cx).ForkChat() }
 
-// RestartCodexApp is the package's RestartCodexApp in the language of msgs.
-func (msgs Messages) RestartCodexApp() string { return msgs.text(textRestartCodexApp) }
+// ForkChat is the package's ForkChat in the language of msgs.
+func (msgs Messages) ForkChat() string { return msgs.text(textForkChat) }
 
-// CodexRecoveryRetry says "Retry"
+// ForkUnconfirmed says "Check the session list to see whether the branch was created."
 // in the language the app shows under cx.
-func CodexRecoveryRetry(cx *core.Scope) string { return For(cx).CodexRecoveryRetry() }
+func ForkUnconfirmed(cx *core.Scope) string { return For(cx).ForkUnconfirmed() }
 
-// CodexRecoveryRetry is the package's CodexRecoveryRetry in the language of msgs.
-func (msgs Messages) CodexRecoveryRetry() string { return msgs.text(textCodexRecoveryRetry) }
-
-// CodexSessionUnavailable says "Codex session disconnected"
-// in the language the app shows under cx.
-func CodexSessionUnavailable(cx *core.Scope) string { return For(cx).CodexSessionUnavailable() }
-
-// CodexSessionUnavailable is the package's CodexSessionUnavailable in the language of msgs.
-func (msgs Messages) CodexSessionUnavailable() string { return msgs.text(textCodexSessionUnavailable) }
-
-// CodexSessionRecovery says "Sending and live replies are paused. If this session is open in VS Code, continue in that window. If it is open in Codex App, you can restart the app here."
-// in the language the app shows under cx.
-func CodexSessionRecovery(cx *core.Scope) string { return For(cx).CodexSessionRecovery() }
-
-// CodexSessionRecovery is the package's CodexSessionRecovery in the language of msgs.
-func (msgs Messages) CodexSessionRecovery() string { return msgs.text(textCodexSessionRecovery) }
-
-// CodexSessionRecoveryRemote says "Sending and live replies are paused. Restart Codex App from ReignHub on {device} to reconnect."
-// in the language the app shows under cx.
-func CodexSessionRecoveryRemote(cx *core.Scope, device string) string {
-	return For(cx).CodexSessionRecoveryRemote(device)
-}
-
-// CodexSessionRecoveryRemote is the package's CodexSessionRecoveryRemote in the language of msgs.
-func (msgs Messages) CodexSessionRecoveryRemote(device string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.CodexSessionRecoveryRemote(device))
-	}
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if f := supplied[lang].CodexSessionRecoveryRemote; f != nil {
-			return f(device)
-		}
-		switch lang {
-		case "", "en":
-			return "Sending and live replies are paused. Restart Codex App from ReignHub on " + msgs.arg(device) + " to reconnect."
-		case "zh-Hans":
-			return "此会话暂时无法发送消息或同步回复。请在「" + device + "」的 ReignHub 上重启 Codex App。"
-		}
-	}
-}
-
-// CodexSessionRecoveryUnavailable says "Sending and live replies are paused. You can continue in Codex App."
-// in the language the app shows under cx.
-func CodexSessionRecoveryUnavailable(cx *core.Scope) string {
-	return For(cx).CodexSessionRecoveryUnavailable()
-}
-
-// CodexSessionRecoveryUnavailable is the package's CodexSessionRecoveryUnavailable in the language of msgs.
-func (msgs Messages) CodexSessionRecoveryUnavailable() string {
-	return msgs.text(textCodexSessionRecoveryUnavailable)
-}
-
-// CodexSessionReconnecting says "Reconnecting to Codex…"
-// in the language the app shows under cx.
-func CodexSessionReconnecting(cx *core.Scope) string { return For(cx).CodexSessionReconnecting() }
-
-// CodexSessionReconnecting is the package's CodexSessionReconnecting in the language of msgs.
-func (msgs Messages) CodexSessionReconnecting() string {
-	return msgs.text(textCodexSessionReconnecting)
-}
-
-// RestartCodexConfirm says "ReignHub will close and reopen Codex to connect it. Restarting Codex may interrupt work in progress."
-// in the language the app shows under cx.
-func RestartCodexConfirm(cx *core.Scope) string { return For(cx).RestartCodexConfirm() }
-
-// RestartCodexConfirm is the package's RestartCodexConfirm in the language of msgs.
-func (msgs Messages) RestartCodexConfirm() string { return msgs.text(textRestartCodexConfirm) }
-
-// RestartCodexWindowsConfirm says "ReignHub will forcibly stop and reopen Codex to connect it. This may interrupt work in progress."
-// in the language the app shows under cx.
-func RestartCodexWindowsConfirm(cx *core.Scope) string { return For(cx).RestartCodexWindowsConfirm() }
-
-// RestartCodexWindowsConfirm is the package's RestartCodexWindowsConfirm in the language of msgs.
-func (msgs Messages) RestartCodexWindowsConfirm() string {
-	return msgs.text(textRestartCodexWindowsConfirm)
-}
+// ForkUnconfirmed is the package's ForkUnconfirmed in the language of msgs.
+func (msgs Messages) ForkUnconfirmed() string { return msgs.text(textForkUnconfirmed) }
 
 // AgentConnecting says "Connecting…"
 // in the language the app shows under cx.
@@ -1723,12 +2207,19 @@ func NewSession(cx *core.Scope) string { return For(cx).NewSession() }
 // NewSession is the package's NewSession in the language of msgs.
 func (msgs Messages) NewSession() string { return msgs.text(textNewSession) }
 
-// SessionGrouping says "Group sessions"
+// SessionListView says "List view"
 // in the language the app shows under cx.
-func SessionGrouping(cx *core.Scope) string { return For(cx).SessionGrouping() }
+func SessionListView(cx *core.Scope) string { return For(cx).SessionListView() }
 
-// SessionGrouping is the package's SessionGrouping in the language of msgs.
-func (msgs Messages) SessionGrouping() string { return msgs.text(textSessionGrouping) }
+// SessionListView is the package's SessionListView in the language of msgs.
+func (msgs Messages) SessionListView() string { return msgs.text(textSessionListView) }
+
+// FlatView says "Flat list"
+// in the language the app shows under cx.
+func FlatView(cx *core.Scope) string { return For(cx).FlatView() }
+
+// FlatView is the package's FlatView in the language of msgs.
+func (msgs Messages) FlatView() string { return msgs.text(textFlatView) }
 
 // GroupByProject says "By project"
 // in the language the app shows under cx.
@@ -1737,14 +2228,14 @@ func GroupByProject(cx *core.Scope) string { return For(cx).GroupByProject() }
 // GroupByProject is the package's GroupByProject in the language of msgs.
 func (msgs Messages) GroupByProject() string { return msgs.text(textGroupByProject) }
 
-// GroupByDevice says "Device → project"
+// GroupByDevice says "By device"
 // in the language the app shows under cx.
 func GroupByDevice(cx *core.Scope) string { return For(cx).GroupByDevice() }
 
 // GroupByDevice is the package's GroupByDevice in the language of msgs.
 func (msgs Messages) GroupByDevice() string { return msgs.text(textGroupByDevice) }
 
-// GroupByAgent says "Device → Agent → project"
+// GroupByAgent says "By device and Agent"
 // in the language the app shows under cx.
 func GroupByAgent(cx *core.Scope) string { return For(cx).GroupByAgent() }
 
@@ -1758,19 +2249,40 @@ func PinnedSessions(cx *core.Scope) string { return For(cx).PinnedSessions() }
 // PinnedSessions is the package's PinnedSessions in the language of msgs.
 func (msgs Messages) PinnedSessions() string { return msgs.text(textPinnedSessions) }
 
-// RecentSessions says "Recent"
+// WorkingSessions says "Working"
 // in the language the app shows under cx.
-func RecentSessions(cx *core.Scope) string { return For(cx).RecentSessions() }
+func WorkingSessions(cx *core.Scope) string { return For(cx).WorkingSessions() }
 
-// RecentSessions is the package's RecentSessions in the language of msgs.
-func (msgs Messages) RecentSessions() string { return msgs.text(textRecentSessions) }
+// WorkingSessions is the package's WorkingSessions in the language of msgs.
+func (msgs Messages) WorkingSessions() string { return msgs.text(textWorkingSessions) }
 
-// NoRecentSessions says "No recent sessions"
+// SessionSort says "Sort by"
 // in the language the app shows under cx.
-func NoRecentSessions(cx *core.Scope) string { return For(cx).NoRecentSessions() }
+func SessionSort(cx *core.Scope) string { return For(cx).SessionSort() }
 
-// NoRecentSessions is the package's NoRecentSessions in the language of msgs.
-func (msgs Messages) NoRecentSessions() string { return msgs.text(textNoRecentSessions) }
+// SessionSort is the package's SessionSort in the language of msgs.
+func (msgs Messages) SessionSort() string { return msgs.text(textSessionSort) }
+
+// SortActivity says "Recently updated"
+// in the language the app shows under cx.
+func SortActivity(cx *core.Scope) string { return For(cx).SortActivity() }
+
+// SortActivity is the package's SortActivity in the language of msgs.
+func (msgs Messages) SortActivity() string { return msgs.text(textSortActivity) }
+
+// SortNewestCreated says "Newest created"
+// in the language the app shows under cx.
+func SortNewestCreated(cx *core.Scope) string { return For(cx).SortNewestCreated() }
+
+// SortNewestCreated is the package's SortNewestCreated in the language of msgs.
+func (msgs Messages) SortNewestCreated() string { return msgs.text(textSortNewestCreated) }
+
+// SortOldestCreated says "Oldest created"
+// in the language the app shows under cx.
+func SortOldestCreated(cx *core.Scope) string { return For(cx).SortOldestCreated() }
+
+// SortOldestCreated is the package's SortOldestCreated in the language of msgs.
+func (msgs Messages) SortOldestCreated() string { return msgs.text(textSortOldestCreated) }
 
 // NoProjectSessions says "No sessions yet"
 // in the language the app shows under cx.
@@ -3029,3 +3541,601 @@ func PermissionUnsynced(cx *core.Scope) string { return For(cx).PermissionUnsync
 
 // PermissionUnsynced is the package's PermissionUnsynced in the language of msgs.
 func (msgs Messages) PermissionUnsynced() string { return msgs.text(textPermissionUnsynced) }
+
+// SearchSessions says "Search sessions"
+// in the language the app shows under cx.
+func SearchSessions(cx *core.Scope) string { return For(cx).SearchSessions() }
+
+// SearchSessions is the package's SearchSessions in the language of msgs.
+func (msgs Messages) SearchSessions() string { return msgs.text(textSearchSessions) }
+
+// ClearSearch says "Clear search"
+// in the language the app shows under cx.
+func ClearSearch(cx *core.Scope) string { return For(cx).ClearSearch() }
+
+// ClearSearch is the package's ClearSearch in the language of msgs.
+func (msgs Messages) ClearSearch() string { return msgs.text(textClearSearch) }
+
+// NoSessionSearchResults says "No matching sessions"
+// in the language the app shows under cx.
+func NoSessionSearchResults(cx *core.Scope) string { return For(cx).NoSessionSearchResults() }
+
+// NoSessionSearchResults is the package's NoSessionSearchResults in the language of msgs.
+func (msgs Messages) NoSessionSearchResults() string { return msgs.text(textNoSessionSearchResults) }
+
+// SearchProjects says "Search projects"
+// in the language the app shows under cx.
+func SearchProjects(cx *core.Scope) string { return For(cx).SearchProjects() }
+
+// SearchProjects is the package's SearchProjects in the language of msgs.
+func (msgs Messages) SearchProjects() string { return msgs.text(textSearchProjects) }
+
+// AllProjectDevices says "All devices"
+// in the language the app shows under cx.
+func AllProjectDevices(cx *core.Scope) string { return For(cx).AllProjectDevices() }
+
+// AllProjectDevices is the package's AllProjectDevices in the language of msgs.
+func (msgs Messages) AllProjectDevices() string { return msgs.text(textAllProjectDevices) }
+
+// AllProjectAgents says "All Agents"
+// in the language the app shows under cx.
+func AllProjectAgents(cx *core.Scope) string { return For(cx).AllProjectAgents() }
+
+// AllProjectAgents is the package's AllProjectAgents in the language of msgs.
+func (msgs Messages) AllProjectAgents() string { return msgs.text(textAllProjectAgents) }
+
+// NewProject says "New project"
+// in the language the app shows under cx.
+func NewProject(cx *core.Scope) string { return For(cx).NewProject() }
+
+// NewProject is the package's NewProject in the language of msgs.
+func (msgs Messages) NewProject() string { return msgs.text(textNewProject) }
+
+// ChooseOtherFolder says "Choose a folder"
+// in the language the app shows under cx.
+func ChooseOtherFolder(cx *core.Scope) string { return For(cx).ChooseOtherFolder() }
+
+// ChooseOtherFolder is the package's ChooseOtherFolder in the language of msgs.
+func (msgs Messages) ChooseOtherFolder() string { return msgs.text(textChooseOtherFolder) }
+
+// FolderPath says "Folder path"
+// in the language the app shows under cx.
+func FolderPath(cx *core.Scope) string { return For(cx).FolderPath() }
+
+// FolderPath is the package's FolderPath in the language of msgs.
+func (msgs Messages) FolderPath() string { return msgs.text(textFolderPath) }
+
+// OpenFolder says "Open folder"
+// in the language the app shows under cx.
+func OpenFolder(cx *core.Scope) string { return For(cx).OpenFolder() }
+
+// OpenFolder is the package's OpenFolder in the language of msgs.
+func (msgs Messages) OpenFolder() string { return msgs.text(textOpenFolder) }
+
+// ParentFolder says "Parent folder"
+// in the language the app shows under cx.
+func ParentFolder(cx *core.Scope) string { return For(cx).ParentFolder() }
+
+// ParentFolder is the package's ParentFolder in the language of msgs.
+func (msgs Messages) ParentFolder() string { return msgs.text(textParentFolder) }
+
+// UseFolder says "Use this folder"
+// in the language the app shows under cx.
+func UseFolder(cx *core.Scope) string { return For(cx).UseFolder() }
+
+// UseFolder is the package's UseFolder in the language of msgs.
+func (msgs Messages) UseFolder() string { return msgs.text(textUseFolder) }
+
+// NewFolder says "New folder"
+// in the language the app shows under cx.
+func NewFolder(cx *core.Scope) string { return For(cx).NewFolder() }
+
+// NewFolder is the package's NewFolder in the language of msgs.
+func (msgs Messages) NewFolder() string { return msgs.text(textNewFolder) }
+
+// FolderName says "Folder name"
+// in the language the app shows under cx.
+func FolderName(cx *core.Scope) string { return For(cx).FolderName() }
+
+// FolderName is the package's FolderName in the language of msgs.
+func (msgs Messages) FolderName() string { return msgs.text(textFolderName) }
+
+// MoreFolders says "More folders"
+// in the language the app shows under cx.
+func MoreFolders(cx *core.Scope) string { return For(cx).MoreFolders() }
+
+// MoreFolders is the package's MoreFolders in the language of msgs.
+func (msgs Messages) MoreFolders() string { return msgs.text(textMoreFolders) }
+
+// NoProjectMatches says "No matching projects"
+// in the language the app shows under cx.
+func NoProjectMatches(cx *core.Scope) string { return For(cx).NoProjectMatches() }
+
+// NoProjectMatches is the package's NoProjectMatches in the language of msgs.
+func (msgs Messages) NoProjectMatches() string { return msgs.text(textNoProjectMatches) }
+
+// ChooseProjectDevice says "Choose a device"
+// in the language the app shows under cx.
+func ChooseProjectDevice(cx *core.Scope) string { return For(cx).ChooseProjectDevice() }
+
+// ChooseProjectDevice is the package's ChooseProjectDevice in the language of msgs.
+func (msgs Messages) ChooseProjectDevice() string { return msgs.text(textChooseProjectDevice) }
+
+// ChooseProjectAgent says "Choose an Agent"
+// in the language the app shows under cx.
+func ChooseProjectAgent(cx *core.Scope) string { return For(cx).ChooseProjectAgent() }
+
+// ChooseProjectAgent is the package's ChooseProjectAgent in the language of msgs.
+func (msgs Messages) ChooseProjectAgent() string { return msgs.text(textChooseProjectAgent) }
+
+// CreateChatAction says "Create"
+// in the language the app shows under cx.
+func CreateChatAction(cx *core.Scope) string { return For(cx).CreateChatAction() }
+
+// CreateChatAction is the package's CreateChatAction in the language of msgs.
+func (msgs Messages) CreateChatAction() string { return msgs.text(textCreateChatAction) }
+
+// BackToProjects says "Back"
+// in the language the app shows under cx.
+func BackToProjects(cx *core.Scope) string { return For(cx).BackToProjects() }
+
+// BackToProjects is the package's BackToProjects in the language of msgs.
+func (msgs Messages) BackToProjects() string { return msgs.text(textBackToProjects) }
+
+// LoadingFolders says "Loading folders…"
+// in the language the app shows under cx.
+func LoadingFolders(cx *core.Scope) string { return For(cx).LoadingFolders() }
+
+// LoadingFolders is the package's LoadingFolders in the language of msgs.
+func (msgs Messages) LoadingFolders() string { return msgs.text(textLoadingFolders) }
+
+// NoSubfolders says "No subfolders"
+// in the language the app shows under cx.
+func NoSubfolders(cx *core.Scope) string { return For(cx).NoSubfolders() }
+
+// NoSubfolders is the package's NoSubfolders in the language of msgs.
+func (msgs Messages) NoSubfolders() string { return msgs.text(textNoSubfolders) }
+
+// ProjectListUnavailable says "Project list unavailable"
+// in the language the app shows under cx.
+func ProjectListUnavailable(cx *core.Scope) string { return For(cx).ProjectListUnavailable() }
+
+// ProjectListUnavailable is the package's ProjectListUnavailable in the language of msgs.
+func (msgs Messages) ProjectListUnavailable() string { return msgs.text(textProjectListUnavailable) }
+
+// CreationUnconfirmed says "Creating a session may have succeeded. Check your sessions."
+// in the language the app shows under cx.
+func CreationUnconfirmed(cx *core.Scope) string { return For(cx).CreationUnconfirmed() }
+
+// CreationUnconfirmed is the package's CreationUnconfirmed in the language of msgs.
+func (msgs Messages) CreationUnconfirmed() string { return msgs.text(textCreationUnconfirmed) }
+
+// FolderUnconfirmed says "Check the folder list to confirm whether the new folder was created."
+// in the language the app shows under cx.
+func FolderUnconfirmed(cx *core.Scope) string { return For(cx).FolderUnconfirmed() }
+
+// FolderUnconfirmed is the package's FolderUnconfirmed in the language of msgs.
+func (msgs Messages) FolderUnconfirmed() string { return msgs.text(textFolderUnconfirmed) }
+
+// AgentDefault says "Agent default"
+// in the language the app shows under cx.
+func AgentDefault(cx *core.Scope) string { return For(cx).AgentDefault() }
+
+// AgentDefault is the package's AgentDefault in the language of msgs.
+func (msgs Messages) AgentDefault() string { return msgs.text(textAgentDefault) }
+
+// AgentCannotCreate says "This Agent cannot start a session"
+// in the language the app shows under cx.
+func AgentCannotCreate(cx *core.Scope) string { return For(cx).AgentCannotCreate() }
+
+// AgentCannotCreate is the package's AgentCannotCreate in the language of msgs.
+func (msgs Messages) AgentCannotCreate() string { return msgs.text(textAgentCannotCreate) }
+
+// SessionBoundAgent says "This session is bound to {agent}"
+// in the language the app shows under cx.
+func SessionBoundAgent(cx *core.Scope, agent string) string { return For(cx).SessionBoundAgent(agent) }
+
+// SessionBoundAgent is the package's SessionBoundAgent in the language of msgs.
+func (msgs Messages) SessionBoundAgent(agent string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.SessionBoundAgent(agent))
+	}
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if f := supplied[lang].SessionBoundAgent; f != nil {
+			return f(agent)
+		}
+		switch lang {
+		case "", "en":
+			return "This session is bound to " + msgs.arg(agent)
+		case "zh-Hans":
+			return "此会话已绑定 " + agent
+		}
+	}
+}
+
+// TurnFailed says "The agent could not complete this turn."
+// in the language the app shows under cx.
+func TurnFailed(cx *core.Scope) string { return For(cx).TurnFailed() }
+
+// TurnFailed is the package's TurnFailed in the language of msgs.
+func (msgs Messages) TurnFailed() string { return msgs.text(textTurnFailed) }
+
+// TurnInvalidKey says "The configured API key was rejected. Check the API key on the host."
+// in the language the app shows under cx.
+func TurnInvalidKey(cx *core.Scope) string { return For(cx).TurnInvalidKey() }
+
+// TurnInvalidKey is the package's TurnInvalidKey in the language of msgs.
+func (msgs Messages) TurnInvalidKey() string { return msgs.text(textTurnInvalidKey) }
+
+// TurnUnauthorized says "Authentication failed. Check the agent credentials on the host."
+// in the language the app shows under cx.
+func TurnUnauthorized(cx *core.Scope) string { return For(cx).TurnUnauthorized() }
+
+// TurnUnauthorized is the package's TurnUnauthorized in the language of msgs.
+func (msgs Messages) TurnUnauthorized() string { return msgs.text(textTurnUnauthorized) }
+
+// TurnRateLimit says "The model service is rate-limiting requests. Try again later."
+// in the language the app shows under cx.
+func TurnRateLimit(cx *core.Scope) string { return For(cx).TurnRateLimit() }
+
+// TurnRateLimit is the package's TurnRateLimit in the language of msgs.
+func (msgs Messages) TurnRateLimit() string { return msgs.text(textTurnRateLimit) }
+
+// TurnUsageLimit says "The model service usage limit has been reached."
+// in the language the app shows under cx.
+func TurnUsageLimit(cx *core.Scope) string { return For(cx).TurnUsageLimit() }
+
+// TurnUsageLimit is the package's TurnUsageLimit in the language of msgs.
+func (msgs Messages) TurnUsageLimit() string { return msgs.text(textTurnUsageLimit) }
+
+// TurnContextLimit says "The conversation exceeds the model’s context limit."
+// in the language the app shows under cx.
+func TurnContextLimit(cx *core.Scope) string { return For(cx).TurnContextLimit() }
+
+// TurnContextLimit is the package's TurnContextLimit in the language of msgs.
+func (msgs Messages) TurnContextLimit() string { return msgs.text(textTurnContextLimit) }
+
+// TurnModelMissing says "The selected model could not be found."
+// in the language the app shows under cx.
+func TurnModelMissing(cx *core.Scope) string { return For(cx).TurnModelMissing() }
+
+// TurnModelMissing is the package's TurnModelMissing in the language of msgs.
+func (msgs Messages) TurnModelMissing() string { return msgs.text(textTurnModelMissing) }
+
+// WaitingForFirstHistory says "Waiting for Codex to sync the first messages…"
+// in the language the app shows under cx.
+func WaitingForFirstHistory(cx *core.Scope) string { return For(cx).WaitingForFirstHistory() }
+
+// WaitingForFirstHistory is the package's WaitingForFirstHistory in the language of msgs.
+func (msgs Messages) WaitingForFirstHistory() string { return msgs.text(textWaitingForFirstHistory) }
+
+// WebPreview says "Web preview"
+// in the language the app shows under cx.
+func WebPreview(cx *core.Scope) string { return For(cx).WebPreview() }
+
+// WebPreview is the package's WebPreview in the language of msgs.
+func (msgs Messages) WebPreview() string { return msgs.text(textWebPreview) }
+
+// Ports says "Port forwarding"
+// in the language the app shows under cx.
+func Ports(cx *core.Scope) string { return For(cx).Ports() }
+
+// Ports is the package's Ports in the language of msgs.
+func (msgs Messages) Ports() string { return msgs.text(textPorts) }
+
+// OpenRemoteDesktopFailed says "Could not open the default browser"
+// in the language the app shows under cx.
+func OpenRemoteDesktopFailed(cx *core.Scope) string { return For(cx).OpenRemoteDesktopFailed() }
+
+// OpenRemoteDesktopFailed is the package's OpenRemoteDesktopFailed in the language of msgs.
+func (msgs Messages) OpenRemoteDesktopFailed() string { return msgs.text(textOpenRemoteDesktopFailed) }
+
+// PreviewNativeOnly says "Open remote previews in the ReignHub desktop or mobile app"
+// in the language the app shows under cx.
+func PreviewNativeOnly(cx *core.Scope) string { return For(cx).PreviewNativeOnly() }
+
+// PreviewNativeOnly is the package's PreviewNativeOnly in the language of msgs.
+func (msgs Messages) PreviewNativeOnly() string { return msgs.text(textPreviewNativeOnly) }
+
+// SelectServiceDevice says "Select the device running the service"
+// in the language the app shows under cx.
+func SelectServiceDevice(cx *core.Scope) string { return For(cx).SelectServiceDevice() }
+
+// SelectServiceDevice is the package's SelectServiceDevice in the language of msgs.
+func (msgs Messages) SelectServiceDevice() string { return msgs.text(textSelectServiceDevice) }
+
+// ConnectServiceDevice says "Connect to the device running the service"
+// in the language the app shows under cx.
+func ConnectServiceDevice(cx *core.Scope) string { return For(cx).ConnectServiceDevice() }
+
+// ConnectServiceDevice is the package's ConnectServiceDevice in the language of msgs.
+func (msgs Messages) ConnectServiceDevice() string { return msgs.text(textConnectServiceDevice) }
+
+// UpdatePreviewHost says "Update ReignHub on this device to forward ports"
+// in the language the app shows under cx.
+func UpdatePreviewHost(cx *core.Scope) string { return For(cx).UpdatePreviewHost() }
+
+// UpdatePreviewHost is the package's UpdatePreviewHost in the language of msgs.
+func (msgs Messages) UpdatePreviewHost() string { return msgs.text(textUpdatePreviewHost) }
+
+// StopBeforePortChange says "Stop the current forwarding to change its local port"
+// in the language the app shows under cx.
+func StopBeforePortChange(cx *core.Scope) string { return For(cx).StopBeforePortChange() }
+
+// StopBeforePortChange is the package's StopBeforePortChange in the language of msgs.
+func (msgs Messages) StopBeforePortChange() string { return msgs.text(textStopBeforePortChange) }
+
+// StopIdlePorts says "Stop an unused port to start another"
+// in the language the app shows under cx.
+func StopIdlePorts(cx *core.Scope) string { return For(cx).StopIdlePorts() }
+
+// StopIdlePorts is the package's StopIdlePorts in the language of msgs.
+func (msgs Messages) StopIdlePorts() string { return msgs.text(textStopIdlePorts) }
+
+// ConnectingWebService says "Connecting to the web service…"
+// in the language the app shows under cx.
+func ConnectingWebService(cx *core.Scope) string { return For(cx).ConnectingWebService() }
+
+// ConnectingWebService is the package's ConnectingWebService in the language of msgs.
+func (msgs Messages) ConnectingWebService() string { return msgs.text(textConnectingWebService) }
+
+// ForwardingFailed says "Could not forward the port: "
+// in the language the app shows under cx.
+func ForwardingFailed(cx *core.Scope) string { return For(cx).ForwardingFailed() }
+
+// ForwardingFailed is the package's ForwardingFailed in the language of msgs.
+func (msgs Messages) ForwardingFailed() string { return msgs.text(textForwardingFailed) }
+
+// OpenPreviewInBrowser says "Open in browser"
+// in the language the app shows under cx.
+func OpenPreviewInBrowser(cx *core.Scope) string { return For(cx).OpenPreviewInBrowser() }
+
+// OpenPreviewInBrowser is the package's OpenPreviewInBrowser in the language of msgs.
+func (msgs Messages) OpenPreviewInBrowser() string { return msgs.text(textOpenPreviewInBrowser) }
+
+// WebLoadFailed says "Could not load the page: "
+// in the language the app shows under cx.
+func WebLoadFailed(cx *core.Scope) string { return For(cx).WebLoadFailed() }
+
+// WebLoadFailed is the package's WebLoadFailed in the language of msgs.
+func (msgs Messages) WebLoadFailed() string { return msgs.text(textWebLoadFailed) }
+
+// CloseWebPreview says "Close preview"
+// in the language the app shows under cx.
+func CloseWebPreview(cx *core.Scope) string { return For(cx).CloseWebPreview() }
+
+// CloseWebPreview is the package's CloseWebPreview in the language of msgs.
+func (msgs Messages) CloseWebPreview() string { return msgs.text(textCloseWebPreview) }
+
+// PortListFailed says "Could not load shared ports"
+// in the language the app shows under cx.
+func PortListFailed(cx *core.Scope) string { return For(cx).PortListFailed() }
+
+// PortListFailed is the package's PortListFailed in the language of msgs.
+func (msgs Messages) PortListFailed() string { return msgs.text(textPortListFailed) }
+
+// PortOfService says "Service port or localhost URL"
+// in the language the app shows under cx.
+func PortOfService(cx *core.Scope) string { return For(cx).PortOfService() }
+
+// PortOfService is the package's PortOfService in the language of msgs.
+func (msgs Messages) PortOfService() string { return msgs.text(textPortOfService) }
+
+// PortOnController says "Local port (automatic)"
+// in the language the app shows under cx.
+func PortOnController(cx *core.Scope) string { return For(cx).PortOnController() }
+
+// PortOnController is the package's PortOnController in the language of msgs.
+func (msgs Messages) PortOnController() string { return msgs.text(textPortOnController) }
+
+// SharePort says "Share port"
+// in the language the app shows under cx.
+func SharePort(cx *core.Scope) string { return For(cx).SharePort() }
+
+// SharePort is the package's SharePort in the language of msgs.
+func (msgs Messages) SharePort() string { return msgs.text(textSharePort) }
+
+// ForwardAndOpen says "Forward and open"
+// in the language the app shows under cx.
+func ForwardAndOpen(cx *core.Scope) string { return For(cx).ForwardAndOpen() }
+
+// ForwardAndOpen is the package's ForwardAndOpen in the language of msgs.
+func (msgs Messages) ForwardAndOpen() string { return msgs.text(textForwardAndOpen) }
+
+// CopyPreviewOrigin says "Copy local address"
+// in the language the app shows under cx.
+func CopyPreviewOrigin(cx *core.Scope) string { return For(cx).CopyPreviewOrigin() }
+
+// CopyPreviewOrigin is the package's CopyPreviewOrigin in the language of msgs.
+func (msgs Messages) CopyPreviewOrigin() string { return msgs.text(textCopyPreviewOrigin) }
+
+// OpenWebService says "Open page"
+// in the language the app shows under cx.
+func OpenWebService(cx *core.Scope) string { return For(cx).OpenWebService() }
+
+// OpenWebService is the package's OpenWebService in the language of msgs.
+func (msgs Messages) OpenWebService() string { return msgs.text(textOpenWebService) }
+
+// StopForwarding says "Stop forwarding"
+// in the language the app shows under cx.
+func StopForwarding(cx *core.Scope) string { return For(cx).StopForwarding() }
+
+// StopForwarding is the package's StopForwarding in the language of msgs.
+func (msgs Messages) StopForwarding() string { return msgs.text(textStopForwarding) }
+
+// UnsharePort says "Stop sharing"
+// in the language the app shows under cx.
+func UnsharePort(cx *core.Scope) string { return For(cx).UnsharePort() }
+
+// UnsharePort is the package's UnsharePort in the language of msgs.
+func (msgs Messages) UnsharePort() string { return msgs.text(textUnsharePort) }
+
+// OpenMessageService says "Open service from message"
+// in the language the app shows under cx.
+func OpenMessageService(cx *core.Scope) string { return For(cx).OpenMessageService() }
+
+// OpenMessageService is the package's OpenMessageService in the language of msgs.
+func (msgs Messages) OpenMessageService() string { return msgs.text(textOpenMessageService) }
+
+// NoPorts says "No ports"
+// in the language the app shows under cx.
+func NoPorts(cx *core.Scope) string { return For(cx).NoPorts() }
+
+// NoPorts is the package's NoPorts in the language of msgs.
+func (msgs Messages) NoPorts() string { return msgs.text(textNoPorts) }
+
+// PortsLabel says "Ports"
+// in the language the app shows under cx.
+func PortsLabel(cx *core.Scope) string { return For(cx).PortsLabel() }
+
+// PortsLabel is the package's PortsLabel in the language of msgs.
+func (msgs Messages) PortsLabel() string { return msgs.text(textPortsLabel) }
+
+// ClosePorts says "Close"
+// in the language the app shows under cx.
+func ClosePorts(cx *core.Scope) string { return For(cx).ClosePorts() }
+
+// ClosePorts is the package's ClosePorts in the language of msgs.
+func (msgs Messages) ClosePorts() string { return msgs.text(textClosePorts) }
+
+// AutoForwardPorts says "Automatically forward web services"
+// in the language the app shows under cx.
+func AutoForwardPorts(cx *core.Scope) string { return For(cx).AutoForwardPorts() }
+
+// AutoForwardPorts is the package's AutoForwardPorts in the language of msgs.
+func (msgs Messages) AutoForwardPorts() string { return msgs.text(textAutoForwardPorts) }
+
+// AutoForwardHint says "Allow paired devices to open web services on this device’s loopback interface"
+// in the language the app shows under cx.
+func AutoForwardHint(cx *core.Scope) string { return For(cx).AutoForwardHint() }
+
+// AutoForwardHint is the package's AutoForwardHint in the language of msgs.
+func (msgs Messages) AutoForwardHint() string { return msgs.text(textAutoForwardHint) }
+
+// PortFromMessage says "Message link"
+// in the language the app shows under cx.
+func PortFromMessage(cx *core.Scope) string { return For(cx).PortFromMessage() }
+
+// PortFromMessage is the package's PortFromMessage in the language of msgs.
+func (msgs Messages) PortFromMessage() string { return msgs.text(textPortFromMessage) }
+
+// PortFromDevice says "Shared by device"
+// in the language the app shows under cx.
+func PortFromDevice(cx *core.Scope) string { return For(cx).PortFromDevice() }
+
+// PortFromDevice is the package's PortFromDevice in the language of msgs.
+func (msgs Messages) PortFromDevice() string { return msgs.text(textPortFromDevice) }
+
+// ManualPort says "Added manually"
+// in the language the app shows under cx.
+func ManualPort(cx *core.Scope) string { return For(cx).ManualPort() }
+
+// ManualPort is the package's ManualPort in the language of msgs.
+func (msgs Messages) ManualPort() string { return msgs.text(textManualPort) }
+
+// MoreConversationActions says "More conversation actions"
+// in the language the app shows under cx.
+func MoreConversationActions(cx *core.Scope) string { return For(cx).MoreConversationActions() }
+
+// MoreConversationActions is the package's MoreConversationActions in the language of msgs.
+func (msgs Messages) MoreConversationActions() string { return msgs.text(textMoreConversationActions) }
+
+// DeviceConnection says "Device connection"
+// in the language the app shows under cx.
+func DeviceConnection(cx *core.Scope) string { return For(cx).DeviceConnection() }
+
+// DeviceConnection is the package's DeviceConnection in the language of msgs.
+func (msgs Messages) DeviceConnection() string { return msgs.text(textDeviceConnection) }
+
+// Downloads says "Downloads"
+// in the language the app shows under cx.
+func Downloads(cx *core.Scope) string { return For(cx).Downloads() }
+
+// Downloads is the package's Downloads in the language of msgs.
+func (msgs Messages) Downloads() string { return msgs.text(textDownloads) }
+
+// ManageAttachmentCache says "Attachment cache"
+// in the language the app shows under cx.
+func ManageAttachmentCache(cx *core.Scope) string { return For(cx).ManageAttachmentCache() }
+
+// ManageAttachmentCache is the package's ManageAttachmentCache in the language of msgs.
+func (msgs Messages) ManageAttachmentCache() string { return msgs.text(textManageAttachmentCache) }
+
+// HideWebPreview says "Hide web preview"
+// in the language the app shows under cx.
+func HideWebPreview(cx *core.Scope) string { return For(cx).HideWebPreview() }
+
+// HideWebPreview is the package's HideWebPreview in the language of msgs.
+func (msgs Messages) HideWebPreview() string { return msgs.text(textHideWebPreview) }
+
+// RestoreWebPreview says "Return to web preview"
+// in the language the app shows under cx.
+func RestoreWebPreview(cx *core.Scope) string { return For(cx).RestoreWebPreview() }
+
+// RestoreWebPreview is the package's RestoreWebPreview in the language of msgs.
+func (msgs Messages) RestoreWebPreview() string { return msgs.text(textRestoreWebPreview) }
+
+// ResizeWebPreview says "Resize web preview"
+// in the language the app shows under cx.
+func ResizeWebPreview(cx *core.Scope) string { return For(cx).ResizeWebPreview() }
+
+// ResizeWebPreview is the package's ResizeWebPreview in the language of msgs.
+func (msgs Messages) ResizeWebPreview() string { return msgs.text(textResizeWebPreview) }
+
+// InteractivePreview says "Interactive preview"
+// in the language the app shows under cx.
+func InteractivePreview(cx *core.Scope) string { return For(cx).InteractivePreview() }
+
+// InteractivePreview is the package's InteractivePreview in the language of msgs.
+func (msgs Messages) InteractivePreview() string { return msgs.text(textInteractivePreview) }
+
+// VisualizationUnavailable says "Preview unavailable on the source device"
+// in the language the app shows under cx.
+func VisualizationUnavailable(cx *core.Scope) string { return For(cx).VisualizationUnavailable() }
+
+// VisualizationUnavailable is the package's VisualizationUnavailable in the language of msgs.
+func (msgs Messages) VisualizationUnavailable() string {
+	return msgs.text(textVisualizationUnavailable)
+}
+
+// PhoneLayout says "Phone viewport"
+// in the language the app shows under cx.
+func PhoneLayout(cx *core.Scope) string { return For(cx).PhoneLayout() }
+
+// PhoneLayout is the package's PhoneLayout in the language of msgs.
+func (msgs Messages) PhoneLayout() string { return msgs.text(textPhoneLayout) }
+
+// DesktopLayout says "Desktop viewport"
+// in the language the app shows under cx.
+func DesktopLayout(cx *core.Scope) string { return For(cx).DesktopLayout() }
+
+// DesktopLayout is the package's DesktopLayout in the language of msgs.
+func (msgs Messages) DesktopLayout() string { return msgs.text(textDesktopLayout) }
+
+// ExpandVisualization says "Open full screen"
+// in the language the app shows under cx.
+func ExpandVisualization(cx *core.Scope) string { return For(cx).ExpandVisualization() }
+
+// ExpandVisualization is the package's ExpandVisualization in the language of msgs.
+func (msgs Messages) ExpandVisualization() string { return msgs.text(textExpandVisualization) }
+
+// DropAttachments says "Drop to attach files"
+// in the language the app shows under cx.
+func DropAttachments(cx *core.Scope) string { return For(cx).DropAttachments() }
+
+// DropAttachments is the package's DropAttachments in the language of msgs.
+func (msgs Messages) DropAttachments() string { return msgs.text(textDropAttachments) }
+
+// AttachmentsUnavailable says "This conversation can’t accept attachments right now."
+// in the language the app shows under cx.
+func AttachmentsUnavailable(cx *core.Scope) string { return For(cx).AttachmentsUnavailable() }
+
+// AttachmentsUnavailable is the package's AttachmentsUnavailable in the language of msgs.
+func (msgs Messages) AttachmentsUnavailable() string { return msgs.text(textAttachmentsUnavailable) }
+
+// DownloadFile says "Download file"
+// in the language the app shows under cx.
+func DownloadFile(cx *core.Scope) string { return For(cx).DownloadFile() }
+
+// DownloadFile is the package's DownloadFile in the language of msgs.
+func (msgs Messages) DownloadFile() string { return msgs.text(textDownloadFile) }

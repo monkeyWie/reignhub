@@ -131,3 +131,20 @@ func storedThreadPermission(ctx context.Context, home, id string) (string, strin
 	}
 	return "", ""
 }
+
+// Older app-server reads can omit the model-specific effort for an external
+// thread. Read only that thread's saved settings from the controlled host.
+func storedThreadEffort(ctx context.Context, home, id string) (string, string) {
+	ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	db, err := openReadOnlyCodexDB(ctx, filepath.Join(home, "state_5.sqlite"))
+	if err != nil || db == nil {
+		return "", ""
+	}
+	defer db.Close()
+	var model, effort sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT model, reasoning_effort FROM threads WHERE id=?", id).Scan(&model, &effort); err != nil {
+		return "", ""
+	}
+	return model.String, effort.String
+}

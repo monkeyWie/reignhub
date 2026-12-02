@@ -1,8 +1,6 @@
 package hubui
 
 import (
-	"context"
-
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/base"
@@ -24,17 +22,11 @@ func agentSetup(p Object) string {
 	if str(p, "state") == "disabled" || p["enabled"] == false {
 		return "disabled"
 	}
-	if str(p, "state") == "launch-required" {
-		return "launch-codex"
-	}
 	if providerReady(p) {
 		return ""
 	}
 	if str(p, "lastError") != "" {
 		return "configure"
-	}
-	if str(p, "id") == "codex-app" && !flag(p, "running") {
-		return "open-app"
 	}
 	return "connecting"
 }
@@ -58,8 +50,6 @@ func agentLabel(cx *core.Scope, p func() Object) core.Node {
 			l := locales.For(cx)
 			var text string
 			switch setup.Get() {
-			case "open-app":
-				text = l.OpenAgentApp()
 			case "unsupported":
 				text = l.AgentUnsupported()
 			case "connecting":
@@ -87,35 +77,11 @@ func (s *State) agentControls(cx *core.Scope, prefix string, p func() Object, op
 		return p()["enabled"] != false
 	}
 	setup := core.NewMemo(cx, func() string { return agentSetup(p()) })
-	// Periodic status updates only replace a button when its action changes.
-	action := core.NewMemo(cx, func() string {
-		kind := setup.Get()
-		if kind != "" && kind != "launch-codex" {
-			return kind
-		}
-		if id != "codex-app" {
-			return ""
-		}
-		status := p()
-		if kind == "" && str(status, "endpoint") != "ipc-recovery" {
-			return ""
-		}
-		if len(objects(status["instances"])) > 0 {
-			return "restart-codex"
-		}
-		return "launch-codex"
-	})
 	look := ui.NewSwitchLook(cx, checked, ui.SizeSmall)
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0}, Children: []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			l := locales.For(cx)
-			switch action.Get() {
-			case "restart-codex":
-				return button(cx, prefix+"launch-codex", l.RestartCodex(), nil, "ghost", func() { open("activate:" + id) })
-			case "launch-codex":
-				return s.actionButton(cx, prefix+"launch-codex", l.LaunchCodex(), nil, "ghost", func() {
-					s.activateCodex(prefix+"launch-codex", p(), false, nil)
-				})
+			switch setup.Get() {
 			case "install":
 				return button(cx, prefix+"install-"+id, l.InstallAgent(), lucide.ArrowUpRight, "ghost", func() { cx.OpenURL(agentGuideURL(id), nil) })
 			case "configure":
@@ -156,22 +122,6 @@ func (s *State) agentControls(cx *core.Scope, prefix string, p func() Object, op
 				})
 			}},
 	}}
-}
-
-func (s *State) activateCodex(action string, p Object, restart bool, done func()) {
-	s.runAction(action, func(ctx context.Context) (any, error) {
-		return nil, s.activateLocalCodex(ctx, p, restart)
-	}, func(any) {
-		if done != nil {
-			done()
-		}
-		s.poll()
-	})
-}
-
-func (s *State) activateLocalCodex(ctx context.Context, p Object, restart bool) error {
-	_, err := s.api.Call(ctx, "host.activate", Object{"provider": "codex-app"}, "", Object{"expected": p["instances"], "confirmRestart": restart})
-	return err
 }
 
 func (s *State) agentHelp(cx *core.Scope, id string) core.Node {

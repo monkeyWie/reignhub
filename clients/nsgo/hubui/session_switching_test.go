@@ -109,11 +109,15 @@ func (f *switchPageAPI) ReadPage(ctx context.Context, k persistence.Session, q p
 	if q.Limit == persistence.WindowSize {
 		return persistence.HistoryPage{}, nil
 	} // snapshot writer
-	if k.ID == f.slow {
+	if k.ID == f.slow || k.ID == "slow-prefix" && q.Before != nil {
 		<-ctx.Done()
 		return persistence.HistoryPage{}, ctx.Err()
 	}
-	return persistence.HistoryPage{Transcript: outgoingTranscript(Object{"id": k.ID, "role": "assistant", "text": "Cached page for " + k.ID})}, nil
+	page := persistence.HistoryPage{Transcript: outgoingTranscript(Object{"id": k.ID, "role": "assistant", "text": "Cached page for " + k.ID})}
+	if k.ID == "slow-prefix" {
+		page.Before = &page.Start
+	}
+	return page, nil
 }
 func (*switchPageAPI) ApplyHistory(context.Context, persistence.Session, persistence.HistoryPatch) error {
 	return nil
@@ -129,7 +133,8 @@ func TestSwitchCommitsCachedMessagesWithSelection(t *testing.T) {
 		s.snapshots = newSnapshotWriter(s.ctx, &switchPageAPI{newDemoAPI(), "slow"})
 		cx.Effect(func() {
 			s.read()
-			if str(s.selected, "id") == "fast" && len(s.messageRows) == 0 {
+			id := str(s.selected, "id")
+			if (id == "fast" || id == "slow-prefix") && len(s.messageRows) == 0 {
 				emptyFrame.Store(true)
 			}
 		})
@@ -142,6 +147,8 @@ func TestSwitchCommitsCachedMessagesWithSelection(t *testing.T) {
 	if app.Exists("text:Cached page for fast") {
 		t.Fatal("previous transcript displayed under a different conversation")
 	}
+	app.Post(func() { s.selectSession(Object{"id": "slow-prefix", "providerId": "pi", "deviceId": "local"}) })
+	app.WaitFor("text:Cached page for slow-prefix", time.Second)
 	app.Post(func() { s.cx.Post(func() { s.selectSession(fast) }) })
 	app.WaitFor("text:Cached page for fast", time.Second)
 	if emptyFrame.Load() {
@@ -254,4 +261,96 @@ func TestOpeningFoldedTurnKeepsFollowupsAndAnswers(t *testing.T) {
 	req.reply <- full
 	app.WaitUntil(time.Second, func() bool { app.Settle(); return s.stream.verified })
 	check()
+}
+
+func TestSwitchOpensToolHeavyHistoryWithFullViewport(t *testing.T) {
+	ctx := context.Background()
+	dao := timelineTestDAO(t)
+	key := persistence.Session{Env: "fixture-" + persistence.Revision(), Provider: "codex-app", ID: "tool-heavy"}
+	defer dao.ForgetHistory(ctx, key.Env)
+	var previous []Object
+	for i := range 50 {
+		previous = append(previous, Object{"id": fmt.Sprint(i), "role": "assistant", "text": fmt.Sprintf("Earlier reply %d", i)})
+	}
+	var running []Object
+	for i := range 80 {
+		item := Object{"id": fmt.Sprint(i), "role": "tool", "type": "commandExecution"}
+		if i == 45 || i == 65 {
+			item = Object{"id": fmt.Sprint(i), "role": "assistant", "phase": "commentary", "text": "Checking the fixture"}
+		}
+		running = append(running, item)
+	}
+	history := Object{"turns": []Object{{"id": "past", "status": "completed", "items": previous}, {"id": "current", "status": "inProgress", "items": running}}}
+	if err := dao.ApplyHistory(ctx, key, persistence.Diff("", nil, history)); err != nil {
+		t.Fatal(err)
+	}
+	var s *State
+	var first atomic.Int32
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.snapshots = newSnapshotWriter(s.ctx, &scrollingHistoryAPI{newDemoAPI(), dao})
+		cx.Effect(func() {
+			s.read()
+			if str(s.selected, "id") == key.ID {
+				first.CompareAndSwap(0, int32(len(s.messageRows)+1))
+			}
+		})
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1320, 880), nsgotest.Measure())
+	app.Post(func() { s.selectSession(Object{"id": key.ID, "deviceId": key.Env, "providerId": key.Provider}) })
+	app.WaitUntil(3*time.Second, func() bool { return first.Load() != 0 })
+	if n := first.Load() - 1; n < 18 {
+		t.Fatalf("first published list had only %d short rows despite cached older replies", n)
+	}
+	app.WaitUntil(3*time.Second, func() bool { return viewportTextBands(app) == [3]bool{true, true, true} })
+	if nsgotest.Target() != "" {
+		checkViewportPixels(t, app)
+	}
+}
+
+func startReplySwitchFixture(t *testing.T) (*nsgotest.App, *State, Object, Object) {
+	ctx := context.Background()
+	dao := timelineTestDAO(t)
+	env := "fixture-" + persistence.Revision()
+	t.Cleanup(func() { dao.ForgetHistory(ctx, env) })
+	destination := Object{"deviceId": env, "providerId": "codex-app", "id": "gap-fixture", "title": "Destination"}
+	var turns []Object
+	for i := range 24 {
+		items := []Object{{"id": "u", "role": "user", "text": "Fixture question"}}
+		if i == 23 {
+			items[0]["attachments"] = []Object{{"id": "fixture-image", "kind": "image", "name": "sample.png", "thumbnail": true}}
+			items = append(items, Object{"id": "process", "role": "tool", "type": "commandExecution"})
+		}
+		items = append(items, Object{"id": "a", "role": "assistant", "text": strings.Repeat("A paragraph of the fixture reply.\n\n", 3)})
+		turns = append(turns, Object{"id": fmt.Sprint(i), "status": "completed", "items": items})
+	}
+	key := persistence.Session{Env: env, Provider: "codex-app", ID: "gap-fixture"}
+	if err := dao.ApplyHistory(ctx, key, persistence.Diff("", nil, Object{"turns": turns})); err != nil {
+		t.Fatal(err)
+	}
+	var s *State
+	var source Object
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		source = s.selected
+		s.snapshots = newSnapshotWriter(s.ctx, &scrollingHistoryAPI{newDemoAPI(), dao})
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1320, 880), nsgotest.Measure())
+	return app, s, source, destination
+}
+
+func TestSwitchKeepsLastReplyAboveComposer(t *testing.T) {
+	app, s, source, destination := startReplySwitchFixture(t)
+	for range 3 {
+		app.Post(func() { s.selectSession(destination) })
+		app.WaitFor("id:message-23|a", 3*time.Second)
+		row := globalBounds(app.Find("id:message-23|a"))
+		content := globalBounds(app.Find(viewportList))
+		gap := content.Origin.Y + content.Size.Height - row.Origin.Y - row.Size.Height
+		if gap < -1 || gap > 1 {
+			t.Fatalf("last row is %g points from the bottom", gap)
+		}
+		app.Post(func() { s.selectSession(source) })
+		app.WaitUntil(time.Second, func() bool { return str(s.selected, "id") == str(source, "id") })
+	}
 }

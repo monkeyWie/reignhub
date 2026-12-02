@@ -5,107 +5,56 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
+	"sync/atomic"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 	"github.com/monkeyWie/reignhub/internal/system"
 )
+
+func (p *Provider) WaitReady(ctx context.Context) {
+	p.mu.Lock()
+	if p.client != nil && p.client.Alive() {
+		p.mu.Unlock()
+		return
+	}
+	if p.ready == nil {
+		p.ready = make(chan struct{})
+	}
+	ready := p.ready
+	p.mu.Unlock()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+	}
+}
+
+func (p *Provider) notifyReadyWaitersLocked() {
+	if p.ready != nil {
+		close(p.ready)
+		p.ready = nil
+	}
+}
 
 func (p *Provider) startAppServer(ctx context.Context) error {
 	p.connectMu.Lock()
 	defer p.connectMu.Unlock()
 	p.mu.Lock()
-	b, c, shared := p.ipc, p.client, p.shared
+	b, c := p.ipc, p.client
 	p.mu.Unlock()
-	if c != nil && c.Alive() {
-		if shared != nil {
-			return nil
-		}
-		if b != nil {
-			if ipc := b.client(); ipc != nil && ipc.Alive() {
-				return nil
-			}
-		}
-	}
-	if shared != nil {
-		return p.attachShared(ctx, shared)
-	}
-	var raw []byte
-	if system.CodexSharedDesktop && p.cfg.DataDir != "" {
-		var err error
-		raw, err = readSharedEndpoint(ctx, p.cfg.DataDir)
-		if err != nil {
-			return err
-		}
-	}
-	candidate := savedConnection(raw)
-	restore := func() bool {
-		if candidate == nil {
-			return false
-		}
-		if candidate.waitDesktop(ctx) && p.attachShared(ctx, candidate) == nil {
-			return true
-		}
-		candidate.http.CloseIdleConnections()
-		return false
-	}
-	ipcFirst := candidate == nil || candidate.PreferIPC
-	if !ipcFirst && restore() {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	err := p.startIPC(ctx, b, c)
-	usingIPC := err == nil
-	if err != nil && (!ipcFirst || !restore()) {
-		return err
-	}
-	if candidate != nil && usingIPC != candidate.PreferIPC {
-		record := candidate.sharedEndpoint
-		record.PreferIPC = usingIPC
-		return saveSharedEndpoint(ctx, p.cfg.DataDir, raw, record)
-	}
-	return nil
-}
-
-func (p *Provider) attachShared(ctx context.Context, shared *sharedConnection) error {
-	setup, stop := context.WithTimeout(ctx, 2*time.Second)
-	defer stop()
-	observe, publish := p.runtimeObserver()
-	client, err := shared.dial(setup, observe)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("共享 Codex 后端暂时无法连接")
-	}
-	p.useShared(shared, client, publish)
-	return nil
-}
-
-func (p *Provider) startIPC(ctx context.Context, b *appIPC, c *rpc.Client) error {
 	if b == nil {
 		b = newAppIPC(p)
 		p.mu.Lock()
 		p.ipc = b
 		p.mu.Unlock()
 		attempt, stop := context.WithTimeout(ctx, 3*time.Second)
-		err := b.connect(attempt)
+		_ = b.connect(attempt)
 		stop()
 		go b.run()
-		if err != nil {
-			return appIPCConnectionError(err)
-		}
 	}
-	ipc := b.client()
-	if ipc == nil || !ipc.Alive() {
-		if err := b.connectionError(); err != nil {
-			return appIPCConnectionError(err)
-		}
-		return fmt.Errorf("Codex 连接尚未就绪，请稍后重试")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if c != nil && c.Alive() {
 		return nil
@@ -118,27 +67,27 @@ func (p *Provider) startIPC(ctx context.Context, b *appIPC, c *rpc.Client) error
 	if err := os.MkdirAll(p.cfg.DataDir, 0700); err != nil {
 		return err
 	}
-	logFile, err := os.OpenFile(filepath.Join(p.cfg.DataDir, "codex.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(cli, "-c", "features.code_mode_host=true", "app-server", "--listen", "stdio://")
-	system.HideConsole(cmd)
-	cmd.Stderr = logFile
-	setup, stop := context.WithTimeout(ctx, 10*time.Second)
+	setup, stop := context.WithTimeout(ctx, 12*time.Second)
 	defer stop()
 	observe, publish := p.runtimeObserver()
-	c, err = rpc.StartProcess(setup, cmd, observe)
+	c, endpoint, err := privateRuntime(setup, cli, p.cfg.DataDir, observe)
 	if err != nil {
-		_ = logFile.Close()
-		return fmt.Errorf("启动 Codex 私有后端失败: %w", err)
+		return fmt.Errorf("连接 Codex 私有后端失败: %w", err)
+	}
+	var loaded map[string]bool
+	if endpoint == "local-socket" {
+		loaded, err = loadedRuntimeThreads(setup, c)
+		if err != nil {
+			_ = c.Close()
+			return err
+		}
 	}
 	b.mu.Lock()
 	b.owned = map[string]*ownedThread{}
 	b.mu.Unlock()
 	p.mu.Lock()
-	p.client = c
-	p.endpoint = "stdio"
+	p.client, p.endpoint, p.loaded = c, endpoint, loaded
+	p.notifyReadyWaitersLocked()
 	p.created = map[string]*rpc.Client{}
 	p.composerSettings = nil
 	p.lastError = ""
@@ -146,7 +95,6 @@ func (p *Provider) startIPC(ctx context.Context, b *appIPC, c *rpc.Client) error
 	publish(c)
 	go func() {
 		<-c.Done()
-		_ = logFile.Close()
 		p.clearRuntime(c)
 	}()
 	return nil
@@ -167,4 +115,54 @@ func appIPCConnectionError(err error) error {
 	default:
 		return fmt.Errorf("连接 Codex 失败：%w", err)
 	}
+}
+
+// Older controllers may still request desktop activation. Only start our private backend.
+func (p *Provider) ConnectDesktop(ctx context.Context, _ []provider.Instance, _ bool) error {
+	return p.Start(ctx)
+}
+
+func (p *Provider) runtimeObserver() (rpc.Observer, func(*rpc.Client)) {
+	var bound atomic.Pointer[rpc.Client]
+	return func(m rpc.Message, reply func(context.Context, any) error) {
+		p.observeMu.Lock()
+		defer p.observeMu.Unlock()
+		p.mu.Lock()
+		client := bound.Load()
+		current := client != nil && client == p.client
+		p.mu.Unlock()
+		if current {
+			p.observe(m, reply)
+		}
+	}, bound.Store
+}
+
+func (p *Provider) clearRuntime(client *rpc.Client) {
+	p.observeMu.Lock()
+	defer p.observeMu.Unlock()
+	p.mu.Lock()
+	current := p.client == client
+	p.mu.Unlock()
+	if current {
+		p.clearRoute("service")
+	}
+}
+
+type serverWriteOutcome struct{ error }
+
+func (*serverWriteOutcome) OutcomeUnknown() bool { return true }
+
+func serverWriteError(method string, err error) error {
+	var rejection *rpc.Error
+	if err == nil || errors.As(err, &rejection) {
+		return err
+	}
+	return &serverWriteOutcome{fmt.Errorf("%s 的结果待确认，请检查 Codex 中的执行状态: %w", method, err)}
+}
+
+func (p *Provider) threadWrite(ctx context.Context, c *rpc.Client, method string, params, result any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return serverWriteError(method, c.Call(ctx, method, params, result))
 }

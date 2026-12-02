@@ -41,8 +41,8 @@ func TestWindowsCaptionHitWithTransformedContent(t *testing.T) {
 		id   string
 		want uintptr
 	}{
-		{"content-toolbar-slot", 2},                  // HTCAPTION: system drag/double-click behavior.
-		{"toggle-sidebar", 1}, {"connect-device", 1}, // HTCLIENT: ordinary actions.
+		{"content-toolbar-slot", 2},              // HTCAPTION: system drag/double-click behavior.
+		{"toggle-sidebar", 1}, {"brand-home", 1}, // HTCLIENT: ordinary actions.
 	} {
 		bounds := globalBounds(app.Find("id:" + item.id))
 		p := struct{ x, y int32 }{int32((bounds.Origin.X + bounds.Size.Width/2) * core.Points(dpi) / 96), int32((bounds.Origin.Y + bounds.Size.Height/2) * core.Points(dpi) / 96)}

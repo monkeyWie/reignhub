@@ -13,14 +13,18 @@ There is no `/v1` or `/v2` fallback. All connectivity endpoints share `/p2p/`.
 | `/p2p/pairings/result`  | Controller reads its own result                                                |
 | `/p2p/pairings/respond` | Host consents or denies; encrypted reply contains pairing key                  |
 | `/p2p/pairings/revoke`  | Host revokes the pairing and closes controller links                           |
-| `/p2p/routes`           | Authenticated role-bound route enrollment and policy refresh                       |
+| `/p2p/routes`           | Authenticated role-bound route enrollment and policy refresh                   |
 | `/p2p/signal`           | WebSocket handshake, signaling and lease renewal only                          |
-| `/p2p/node`            | Independent binary WebSocket rendezvous at the assigned Go node                |
+| `/p2p/node`             | Independent binary WebSocket rendezvous at the assigned Go node                |
 | `/p2p/relay`            | Authorized write-side ingress for encrypted business frames                    |
 
 JSON HTTP endpoints use POST (config also accepts GET). Identity tokens are opaque random bearer credentials. Browser WebSocket authentication uses subprotocols `reign.p2p` and `auth.<base64url(token)>`. Tokens are never placed in query strings.
 
 The signal welcome assigns a peer, protocol `1`, `allowRelay` and a short signed grant. `allowRelay` permits the WebSocket data path. A sender attaches an authorized WebSocket relay socket with its signal peer. WebSocket business frames arriving on that relay are delivered to the recipient's signal socket, keeping a single read stream and peer namespace. Native relay connections carry data in both directions.
+
+After committing a pairing request, the service sends a server-originated `directory-changed` frame with no peer ID on the host signal socket. The host reconciles pending pairings and account access on connection and on notification. The notification carries no grant or pairing payload. Each snapshot has one reader and coalesces concurrent notifications. A failed read retries with bounded backoff. A healthy idle host makes no periodic HTTP request to either directory endpoint. While signaling is disconnected, the host also checks the HTTP directory every 30 seconds so existing independent paths can observe revocations. The host expires pending approvals locally at the service deadline.
+
+The account service wakes the host when an account binding needs acknowledgment and pushes removals immediately. Worker signal renewal compares the committed directory revision and current admission policy with the previous lease. A change triggers a snapshot even when notification delivery failed after a database commit. Online presence follows the host signal socket, and the service coarsens stored last-seen updates to five minutes.
 
 The room injects authenticated controller identity and signed grant into forwarded frames. Caller-supplied identity/grants are ignored. Signal sockets accept only hello, signal and renewal; business frames cannot be moved onto that free ingress. Signal size and rate are bounded. Idle heartbeat replies bypass Durable Object JavaScript; client-driven lease renewal wakes it only periodically.
 
@@ -84,6 +88,8 @@ through local JSON bridges, reconcile the resulting history and do not expose a
 write retry while the outcome is unknown. Go and Worker services forward this
 encrypted response unchanged and require no service API changes.
 
+`session.fork` is an encrypted endpoint mutation with `provider` and the source `session`. A host advertising `capabilities.sessionFork` returns the new session with a distinct ID. The source retains its writer. The device services forward the encrypted request and response.
+
 `session.remove` is a non-cancellable mutation with `provider` and `session`;
 success returns a null result. `providers[].capabilities.sessionRemoval` is
 `archive`, `detach` or `delete`, or omitted when unsupported. The host dispatches
@@ -104,6 +110,11 @@ Built-in Providers hold the long poll through unrelated traffic. On Android a
 background task uses this scoped watch and reconciles on reset or heartbeat
 with `turn.status`. Codex requests turn headers for that read. Plain user
 messages do not trigger a history snapshot.
+An immediate Codex watch probe can return `codexWriterReady: true` after the
+host checks the selected session's writer route. The controller can then enable
+its composer before directory reconciliation completes. The confirmation
+belongs to that live subscription. A watch failure, confirmed lock or removal
+invalidates it. Hosts that omit the field confirm access through the directory.
 History is reread for initial loading, replay-epoch gaps, explicit older pages,
 and attachment import events that require an authoritative snapshot.
 
@@ -133,6 +144,12 @@ clients must not substitute message receipt time. Fragment assembly and caching
 preserve it. A later turn event may correct duration without changing status.
 This optional endpoint metadata remains encrypted and opaque to both Go relay
 and Worker room; service routes, grants and storage need no changes.
+
+Failed turns and their `turn` watch events may include an optional
+`failureCode`. The host maps recognized causes to presentation codes before
+transmission. Upstream error bodies may contain credentials. Both relays
+forward the encrypted endpoint payload opaquely. A status-only failed turn
+still produces feedback on controllers, including from older hosts or caches.
 
 Initial/reset catch-up journals watch events until the ordered history is
 complete, so small later user messages cannot overtake missing assistant
@@ -164,17 +181,28 @@ A `composerSettings` watch event invalidates the control choices.
 
 ## Desktop terminal endpoint operations
 
-`providers[].capabilities.terminal` advertises a desktop host engine. Terminal
-requests include the existing `provider` and `session` scope. Params contain a
-client-generated 64-hex-character `id`, optional `attachment` token, `after`
-output sequence, `inputSeq`, base64 `data` bytes, and `size` with integer `cols`,
-`rows`, `cellWidth`, `cellHeight` (pixel dimensions may be zero/unknown).
+The encrypted `network` response advertises device-level `terminal` and
+`terminalProfiles` support. A controller opens a terminal on the selected host
+by providing an existing absolute directory in `params.cwd`. It sends the
+directory only on open. The authenticated transport identifies the owner.
+Subsequent calls address the shell by its random 256-bit `id`, with an
+`attachment` token for receiver operations. Params may also include the `after`
+output sequence, `inputSeq`, base64 `data` bytes and a `size` with integer
+`cols`, `rows`, `cellWidth` and `cellHeight`. Pixel dimensions may be zero.
 
-- `terminal.open` resolves the cwd on the host, reserves the ID and starts the
-  user's shell, or attaches to an existing shell with that ID and owner.
-- Desktop hosts with shell discovery advertise `providers[].capabilities.terminalProfiles`.
-  `terminal.profiles` takes no params and returns an array of `{id, name}`
-  for the authorized host. This cancellable read bypasses caches.
+Controllers negotiate the route before opening a shell. On older hosts,
+`providers[].capabilities.terminal` supports an enabled Provider and native
+`session`. The host resolves that session's directory. A legacy host advertising
+`projectTerminal` also accepts an absolute directory at open and a 64-hex-digit
+`params.draftId` in place of the session on every call. Current hosts accept
+these scoped requests from older controllers. Each tab retains its original
+route until the shell ends.
+
+- `terminal.open` reserves the ID, validates the host directory and starts the
+  user's shell. Repeating the request for an existing ID and owner attaches to it.
+- Hosts advertising `terminalProfiles` accept `terminal.profiles` with no params
+  and return an array of `{id, name}` for the authorized host. This cancellable
+  read bypasses caches.
 - `terminal.openProfile` takes the same params as open plus a required
   `profile` ID. For a new process the host resolves that ID against its
   current installations. An unknown or removed profile fails explicitly.
@@ -197,9 +225,9 @@ Exit code is meaningful only when exited. Sequence acknowledgement retains
 lost frames; an attachment change requires a reset, never a delta from an old
 receiver. `TERMINAL_UNSUPPORTED`, `TERMINAL_DENIED`, `TERMINAL_GONE` and
 `TERMINAL_DETACHED` distinguish unavailable capability, local host consent,
-missing process and a replaced attachment. Terminals are scoped by trusted
-transport identity, Provider and conversation. Existing grants apply on direct
-and relay paths; local-only `host.terminal.enabled` persists additional consent.
+missing process and a replaced attachment. The host checks the authenticated controller identity
+on every terminal operation. Existing grants apply on direct and relay paths.
+Local-only `host.terminal.enabled` persists additional consent.
 `TERMINAL_CLOSING` indicates that cleanup is underway. A close can return
 `TERMINAL_CLOSE_UNCONFIRMED` when its wait expires while cleanup continues. The
 controller can check `terminal.closeStatus` after an uncertain response.
@@ -210,6 +238,33 @@ Terminal payloads bypass durable mutation receipts. Both Go relay and Worker
 room already forward these endpoint operations opaquely; no public service
 route, grant schema, storage or RPC framing version changes are required.
 See [ownership, limits and recovery](../../internal/terminal/README.md).
+
+## Device web previews
+
+Desktop hosts advertise `webPreview` in the encrypted `network` handshake. A paired native controller can forward an HTTP or HTTPS origin on `localhost`, `127.0.0.1` or `[::1]`. The host pins connections to numeric loopback and validates TLS for HTTPS. With automatic forwarding disabled, the host owner can share individual origins for the current app run. Only local callers can change either setting. Existing installations initially inherit their remote terminal access preference.
+
+`preview.list` returns explicitly shared origins. `preview.check` checks permission for an origin. `preview.request` carries the URL, HTTP method, headers and up to 512 KiB of request body. It returns response headers, status and a stream ID bound to the authenticated device. `preview.read` transfers bounded response chunks and marks the end of the stream. `preview.write` carries WebSocket data after a successful upgrade. `preview.close` cancels upstream I/O. Idle streams expire. The Go service and Cloudflare Worker deliver these operations as existing encrypted frames.
+
+A mapping listens only on the controller's loopback interface. It prefers the source port and chooses an available port on collision. A manually chosen local port must be available. The ports panel, WebView, system browser and local HTTP clients can use the same address for the lifetime of the mapping. Opening a page preserves its path, query and fragment. On Android, forwarded services use a device- and source-specific hostname under `.localhost` so that browser storage stays isolated when a port is reused. The listener reserves the port on both available loopback families for this hostname. Local clients can also use localhost or a numeric loopback address on the mapped port. For HTML, CSS, JavaScript and SVG responses with an identity encoding, the controller translates literal absolute resource paths under the source origin to the mapped origin as the response streams. Binary assets and partial responses retain their original bytes. The proxy preserves the browser's actual Origin for server checks. Applications with an origin allowlist can copy the mapped origin from the ports panel. Event streams and WebSocket upgrades use the same device connection. Closing a mapping stops its listener and active requests.
+
+## Project and folder selection
+
+An Agent advertising `capabilities.projectList` accepts a read-only `projects`
+request and returns its registered project names and roots. Controllers also use
+project roots in the device's session catalogue. A project choice identifies
+one device, Agent and host path. It uses the existing `create` request.
+
+Hosts expose folder browsing with `capabilities.directoryBrowse`. Older hosts accept a typed working directory through the existing create request.
+
+`directory.list` accepts a creation-capable Agent, a
+`params.path` and optional pagination `cursor`. An empty path opens the host
+home directory. The result contains the absolute `path`, optional `parent`,
+child `folders` with a name and absolute path, and optional `nextCursor`.
+`directory.create` creates a single new child under an absolute `params.path`
+using `params.name` and returns its name and path. Folder creation uses the
+host's normal mutation receipts. Both operations use the current host user's
+filesystem permissions. Remote calls travel over the paired encrypted channel.
+Both service runtimes forward these operations opaquely.
 
 ## Session directory metadata
 

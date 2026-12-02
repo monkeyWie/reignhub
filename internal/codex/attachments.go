@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/monkeyWie/reignhub/internal/assets"
 	"github.com/monkeyWie/reignhub/internal/provider"
+	"github.com/monkeyWie/reignhub/internal/workspace"
 	"github.com/monkeyWie/reignhub/pkg/filelink"
+	"github.com/monkeyWie/reignhub/pkg/messagecontent"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
@@ -27,8 +30,9 @@ func (p *Provider) providerID() string {
 func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *provider.Turn, raw json.RawMessage) {
 	var native struct {
 		Items []struct {
-			ID, Type, SavedPath string
-			Content, Input      json.RawMessage
+			ID, Type, SavedPath, Cwd, Status, AggregatedOutput string
+			ExitCode                                           *int
+			Content, Input                                     json.RawMessage
 		}
 	}
 	if json.Unmarshal(raw, &native) != nil {
@@ -39,7 +43,17 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 		byID[turn.Items[i].ID] = i
 	}
 	scope := assets.Scope(p.providerID(), session)
+	// Successful commands can run in another project during this turn. Keep
+	// their owner-reported cwd and output local, even when paging hides the tool row.
+	type execution struct{ dir, output string }
+	var executions []execution
 	for _, n := range native.Items {
+		if n.Type == "commandExecution" && n.Status == "completed" && (n.ExitCode == nil || *n.ExitCode == 0) && n.AggregatedOutput != "" {
+			dir, _ := filelink.Path(n.Cwd)
+			if filepath.IsAbs(dir) {
+				executions = append(executions, execution{dir, filepath.ToSlash(n.AggregatedOutput)})
+			}
+		}
 		idx, ok := byID[n.ID]
 		if !ok {
 			continue
@@ -114,6 +128,25 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 		if (item.Role != "assistant" && item.Role != "user") || len(item.Text) > 1<<20 {
 			continue
 		}
+		if n.Type == "agentMessage" && item.Role == "assistant" {
+			seen := map[string]bool{}
+			for _, ref := range messagecontent.Visualizations(item.Text) {
+				if len(item.Attachments) >= 32 || ctx.Err() != nil {
+					break
+				}
+				if seen[ref.Path] {
+					continue
+				}
+				seen[ref.Path] = true
+				root := visualizationRoot(session, cwd, ref.Path)
+				if root == "" {
+					continue
+				}
+				a := p.assets.ImportFile(ctx, scope, turn.ID+"/"+n.ID+"/visualize/"+ref.Path, ref.Path, root, true)
+				a.Kind = "visualization"
+				item.Attachments = append(item.Attachments, a)
+			}
+		}
 		root := goldmark.DefaultParser().Parse(text.NewReader([]byte(item.Text)))
 		_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 			if !entering {
@@ -136,9 +169,22 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 			if path == "" {
 				return ast.WalkContinue, nil
 			}
-			// Only export Markdown file references beneath this workspace or the
-			// Hub attachment directory, not arbitrary paths sent by a controller.
-			if !beneath(cwd, path) && !beneath(p.assets.Root, path) {
+			rootDir := cwd
+			if !beneath(cwd, path) {
+				rootDir = p.assets.Root
+				if !beneath(rootDir, path) {
+					rootDir = ""
+					if n.Type == "agentMessage" {
+						for _, run := range executions {
+							if reportedArtifact(run.output, filepath.ToSlash(path)) && beneath(run.dir, path) && workspace.GitCommonDir(run.dir) != "" {
+								rootDir = run.dir
+								break
+							}
+						}
+					}
+				}
+			}
+			if rootDir == "" {
 				return ast.WalkContinue, nil
 			}
 			for _, a := range item.Attachments {
@@ -146,7 +192,7 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 					return ast.WalkContinue, nil
 				}
 			}
-			a := p.assets.Import(ctx, scope, turn.ID+"/"+n.ID+"/link/"+source, path, inline)
+			a := p.assets.ImportFile(ctx, scope, turn.ID+"/"+n.ID+"/link/"+source, path, rootDir, inline)
 			a.Source = source
 			item.Attachments = append(item.Attachments, a)
 			if len(item.Attachments) >= 32 {
@@ -154,6 +200,54 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 			}
 			return ast.WalkContinue, nil
 		})
+	}
+}
+
+// A reference may name a workspace artifact or Codex's dated directory for
+// this thread. A different thread may use the same filename on the same host.
+func visualizationRoot(session, cwd, path string) string {
+	path = filepath.FromSlash(path)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !strings.EqualFold(filepath.Ext(path), ".html") {
+		return ""
+	}
+	base := filepath.Join(codexProjectHome(), "visualizations")
+	rel, err := filepath.Rel(base, path)
+	if err == nil && filepath.IsLocal(rel) {
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if len(parts) != 5 || parts[3] != session {
+			return ""
+		}
+		if _, err := time.Parse("2006/01/02", strings.Join(parts[:3], "/")); err != nil {
+			return ""
+		}
+		dir := filepath.Dir(path)
+		// Do not follow directory aliases into another thread's artifact root.
+		resolved, err := filepath.EvalSymlinks(dir)
+		canonical, e := filepath.EvalSymlinks(base)
+		if err != nil || e != nil || resolved != filepath.Join(canonical, filepath.Dir(rel)) || !beneath(dir, path) {
+			return ""
+		}
+		return dir
+	}
+	if beneath(cwd, path) {
+		return cwd
+	}
+	return ""
+}
+
+// Match the whole reported owner path, including its extension. A similarly
+// named file elsewhere in the checkout does not identify this artifact.
+func reportedArtifact(output, path string) bool {
+	for {
+		before, after, found := strings.Cut(output, path)
+		if !found {
+			return false
+		}
+		boundary := func(c byte) bool { return c <= ' ' || strings.ContainsRune("\"'`()[]<>{},;=", rune(c)) }
+		if (before == "" || boundary(before[len(before)-1])) && (after == "" || boundary(after[0])) {
+			return true
+		}
+		output = after
 	}
 }
 

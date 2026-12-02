@@ -40,7 +40,7 @@ func TestComposerPermissionFromHostSettings(t *testing.T) {
 }
 
 func TestBundledComposerSettings(t *testing.T) {
-	cli := os.Getenv("REIGNHUB_TEST_SHARED_CODEX_CLI")
+	cli := os.Getenv("REIGNHUB_TEST_CODEX_CLI")
 	if cli == "" {
 		t.Skip("requires bundled Codex CLI")
 	}
@@ -53,17 +53,11 @@ func TestBundledComposerSettings(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	p := New(config.Config{}, "", events.New())
-	observe, publish := p.runtimeObserver()
-	server, err := startSharedServer(ctx, cli, observe)
-	if err != nil {
+	p := New(config.Config{CodexCLI: cli, DataDir: t.TempDir()}, "", events.New())
+	t.Cleanup(func() { _ = p.Close() })
+	if err := p.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(server.close)
-	p.mu.Lock()
-	p.client = server.client
-	p.mu.Unlock()
-	publish(server.client)
 	session, err := p.Create(ctx, provider.CreateOptions{CWD: dir})
 	if err != nil {
 		t.Fatal(err)
@@ -299,5 +293,84 @@ func TestStoredThreadPermission(t *testing.T) {
 		if id, label := storedThreadPermission(t.Context(), dir, tc.thread); id != tc.id || label != tc.label {
 			t.Fatalf("%s: %s %s", tc.thread, id, label)
 		}
+	}
+}
+
+func TestComposerReportsHostThreadEffort(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state_5.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec("CREATE TABLE threads(id TEXT PRIMARY KEY, model TEXT, reasoning_effort TEXT); INSERT INTO threads VALUES ('stored','native','high'),('other-model','different','high')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(config.Config{DataDir: dir}, "", events.New())
+	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
+		switch m.Method {
+		case "model/list":
+			return map[string]any{"data": []any{map[string]any{"model": "native", "isDefault": true, "defaultReasoningEffort": "low", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "low"}, map[string]string{"reasoningEffort": "high"}}}}}, nil
+		case "permissionProfile/list", "configRequirements/read":
+			return map[string]any{}, nil
+		case "thread/read":
+			id := stringValue(decodeObject(m.Params)["threadId"])
+			thread := map[string]any{"id": id, "model": "native", "status": map[string]string{"type": "notLoaded"}}
+			if id == "live" {
+				thread["reasoningEffort"] = "high"
+			}
+			return map[string]any{"thread": thread}, nil
+		default:
+			t.Errorf("settings read called %s", m.Method)
+			return nil, nil
+		}
+	})
+	p.rememberComposerSettingsLocked("live", codexSettings{Model: "native", Effort: "low"})
+	p.ipc = &appIPC{followed: map[string]*followedThread{
+		"owner": {owner: "app-owner", state: json.RawMessage(`{"currentPermissions":{"sandboxPolicy":{"type":"workspaceWrite"}},"latestModel":"native","latestReasoningEffort":"low","latestThreadSettings":{"model":"native","effort":"high"}}`)},
+		"mode":  {owner: "app-owner", state: json.RawMessage(`{"latestCollaborationMode":{"settings":{"model":"native","reasoning_effort":"high"}}}`)},
+		"reset": {owner: "app-owner", state: json.RawMessage(`{"latestThreadSettings":{"model":"native","effort":null},"latestReasoningEffort":"high"}`)},
+	}}
+	for _, tc := range []struct{ id, want string }{{"owner", "high"}, {"mode", "high"}, {"live", "high"}, {"stored", "high"}, {"other-model", ""}, {"missing", ""}, {"reset", ""}} {
+		t.Run(tc.id, func(t *testing.T) {
+			controls, err := p.ComposerControls(t.Context(), tc.id, "native")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, control := range controls {
+				if control.ID == "effort" {
+					if control.Selected != tc.want {
+						t.Fatalf("selected %q, want %q", control.Selected, tc.want)
+					}
+					return
+				}
+			}
+			t.Fatal("missing effort choices")
+		})
+	}
+}
+
+func TestProjectModelsReadsHostDefaultsWithoutAThread(t *testing.T) {
+	p := New(config.Config{DataDir: t.TempDir()}, "", events.New())
+	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
+		switch m.Method {
+		case "model/list":
+			return map[string]any{"data": []any{map[string]any{"model": "catalogue", "isDefault": true}, map[string]any{"model": "configured", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []any{map[string]any{"reasoningEffort": "low"}, map[string]any{"reasoningEffort": "high"}}}}}, nil
+		case "config/read":
+			cwd := stringValue(decodeObject(m.Params)["cwd"])
+			if cwd != "/fixture/project" {
+				t.Errorf("config/read cwd %q", cwd)
+			}
+			return map[string]any{"config": map[string]any{"model": "configured", "model_reasoning_effort": "high"}}, nil
+		default:
+			t.Errorf("unexpected native request %s", m.Method)
+			return nil, nil
+		}
+	})
+	models, err := p.ProjectModels(t.Context(), "/fixture/project")
+	if err != nil || len(models) != 2 || models[0].Default || !models[1].Default || models[1].Effort == nil || models[1].Effort.Selected != "high" {
+		t.Fatalf("project defaults %+v: %v", models, err)
 	}
 }

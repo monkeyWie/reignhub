@@ -28,7 +28,8 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 		},
 		Closed: func(c *Client) bool { return c.wire.ctx.Err() != nil },
 		Name:   (*Client).Path, Probe: func(ctx context.Context, c *Client) error {
-			return c.Call(ctx, control.Request{Method: "network"}, nil)
+			err := c.Call(ctx, control.Request{Method: "network"}, nil)
+			return control.PeerProbeError(err)
 		},
 		Select: func(ctx context.Context, c *Client, g uint64) error {
 			raw, _ := json.Marshal(g)

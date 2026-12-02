@@ -38,4 +38,4 @@ Test observable behavior, boundaries and failure-to-recovery transitions using t
 
 Run [scope-appropriate checks](validation.md), including race checks when lifecycle/concurrency changes. Report builds, fixtures and real vendor integration separately. Performance claims need version, platform, build, workload and measurement method. Finish checks before claiming success.
 
-Describe the concrete trigger, final behavior, evidence and limits. Update affected contracts and reusable failure knowledge in the same change. Publication requires explicit authorization.
+Describe the concrete trigger, final behavior, evidence and limits. Update affected contracts and their regression tests in the same change. Publication requires explicit authorization.

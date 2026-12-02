@@ -23,6 +23,8 @@ import (
 )
 
 type Options struct {
+	HostSignal        func(connected bool)         `json:"-"`
+	DirectoryChanged  func()                       `json:"-"`
 	AccountRemoved    func(client, binding string) `json:"-"`
 	directOnly        bool
 	logicalID         string

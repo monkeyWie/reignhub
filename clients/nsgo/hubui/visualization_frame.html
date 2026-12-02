@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://esm.sh https://persistent.oaistatic.com/plugins/visualize/; style-src 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.bunny.net; img-src data: blob: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; font-src data: https://fonts.gstatic.com https://fonts.bunny.net; frame-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+:root{color-scheme:__COLOR_SCHEME__;--background:Canvas;--foreground:CanvasText;--muted:color-mix(in srgb,CanvasText 7%,Canvas);--border:color-mix(in srgb,CanvasText 17%,Canvas);--muted-foreground:color-mix(in srgb,CanvasText 68%,Canvas);--card:var(--background);--card-foreground:var(--foreground);--primary:var(--foreground);--primary-foreground:var(--background);--accent:var(--muted);--accent-foreground:var(--foreground);--secondary:var(--muted);--font-size-base:14px;font:14px system-ui,sans-serif;color:CanvasText}
+*{box-sizing:border-box}body{margin:0}#visual-content{display:flow-root}.viz-dotted-background{background-image:radial-gradient(var(--border) .8px,transparent .8px);background-size:10px 10px}.card{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:12px;padding:12px}.viz-row,.viz-controls,.nav,.viz-carousel-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.viz-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px}.btn,.nav-link,.form-select,.form-control{font:inherit;color:inherit;background:Canvas;border:1px solid var(--border);padding:6px 10px;border-radius:7px}.btn-primary,.nav-link.active{background:var(--primary);color:var(--primary-foreground)}.text-muted{color:var(--muted-foreground)}.sr-only{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}[hidden]{display:none!important}
+</style>
+<script>
+window.openai = {
+  widgetState: null,
+  async setWidgetState(state) {
+    const data = JSON.stringify(state)
+    if (typeof data !== 'string' || new TextEncoder().encode(data).length > 16384) return
+    this.widgetState = state
+    parent.postMessage({widget: data}, '*')
+  }
+}
+addEventListener('message', event => {
+  if (event.source !== parent || typeof event.data?.restore !== 'string') return
+  const widgetState = JSON.parse(event.data.restore)
+  window.openai.widgetState = widgetState
+  window.dispatchEvent(new CustomEvent('openai:set_globals', {detail: {globals: {widgetState}}}))
+})
+</script>
+<div id="visual-content"><!--fragment--></div>
+<script>
+(() => {
+  const content = document.getElementById('visual-content')
+  for (const tabs of content.querySelectorAll('[role=tablist]')) {
+    const buttons = [...tabs.querySelectorAll('[role=tab]')]
+    for (const button of buttons) button.addEventListener('click', () => {
+      for (const item of buttons) {
+        const active = item === button
+        item.classList.toggle('active', active)
+        item.setAttribute('aria-selected', String(active))
+        const panel = document.getElementById(item.getAttribute('aria-controls'))
+        if (panel) panel.hidden = !active
+      }
+    })
+  }
+  for (const carousel of content.querySelectorAll('.viz-carousel')) {
+    const slides = [...carousel.children].filter(item => item.hasAttribute('data-variant'))
+    if (slides.length < 2) continue
+    const controls = document.createElement('div')
+    controls.className = 'viz-carousel-controls'
+    const selector = document.createElement('select')
+    selector.setAttribute('aria-label', carousel.getAttribute('aria-label') || 'Variants')
+    for (const slide of slides) selector.add(new Option(slide.dataset.variant))
+    selector.onchange = () => slides.forEach((slide,i) => {slide.hidden = i !== selector.selectedIndex})
+    controls.append(selector)
+    carousel.append(controls)
+  }
+  if (content.querySelector('[data-lucide]')) {
+    const script = document.createElement('script')
+    script.src = 'https://unpkg.com/lucide@1.17.0/dist/umd/lucide.js'
+    script.onload = () => window.lucide?.createIcons({attrs:{width:16,height:16}})
+    document.head.append(script)
+  }
+})()
+</script>

@@ -1,9 +1,11 @@
 package hubui
 
 import (
+	"cmp"
 	"encoding/json"
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,15 +15,50 @@ import (
 )
 
 const (
+	groupFlat    = "flat"
 	groupProject = "project"
 	groupDevice  = "device"
 	groupAgent   = "device-agent"
 )
 
+type projectSortOrder string
+
+const (
+	sortByActivity    projectSortOrder = "activity"
+	sortNewestCreated projectSortOrder = "newest"
+	sortOldestCreated projectSortOrder = "oldest"
+)
+
+func (o projectSortOrder) timestamp(ss Object) int64 {
+	if o == sortNewestCreated || o == sortOldestCreated {
+		return sessionCreated(ss)
+	}
+	return sessionRecency(ss)
+}
+
+// Unknown times stay last in either direction.
+func (o projectSortOrder) compareTime(a, b int64) int {
+	if a == 0 || b == 0 || o != sortOldestCreated {
+		return cmp.Compare(b, a)
+	}
+	return cmp.Compare(a, b)
+}
+
+func (o projectSortOrder) sortSessions(sessions []Object) {
+	slices.SortFunc(sessions, func(a, b Object) int {
+		if order := o.compareTime(o.timestamp(a), o.timestamp(b)); order != 0 {
+			return order
+		}
+		return strings.Compare(sessionIdentity(a), sessionIdentity(b))
+	})
+}
+
 type sidebarPreferences struct {
+	Sort              projectSortOrder `json:"sort,omitempty"`
 	Hidden            bool             `json:"hidden,omitempty"`
 	Unread            map[string]bool  `json:"unread,omitempty"`
-	Grouping          string           `json:"grouping"`
+	View              string           `json:"view,omitempty"`
+	Grouping          string           `json:"grouping,omitempty"`
 	Pinned            map[string]int64 `json:"pinned"`
 	Collapsed         map[string]bool  `json:"collapsed"`
 	Removed           map[string]bool  `json:"removed,omitempty"`
@@ -29,17 +66,23 @@ type sidebarPreferences struct {
 }
 
 func (s *State) loadSidebarPreferences() {
-	s.grouping = groupProject
+	s.grouping = groupFlat
+	s.projectSort = sortByActivity
 	s.pinned = map[string]int64{}
 	s.unreadSessions = map[string]bool{}
 	s.sessionActivity = map[string]string{}
 	var p sidebarPreferences
 	if raw, ok := s.cx.Storage().GetItem("session-sidebar"); ok && json.Unmarshal([]byte(raw), &p) == nil {
 		s.sidebarHidden.Set(p.Hidden)
+		if p.Sort == sortNewestCreated || p.Sort == sortOldestCreated {
+			s.projectSort = p.Sort
+		}
 		if p.Unread != nil {
 			s.unreadSessions = p.Unread
 		}
-		if p.Grouping == groupProject || p.Grouping == groupDevice || p.Grouping == groupAgent {
+		if validListView(p.View) {
+			s.grouping = p.View
+		} else if p.Grouping == groupDevice || p.Grouping == groupAgent {
 			s.grouping = p.Grouping
 		}
 		if p.Pinned != nil {
@@ -51,13 +94,13 @@ func (s *State) loadSidebarPreferences() {
 			s.collapsed = p.Collapsed
 		}
 	}
-	// Pinned and Recent start expanded on each launch; manual collapse lasts for
-	// the current controller lifetime.
+	// Older clients persisted disclosure states for the former section headings.
+	delete(s.collapsed, "section:all")
 	delete(s.collapsed, "section:pinned")
 	delete(s.collapsed, "section:recent")
 }
 func (s *State) saveSidebarPreferences() {
-	raw, err := json.Marshal(sidebarPreferences{Hidden: s.sidebarHidden.GetUntracked(), Unread: s.unreadSessions, Grouping: s.grouping, Pinned: s.pinned, Collapsed: s.collapsed, Removed: s.removedSessions, UncertainRemovals: s.uncertainRemovals})
+	raw, err := json.Marshal(sidebarPreferences{Sort: s.projectSort, Hidden: s.sidebarHidden.GetUntracked(), Unread: s.unreadSessions, View: s.grouping, Pinned: s.pinned, Collapsed: s.collapsed, Removed: s.removedSessions, UncertainRemovals: s.uncertainRemovals})
 	if err == nil {
 		err = s.cx.Storage().SetItem("session-sidebar", string(raw))
 	}
@@ -67,8 +110,12 @@ func (s *State) saveSidebarPreferences() {
 	s.catalogueVersion++
 	s.changed()
 }
+func validListView(value string) bool {
+	return value == groupFlat || value == groupProject || value == groupDevice || value == groupAgent
+}
+
 func (s *State) setGrouping(value string) {
-	if value != groupProject && value != groupDevice && value != groupAgent {
+	if !validListView(value) {
 		return
 	}
 	s.grouping = value
@@ -87,7 +134,6 @@ func (s *State) togglePinned(session Object) {
 		delete(s.pinned, key)
 	} else {
 		s.pinned[key] = time.Now().UnixMilli()
-		delete(s.collapsed, "section:pinned")
 	}
 	s.saveSidebarPreferences()
 }
@@ -176,10 +222,7 @@ func (s *State) sessionActive(session Object) bool {
 	if target == "" {
 		target = s.target
 	}
-	if !s.connectionReady(target) {
-		return false
-	}
-	return true
+	return s.connectionReady(target) && s.sessionActivity[sessionIdentity(session)] == "running"
 }
 
 type sessionTreeNode struct {
@@ -187,7 +230,7 @@ type sessionTreeNode struct {
 	Sessions                                          []Object
 	Children                                          []*sessionTreeNode
 	childrenByKey                                     map[string]*sessionTreeNode
-	Created                                           int64
+	SortTime                                          int64
 	Count                                             int
 	named                                             bool
 	Unread                                            bool
@@ -199,7 +242,7 @@ type sessionTreeNode struct {
 func (s *State) sessionTree(sessions []Object) []*sessionTreeNode {
 	root := &sessionTreeNode{}
 	for _, ss := range sessions {
-		target, p := str(ss, "deviceId"), str(ss, "providerId")
+		target, p := str(ss, "deviceId"), s.sessionAgent(ss)
 		dir := projectDirectory(ss)
 		project := sessionProjectKey(ss)
 		levels := []sessionTreeNode{}
@@ -236,7 +279,7 @@ func (s *State) sessionTree(sessions []Object) []*sessionTreeNode {
 				found.Repositories, found.Directories = appendProjectDetails(found.Repositories, found.Directories, ss)
 			}
 			found.Unread = found.Unread || s.sessionUnread(ss)
-			found.Created = max(found.Created, sessionCreated(ss))
+			found.SortTime = max(found.SortTime, s.projectSort.timestamp(ss))
 			if found.Provider != p {
 				found.Provider = ""
 			}
@@ -252,10 +295,11 @@ func (s *State) sessionTree(sessions []Object) []*sessionTreeNode {
 	var order func(*sessionTreeNode)
 	order = func(node *sessionTreeNode) {
 		node.childrenByKey = nil
+		s.projectSort.sortSessions(node.Sessions)
 		sort.Slice(node.Children, func(i, j int) bool {
 			a, b := node.Children[i], node.Children[j]
-			if a.Created != b.Created {
-				return a.Created > b.Created
+			if order := s.projectSort.compareTime(a.SortTime, b.SortTime); order != 0 {
+				return order < 0
 			}
 			if a.Title != b.Title {
 				return a.Title < b.Title
@@ -273,7 +317,7 @@ func (s *State) sessionTree(sessions []Object) []*sessionTreeNode {
 type directoryRow struct {
 	ID, Title, Path, Group, Kind, Section, Target, Provider, Project string
 	Session                                                          Object
-	Header, More                                                     bool
+	Header, More, AfterPins                                          bool
 	Unread                                                           bool
 	Depth, Count                                                     int
 	Active                                                           int
@@ -281,34 +325,52 @@ type directoryRow struct {
 	Directories                                                      []groupDirectory
 }
 
-func (s *State) directoryRows() []directoryRow {
+func (s *State) sessionWorking(ss Object) bool {
+	return !sessionWaiting(ss) && s.sessionActive(ss)
+}
+
+func (s *State) sidebarProjectSessions() []Object {
+	return slices.DeleteFunc(s.filteredSessions(), func(ss Object) bool { return s.pinned[sessionIdentity(ss)] != 0 })
+}
+
+type sidebarRows struct {
+	browse, working []directoryRow
+}
+
+func sessionDirectoryRow(section string, ss Object, depth int) directoryRow {
+	return directoryRow{ID: section + ":" + sessionIdentity(ss), Title: str(ss, "title"), Path: str(ss, "cwd"), Session: ss, Section: section, Depth: depth}
+}
+
+func (s *State) directoryRows() sidebarRows {
 	s.read()
-	sessions := s.sessionsMatching(sessionFilters{})
-	// A completely empty directory has one shared onboarding/loading/filter
-	// state. Section placeholders only explain empty subsets of existing data.
+	sessions := s.filteredSessions()
+	var result sidebarRows
 	if len(sessions) == 0 {
-		return nil
-	}
-	rows := []directoryRow{}
-	pinned, projects, recent := []Object{}, []Object{}, []Object{}
-	hasPins := false
-	for _, ss := range sessions {
-		hasPins = hasPins || s.pinned[sessionIdentity(ss)] != 0
-	}
-	for _, ss := range s.sessionsMatching(s.pinnedFilters) {
-		if s.pinned[sessionIdentity(ss)] != 0 {
-			pinned = append(pinned, ss)
+		if strings.TrimSpace(s.sessionSearch) != "" {
+			result.browse = []directoryRow{{ID: "search-empty", Kind: "empty", Title: locales.For(s.cx).NoSessionSearchResults()}}
+		} else if s.filters.count() > 0 {
+			result.browse = []directoryRow{{ID: "all-filter-empty", Kind: "empty", Title: locales.For(s.cx).NoFilterMatches()}}
 		}
+		return result
 	}
-	for _, ss := range s.filteredSessions() {
-		if s.pinned[sessionIdentity(ss)] == 0 {
+	var rows []directoryRow
+	var pinned, working, projects []Object
+	for _, ss := range sessions {
+		running := s.sessionWorking(ss)
+		if running {
+			working = append(working, ss)
+		}
+		if s.pinned[sessionIdentity(ss)] != 0 {
+			if !running {
+				pinned = append(pinned, ss)
+			}
+		} else if !running || s.grouping != groupFlat {
 			projects = append(projects, ss)
 		}
 	}
-	for _, ss := range s.sessionsMatching(s.recentFilters) {
-		if s.pinned[sessionIdentity(ss)] == 0 {
-			recent = append(recent, ss)
-		}
+	sortByActivity.sortSessions(working)
+	for _, ss := range working {
+		result.working = append(result.working, sessionDirectoryRow("working", ss, 0))
 	}
 	sort.Slice(pinned, func(i, j int) bool {
 		a, b := s.pinned[sessionIdentity(pinned[i])], s.pinned[sessionIdentity(pinned[j])]
@@ -317,71 +379,37 @@ func (s *State) directoryRows() []directoryRow {
 		}
 		return sessionIdentity(pinned[i]) < sessionIdentity(pinned[j])
 	})
-	sort.Slice(recent, func(i, j int) bool {
-		a, b := sessionRecency(recent[i]), sessionRecency(recent[j])
-		if a != b {
-			return a > b
-		}
-		return sessionIdentity(recent[i]) < sessionIdentity(recent[j])
-	})
-	addSession := func(section string, ss Object, depth int) {
-		rows = append(rows, directoryRow{ID: section + ":" + sessionIdentity(ss), Title: str(ss, "title"), Path: str(ss, "cwd"), Session: ss, Section: section, Depth: depth})
+	for _, ss := range pinned {
+		rows = append(rows, sessionDirectoryRow("pinned", ss, 0))
 	}
-	if hasPins {
-		rows = append(rows, directoryRow{ID: "section:pinned", Title: locales.For(s.cx).PinnedSessions(), Kind: "section", Section: "pinned", Count: len(pinned), Header: true, Unread: s.anySessionUnread(pinned)})
-		if !s.collapsed["section:pinned"] {
-			if s.pinnedFilters.count() > 0 {
-				rows = append(rows, directoryRow{ID: "filters:pinned", Kind: "filters", Section: "pinned", Header: true})
-			}
-			for _, ss := range pinned {
-				addSession("pinned", ss, 0)
-			}
+	if s.grouping == groupFlat {
+		s.projectSort.sortSessions(projects)
+		for _, ss := range projects {
+			rows = append(rows, sessionDirectoryRow("all", ss, 0))
 		}
-	}
-	rows = append(rows, directoryRow{ID: "section:all", Title: locales.For(s.cx).Projects(), Kind: "section", Section: "all", Count: len(projects), Header: true, Unread: s.anySessionUnread(projects)})
-	var walk func([]*sessionTreeNode, int)
-	walk = func(nodes []*sessionTreeNode, depth int) {
-		for _, node := range nodes {
-			rows = append(rows, directoryRow{ID: "tree:" + node.Key, Group: node.Key, Title: node.Title, Path: node.Path, Target: node.Target, Provider: node.Provider, Project: node.Project, Kind: node.Kind, Count: node.Count, Depth: depth, Header: true, Unread: node.Unread, Active: node.Active, Repositories: node.Repositories, Directories: node.Directories})
-			if s.collapsed[node.Key] {
-				continue
+	} else {
+		var walk func([]*sessionTreeNode, int)
+		walk = func(nodes []*sessionTreeNode, depth int) {
+			for _, node := range nodes {
+				rows = append(rows, directoryRow{ID: "tree:" + node.Key, Group: node.Key, Title: node.Title, Path: node.Path, Target: node.Target, Provider: node.Provider, Project: node.Project, Kind: node.Kind, Count: node.Count, Depth: depth, Header: true, Unread: node.Unread, Active: node.Active, Repositories: node.Repositories, Directories: node.Directories})
+				if s.collapsed[node.Key] {
+					continue
+				}
+				walk(node.Children, depth+1)
+				for _, ss := range node.Sessions {
+					if !s.sessionWorking(ss) {
+						rows = append(rows, sessionDirectoryRow("all", ss, depth+1))
+					}
+				}
 			}
-			walk(node.Children, depth+1)
-			for _, ss := range node.Sessions {
-				addSession("all", ss, depth+1)
-			}
-		}
-	}
-	if !s.collapsed["section:all"] {
-		if s.filters.count() > 0 {
-			rows = append(rows, directoryRow{ID: "filters:all", Kind: "filters", Section: "all", Header: true})
-		}
-		if len(projects) == 0 && s.filters.count() == 0 {
-			title := locales.For(s.cx).NoProjectSessions()
-			if hasPins {
-				title = locales.For(s.cx).AllSessionsPinned()
-			}
-			rows = append(rows, directoryRow{ID: "empty:projects", Kind: "empty", Section: "all", Header: true, Title: title})
 		}
 		walk(s.sessionTree(projects), 0)
 	}
-	rows = append(rows, directoryRow{ID: "section:recent", Title: locales.For(s.cx).RecentSessions(), Kind: "section", Section: "recent", Count: len(recent), Header: true, Unread: s.anySessionUnread(recent)})
-	if !s.collapsed["section:recent"] {
-		if s.recentFilters.count() > 0 {
-			rows = append(rows, directoryRow{ID: "filters:recent", Kind: "filters", Section: "recent", Header: true})
-		}
-		if len(recent) == 0 && s.recentFilters.count() == 0 {
-			title := locales.For(s.cx).NoRecentSessions()
-			if hasPins {
-				title = locales.For(s.cx).AllSessionsPinned()
-			}
-			rows = append(rows, directoryRow{ID: "empty:recent", Kind: "empty", Section: "recent", Header: true, Title: title})
-		}
-		for _, ss := range recent {
-			addSession("recent", ss, 0)
-		}
+	if len(pinned) > 0 && len(rows) > len(pinned) {
+		rows[len(pinned)].AfterPins = true
 	}
-	return rows
+	result.browse = rows
+	return result
 }
 
 func sessionWaiting(session Object) bool {
@@ -411,7 +439,7 @@ func (s *State) updateSelectedSummary() {
 					continue
 				}
 				// Cached history can arrive after current owner discovery.
-				if k != "deviceId" && k != "codexOwnerUnreachable" {
+				if k != "deviceId" && k != "codexOwnerUnreachable" && k != "codexOwnerCheckPending" {
 					next[k] = v
 				}
 			}
@@ -431,8 +459,8 @@ func (s *State) updateSelectedSummary() {
 				next["activeTurnId"] = ""
 			}
 		}
+		s.observeSessionActivity(s.target, []Object{next})
 		if !reflect.DeepEqual(next, row) {
-			s.observeSessionActivity(s.target, []Object{next})
 			w.sessions = append([]Object(nil), w.sessions...)
 			w.sessions[i] = next
 			s.workspaces[s.target] = w

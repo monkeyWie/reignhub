@@ -8,6 +8,26 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func TestAndroidTranscriptScrollbarLeavesMessagesExposed(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return RootWithAPI(cx, newDemoAPI(), true)
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	openDemoChat(t, app)
+	list := app.Find("id:chat-message-list")
+	// Android long-press selection walks the frontmost native child even
+	// when its pointer policy lets taps through. Only the rail may overlap.
+	for _, sibling := range list.Parent.Children {
+		if sibling.Props.Label == "垂直滚动条" {
+			rail, viewport := sibling.Frame, list.Frame
+			if rail.Size.Width != 8 || rail.Origin.X != viewport.Origin.X+viewport.Size.Width-rail.Size.Width || rail.Size.Height != viewport.Size.Height {
+				t.Fatalf("scrollbar overlaps the reading area: rail=%v list=%v", rail, viewport)
+			}
+			return
+		}
+	}
+	t.Fatal("missing edge scrollbar beside the transcript")
+}
+
 func TestScrollbarsOnlyAppearWhileScrolling(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())

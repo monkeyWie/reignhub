@@ -11,7 +11,6 @@ This is the shared reference for contributors and coding agents. [AGENTS.md](../
 | Appearance, feedback, scrolling, responsive layout | [Frontend design](frontend-design.md) | `clients/nsgo/hubui`, `apps/site`                       |
 | Naming, errors, concurrency, platform code         | [Code standards](code-standards.md)   | Both Go modules and the TypeScript workspace            |
 | Commands, fixtures, verification limits            | [Validation](validation.md)           | `.github/workflows`, `scripts/ci`                       |
-| Connection, authorization, history and UI failures | [Troubleshooting](troubleshooting.md) | `internal/host`, `internal/remote`, `hubui`             |
 | Cross-cutting choices and their rationale          | [Decisions](decisions.md)             | Links to the affected contracts                         |
 
 ## Focused references
@@ -27,11 +26,9 @@ This is the shared reference for contributors and coding agents. [AGENTS.md](../
 
 Keep each rule in one owning page and link to it. Read the source before treating a document as implementation evidence. Update the reference in the same change when responsibilities, interfaces, state transitions, runtime paths or failure behavior change. Internal refactors that preserve these contracts do not require ceremonial documentation edits.
 
-A subsystem reference should identify responsibilities and boundaries, sources of truth, main runtime paths, important state transitions, failure/recovery behavior and verification entry points. Link files and symbols instead of duplicating changing code. Keep global instructions short; field formulas, Agent ownership rules and individual bug histories belong in focused references.
+A subsystem reference should identify responsibilities and boundaries, sources of truth, main runtime paths, important state transitions, failure/recovery behavior and verification entry points. Link files and symbols instead of duplicating changing code. Keep reusable regression tests beside the code they exercise. Refer to [AGENTS.md](../../AGENTS.md#working-and-finishing) for what belongs in Git.
 
-Standards describe required behavior; they do not certify that every platform already meets it. Mark observations, known gaps and proposals explicitly. Dated `docs/research` reports are evidence for their stated scenario, not automatic product commitments. Do not preserve abandoned prototype entry points or compatibility layers.
-
-Record recurring failure causes and the checks that would catch them in [troubleshooting](troubleshooting.md). Record cross-cutting choices in [decisions](decisions.md). Use temporary identities, example domains and redacted diagnostics; never copy private transcripts or device secrets into the knowledge base.
+Document current cross-cutting choices in [decisions](decisions.md). Keep private transcripts and device secrets out of repository examples.
 
 ## Review and handoff
 

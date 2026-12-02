@@ -81,7 +81,7 @@ func (s *State) watchComposerControls(cx *core.Scope) {
 	}
 	request := core.NewMemo(cx, func() query {
 		s.read()
-		return query{s.key() == key && s.connected() && s.agentCapability("composerSettings"), s.model, s.composerControlsRevision}
+		return query{s.projectDraft(s.selected) == nil && s.key() == key && s.connected() && s.agentCapability("composerSettings"), s.model, s.composerControlsRevision}
 	})
 	cx.Effect(func() {
 		q := request.Get()
@@ -151,6 +151,15 @@ func isFullAccess(agent, control, value string, choice Object) bool {
 func (s *State) applyComposerChoice(control, value string) {
 	choice, selected := s.composerChoice(control, value)
 	if choice == nil || selected == value {
+		return
+	}
+	if d := s.projectDraft(s.selected); d != nil {
+		if effortControl(s.composerControl(control)) && s.pendingSend() == "" && !d.Creating {
+			d.Effort = value
+			s.updateProjectEffort(d)
+			s.saveProjectDrafts()
+			s.changed()
+		}
 		return
 	}
 	agent := str(s.selected, "providerId")
@@ -277,16 +286,28 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 					if fullSelected {
 						title = locales.For(cx).FullAccessLabel()
 					}
+					permission := id == "permission" || len(fullIDs) != 0 || fullSelected
 					if len(options) == 0 || !canEdit || !idleTurn && id != "permission" {
-						caption := singleLine(cx, func() string { return title }, 12, true)
-						if fullSelected {
-							caption.StyleFunc = ui.Colored(func() core.Color { return cx.Palette().Warning })
+						if permission {
+							ink := func() core.Color {
+								if fullSelected {
+									return cx.Palette().Warning
+								}
+								return palette(cx).mutedText
+							}
+							if s.narrowLayout() {
+								pickers = append(pickers, core.View{Role: core.RoleImage, Label: title, Tooltip: tooltipCard(cx, label(cx, title, 12, false)), Style: compactPermissionStyle(), Children: []core.Node{permissionGlyph(20, ink)}})
+							} else {
+								pickers = append(pickers, row(permissionGlyph(16, ink), ui.Text(title, 12, ui.Regular, ink)))
+							}
+							continue
 						}
+						caption := singleLine(cx, func() string { return title }, 12, true)
 						pickers = append(pickers, caption)
 						continue
 					}
-					if id == "permission" || len(fullIDs) != 0 || fullSelected {
-						pickers = append(pickers, permissionPicker(cx, id, title, selected, options, fullIDs, fullSelected, func(value string) { s.applyComposerChoice(id, value) }))
+					if permission {
+						pickers = append(pickers, permissionPicker(cx, id, title, selected, options, fullIDs, fullSelected, s.narrowLayout(), func(value string) { s.applyComposerChoice(id, value) }))
 						continue
 					}
 					pickers = append(pickers, chat.Picker{TestID: "composer-setting-" + id, Label: func() string { return title }, Selected: func() string { return selected }, Options: options, Width: min(320, cx.Env().Window().Width-32), OnChange: func(v string) { s.applyComposerChoice(id, v) }})

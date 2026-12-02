@@ -4,7 +4,6 @@ package system
 
 import (
 	"context"
-	"errors"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
@@ -19,8 +18,4 @@ func bundledCLIPaths(string) []string                        { return nil }
 
 func Discover(context.Context, string) ([]provider.Instance, error) {
 	return []provider.Instance{}, nil
-}
-
-func ConnectDesktop(context.Context, string, string, []provider.Instance, bool) error {
-	return errors.New(DesktopUnsupportedReason)
 }

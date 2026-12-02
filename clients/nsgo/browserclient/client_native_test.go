@@ -11,6 +11,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/remote"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,7 +24,7 @@ type fixtureProvider struct {
 }
 
 func (*fixtureProvider) Status(context.Context) provider.Status {
-	return provider.Status{ID: "fixture", State: "ready"}
+	return provider.Status{ID: "fixture", State: "ready", Capabilities: provider.Capabilities{Create: true}}
 }
 func (*fixtureProvider) Sessions(context.Context, string) (provider.SessionPage, error) {
 	return provider.SessionPage{Sessions: []provider.Session{{ID: "fixture-session", Preview: strings.Repeat("跨端消息🙂", 20000)}}}, nil
@@ -67,6 +68,19 @@ func TestHostEncryptedInterop(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer c.Close()
+	root := t.TempDir()
+	if _, err := c.Call(ctx, Object{"method": "directory.create", "provider": "fixture", "params": Object{"path": root, "name": "workspace"}}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := c.Call(ctx, Object{"method": "directory.list", "provider": "fixture", "params": Object{"path": root}, "fresh": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := list.(map[string]any)
+	dirs := page["folders"].([]any)
+	if page["path"] != root || len(dirs) != 1 || dirs[0].(map[string]any)["path"] != filepath.Join(root, "workspace") {
+		t.Fatal("remote folder did not round-trip", page)
+	}
 	for range 2 {
 		v, e := c.Call(ctx, Object{"method": "sessions", "provider": "fixture"})
 		if e != nil {

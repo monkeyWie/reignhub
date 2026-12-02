@@ -12,26 +12,18 @@ entries from old cached directories; the unified route lists native history.
 They never redirect an old route's writes or infer ownership from creation source.
 The retired ID remains reserved against custom Provider collisions.
 
-Installation can be a desktop App or a Codex executable. Enabled automatic setup
-attempts the existing IPC service without requiring a desktop App process;
-IPC readiness requires healthy IPC and private reader connections. On Windows
-and macOS, a local desktop action can select a shared WebSocket backend when
-IPC cannot reach the owner. App, CLI and VS Code source metadata stays available,
-but the current IPC owner decides routing.
-Availability depends on that owner's IPC support, not merely shared history.
-The private `codex app-server --listen stdio://` reader/executor remains necessary
-for history, models and new sessions; removing the independent CLI integration
-does not remove this executable dependency. Local support is selected at compile
-time for desktop Unix and Windows; desktop App detection is not the support gate.
-On systems without the desktop App, a compatible IPC service and executable must
-already be available. Mobile/browser clients remain remote controllers.
+The host connects to its private socket under the Hub data directory using the official `codex app-server proxy --sock` transport. When there is no usable listener it launches an independent `codex app-server --listen unix://PATH` using the installed CLI or the executable bundled with the desktop App. Codex manages socket ownership and stale rendezvous files. Versions without the socket and proxy commands use a process-bound stdio backend. This connection provides history, models, new sessions and execution for unlocked threads. The Provider also connects to the local IPC service when available. Desktop Unix and Windows support local execution. Mobile and browser clients use the paired host.
 
 ## Runtime paths
 
 - New threads inherit the controlled host's local desktop permission selection at creation. The host reads the active account's persisted selection from the desktop state store and supplies it to `thread/start`. With server defaults or custom configured permissions, Codex resolves the workspace configuration. Subsequent sends use the thread's effective policy. For unloaded threads without a live permission snapshot, the selected thread's read-only state index can identify full access or restricted access with on-request approval. Restricted policies without reviewer metadata have no preselected preset. On writable Codex sessions, permission changes are available during an active turn with the same confirmation for full access. An IPC follower prefers the current owner's permission snapshot over older thread settings.
 - Existing Codex-owned sessions: discover the local IPC owner and follow its snapshots/patches. Send, append, stop and approval operations go to that owner.
-- Reads and new sessions: use the private app-server where required. ReignHub-owned sessions publish follower state to the App. Shutting down this executor can interrupt its tasks; lock release does not guarantee seamless continuation in the App.
+- Reads and new sessions: use the private app-server where required. ReignHub-owned sessions publish follower state to the App. Closing Hub releases its client connection. A socket-backed executor keeps running its turns. After reconnect, the private server’s `thread/loaded/list` identifies its live sessions for resubscription. A replacement server recovers persisted history. The Hub never resubmits an interrupted turn.
 - Creation source, current owner and IPC schema version are separate facts. An owner lookup timeout is a definite pre-submit failure if the thread is held. For an unlocked thread, the official server can resume the same ID and must acquire its own writer lock before any turn is sent. An uncertain write is never replayed through a different backend.
+
+During a short private transport reconnect, creation, composer changes and message submission can wait up to ten seconds for the host's connection before dispatch. A canceled history request releases its response waiter while a frame already being written finishes under the connection's own deadline.
+
+An idle thread on the private server can survive a disconnect before it has any turns. On affected Codex versions, the resume listener attaches before turn-list hydration reports `list_turns is not supported yet`. ReignHub verifies the private server's loaded ID and the matching metadata-only rollout before using this subscription. A missing rollout on first resume can be flushed with a full read before subscribing. Materialized history and unknown outcomes retain their normal error handling.
 
 See [IPC routing](ipc.go), [owner publishing](ipc_owner.go) and [runtime composition](runtime.go).
 
@@ -91,19 +83,15 @@ questions from the latest in-progress/completed turn into optional forms. An
 accepted user/steering reply resolves the matching IDs; unacknowledged steering
 does not. A newer turn expires old prompts.
 
-IPC followers read questions from the owning App state. On the shared
-WebSocket backend a question item signals the controller to refresh approvals.
+IPC followers read questions from the owning App state. On the private backend a question item signals the controller to refresh approvals.
 The scoped approval read requests only the latest turn, coalesces duplicate
 reads for the same session and retains existing requests if the read fails.
 
 Async submissions serialize `[{ questionItemId, question, answer }]` inside
 `<send_user_message_question_reply>` and its closing tag. They use the captured
 owner's ordinary steer/new-turn route with normalized text input. IPC also
-supplies composer restore context. The shared backend rechecks the latest
-question set and uses the captured WebSocket connection for submission. Skip dismisses
-the form in ReignHub's Provider lifetime and sends no Agent message; omitted
-answers in a partial submission are also dismissed. This dismissal is not a
-persisted Codex App preference and can reappear after a Provider restart.
+supplies composer restore context. The private backend rechecks the latest
+question set and uses the captured stdio connection for submission. Skip saves a dismissal on the controlled device without sending an Agent message. A partial submission also dismisses omitted answers after acceptance. ReignHub stores only a digest of the thread, turn, item and original question set. Reopening the host or switching between IPC and the private backend honors the same dismissal. The optional form carries its transcript item ID for chronological placement.
 
 Claim each form once. Keep it visible while the write is in flight so polling
 does not discard a draft on rejection. Definite pre-write rejection permits an
@@ -168,14 +156,8 @@ without operating real Agent conversations.
 When the broker answers but cannot reach a locked thread's owner, directory
 and selected-session reads retry owner discovery once within their existing
 budget. If both attempts fail and the writer is still held, the session carries
-`codexOwnerUnreachable` in its directory and history metadata. Its watch/probe
-reports a read failure. A rejected write can also establish this state before
-submission. The host retains up to 128 affected session IDs and exposes the
-desktop restart action while any remain. A fresh owner snapshot, observed lock
-release or adoption by the local executor clears that session's warning.
-The shared WebSocket route tracks its desktop handshake independently and
-requires a connected desktop for a recovery probe. These fields travel inside
-the encrypted controller RPC.
+`codexOwnerUnreachable` in its directory and history metadata. An inconclusive directory check carries `codexOwnerCheckPending` while the next refresh retries. Controllers wait for live directory evidence before showing the lock or enabling submission. Its watch/probe reports a read failure for an unreachable owner. A rejected write can also establish this state before
+submission. The host tracks up to 128 affected session IDs. When IPC is absent, a held writer also marks the thread read-only. Fresh owner contact, lock release or adoption by the private backend clears the warning. These fields travel inside the encrypted controller RPC.
 
 A valid replay cursor does not prove that its upstream follower still exists.
 Watch/probe restores missing or broken followers independently of replay-window
@@ -311,71 +293,14 @@ Package discovery uses the current user's registered package names and Win32
 Process discovery uses Toolhelp and process handles; it launches no PowerShell or
 process-listing command. Private stdio backends use
 the shared `system.HideConsole` Windows adapter (`CREATE_NO_WINDOW` + `HideWindow`).
-Automatic setup only attaches to an existing IPC owner or reconnects to an
-already configured shared backend.
 
-### Desktop WebSocket fallback
+### Private app-server fallback
 
-The local Agent list exposes Start Codex or Restart Codex on Windows and
-macOS when IPC setup fails, an existing router cannot reach a held thread,
-or the shared backend needs the desktop to relaunch. The action is hidden
-while the shared WebSocket connection is healthy.
-Other sessions remain available while recovery is offered. Restart validates
-the approved process generations and accepts those that have already exited.
-Closing the last window on Windows leaves Codex running in the tray. The Windows
-restart dialog discloses that confirming will forcibly stop Codex. ReignHub
-validates the approved main processes by executable path and creation time and
-retains their Win32 handles for termination and a bounded wait. Discovery filters
-out Electron helper processes. If a new main process appears before launch,
-ReignHub asks the user to refresh and confirm again.
-macOS uses NSRunningApplication and NSWorkspace to discover, quit, and
-launch the app. Both platforms supply the WebSocket override through the
-new process environment. Only the local desktop can use host.activate.
+The private backend remains available when IPC is absent or disconnects. ReignHub retries IPC in the background and routes new requests to a reachable owner as soon as it reconnects. It checks the thread writer lock before resuming an unowned session for a write. Listing uses the private server’s live status for its own loaded threads. Opening one after reconnect subscribes to its existing runtime with `thread/resume`. Other reads and watches keep their normal owner checks. A failed write with an unknown outcome is not replayed.
 
-ReignHub and Codex App initialize independent JSON-RPC connections over one
-loopback listener to a single official app-server. ReignHub supplies bearer
-authentication to the upstream server. The desktop URL contains a random
-per-launch credential because the desktop override supplies a URL without
-auth headers. The listener rejects browser Origins and unrecognized paths.
-Neither the URL nor credentials appear in status, logs or diagnostics.
-The provider reports connected after forwarding a successful response to the
-desktop's initialize request for the current launch. Desktop versions can
-proceed with requests without sending an `initialized` notification.
+The locked composer continues reconciling saved messages on the existing watch retry schedule. Retry probes the existing session without submitting input. Creating a branch calls `thread/fork` with the source ID and registers the new ID with the private backend. Its IPC projection loads the inherited turns on demand.
 
-The shared connection handles reads, new sessions, sends, interruption and
-server requests delivered to the ReignHub connection. Watches subscribe to
-loaded threads on that server. The original IPC route remains preferred
-before the explicit switch. The two servers do not transfer an active turn.
-Failed or ambiguous writes are never replayed on another connection.
-Restarting Codex while the shared backend is healthy reuses that backend.
-ReignHub reconnects to the same server after a transient local transport loss.
-A detached local bridge owns the official app-server and the desktop listener.
-On Windows the bridge uses a separate process group and a hidden console
-configuration that preserves the startup pipes. The bridge reports a bounded
-startup result with a known failure stage through the private pipe. The
-provider only starts or restarts Codex App after the backend has initialized.
-Closing ReignHub releases its RPC connection. Codex App can continue using
-its existing connection. On startup the provider tries the last working transport first. A saved WebSocket
-record allows the desktop a short window to complete a reconnect before IPC
-is attempted. A successful fallback becomes the preferred transport on the next
-start. On Windows new bridge processes run from a private copy outside the
-installation directory so a GUI upgrade can leave the shared server running. It verifies the
-bridge TLS key before sending its bearer token and reattaches only when the
-bridge confirms a connected desktop. A surviving bridge with no desktop
-leaves IPC available for a normally launched App. After both clients
-disconnect for one minute the bridge exits and
-reaps the backend. A terminated backend requires a new desktop launch.
-
-The opt-in TestSharedCodexServerWithBundledCLI uses a temporary Codex home
-and a compatible executable supplied through REIGNHUB_TEST_SHARED_CODEX_CLI.
-It verifies authentication, independent initialization, shared thread reads
-and readiness after a replacement desktop connects without an `initialized`
-notification. TestSharedDesktopSurvivesHubRestart keeps an isolated desktop connected
-while a provider closes, creates an ephemeral thread and reads it from a fresh provider. Windows restart tests exercise process generation validation and
-termination against a disposable child. Windows Store launch requires
-validation with the desktop App.
-The local fallback uses the existing encrypted endpoint and local activation
-contracts. Go service and Cloudflare Worker forwarding require no changes.
+Startup ignores shared WebSocket endpoint records from older versions. An already running desktop keeps its current process and backend until the user quits it normally. Quitting ReignHub closes its proxy and IPC connections. The socket-backed private app-server continues independently. A stdio-only backend exits when its input closes.
 
 Windows fixtures cover restricted named-pipe data exchange and a console-less
 child with redirected IO/cancellation. [Pipe fixtures](../codexipc/local_windows_test.go)
@@ -440,7 +365,7 @@ The same bundle also uses a separate app-server queue. [queue_server.go](queue_s
 reads `thread/queue/list` without resuming or acquiring the thread, with a 300 ms
 budget, at most four pages, and cursor-cycle/size/identity checks. Only explicit
 method-not-found means this source is unsupported/empty; failures remain unknown.
-Shared WebSocket sessions reconcile the same staging files and server queue on
+Private sessions reconcile the same staging files and server queue on
 the latest history page. A queue-change notification requests a fresh snapshot
 for the affected session. The controller clears cached entries on a confirmed
 empty queue or a completed snapshot without queue support. Partial history
@@ -477,8 +402,12 @@ no changes in Go relay, Worker room or public service TS types.
 
 ## File links
 
-Markdown file references are exported only from the session workspace or the Hub
-attachment directory, through the existing scoped attachment store. References with source lines or line anchors remain in the message text. The
+The scoped attachment store exports Markdown file references from the session
+workspace and Hub attachment directory. For an assistant link to an artifact in
+another Git checkout, the same turn must already contain a successful execution
+whose owner-reported working directory contains the file and whose output
+identifies its full path. This evidence stays on the host, including when the UI
+pages the tool row separately. Files are opened within the validated directory. References with source lines or line anchors remain in the message text. The
 provider skips attachment export for them. For downloadable links, preserve the
 original destination as `Attachment.Source`.
 The controller reveals local files through NSGo's file-manager API and downloads
@@ -488,4 +417,4 @@ Go/Worker service endpoints or encrypted relay behavior. Isolated attachment and
 controller link tests cover path decoding, location suffixes, remote routing,
 missing files and actual downloaded bytes.
 
-When a shared server rejects resume for missing rollout history, ReignHub can send the first input on the original ID only after the same server confirms that exact thread is idle and its history is still unmaterialized. The watch subscribes once the first turn materializes.
+Assistant messages can reference interactive HTML with a standalone Codex `visualize` marker. Export the artifact through the existing session-scoped attachment service from the working directory or the dated visualization directory owned by the same native thread. Preserve quoted examples as text.

@@ -3,13 +3,44 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/assets"
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
+
+func TestLocalAttachmentPathIsScopedToItsSession(t *testing.T) {
+	store := assets.New(t.TempDir())
+	ctx := context.Background()
+	original := filepath.Join(t.TempDir(), "report.md")
+	if err := os.WriteFile(original, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := store.Import(ctx, assets.Scope("codex", "first"), "item", original, false)
+	d := &Dispatcher{Assets: store}
+	params, _ := json.Marshal(provider.AttachmentParams{ID: a.ID})
+	r := Request{Method: "host.attachment.path", Provider: "codex", Session: "first", Params: params}
+	response := d.HandleRequest(ctx, r)
+	var path string
+	if response.Error != "" || json.Unmarshal(response.Result, &path) != nil || filepath.Base(path) != "report.md" {
+		t.Fatal("missing named local copy", response.Error)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "fixture" {
+		t.Fatal("local copy has wrong contents", err)
+	}
+	if denied := d.HandleRemote(ctx, r); denied.Error == "" || len(denied.Result) != 0 {
+		t.Fatal("remote caller received host-local path")
+	}
+	r.Session = "second"
+	if denied := d.HandleRequest(ctx, r); denied.Error == "" || len(denied.Result) != 0 {
+		t.Fatal("local caller received a different session's attachment")
+	}
+}
 
 type snapshotProvider struct {
 	provider.Provider

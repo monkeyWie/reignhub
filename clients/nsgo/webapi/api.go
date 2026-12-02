@@ -83,8 +83,11 @@ func (a *API) list() (any, error) {
 		if c != nil {
 			r["path"] = c.Path()
 			r["connected"] = c.Connected()
+			features := c.HostFeatures()
+			r["terminal"], r["terminalProfiles"] = features.Terminal, features.TerminalProfiles
 			r["network"] = c.Metrics()
 		}
+		r["accountLinked"] = str(d, "accountBinding") != ""
 		r["autoReconnect"] = d["reconnectDisabled"] != true && str(d, "key") != "" && (num(d, "expires") == 0 || num(d, "expires") > time.Now().Unix())
 		out = append(out, r)
 	}
@@ -174,7 +177,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		accountAccess := true
 		code := strings.NewReplacer(" ", "", "-", "").Replace(str(p, "code"))
 		for _, v := range saved {
-			if str(v, "service") == service && str(v, "connectionId") == code && str(v, "accountBinding") == "" && str(v, "key") != "" && (num(v, "expires") == 0 || num(v, "expires") > time.Now().Unix()) {
+			if p["accountOnly"] != true && str(v, "service") == service && str(v, "connectionId") == code && str(v, "accountBinding") == "" && str(v, "key") != "" && (num(v, "expires") == 0 || num(v, "expires") > time.Now().Unix()) {
 				accountAccess = false
 				break
 			}
@@ -224,6 +227,9 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 	}
 	if str(s, "public") != "" && s["public"] != d["public"] {
 		return nil, errors.New("设备身份已变化，需要重新配对")
+	}
+	if p["accountOnly"] == true && (str(r, "accountBinding") == "" || p["automatic"] == true && s["reconnectDisabled"] == true) {
+		return nil, errors.New("账号设备授权不可用或已停止自动连接")
 	}
 	if binding := str(r, "accountBinding"); binding != "" {
 		key, err := device.AccountKey(str(i, "private"), str(d, "public"), binding)
@@ -365,7 +371,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		c.Close()
 		return nil, errors.New("连接已取消")
 	}
-	if platform := device.NormalizePlatform(c.HostPlatform()); platform != "" {
+	if platform := device.NormalizePlatform(c.HostFeatures().Platform); platform != "" {
 		s["platform"] = platform
 	}
 	s["name"], s["connectionId"] = d["name"], d["connectionId"]
@@ -410,11 +416,20 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 		if err != nil {
 			return nil, err
 		}
-		return post(ctx, service, str(i, "token"), path, Object{"id": p["id"]})
+		result, err := post(ctx, service, str(i, "token"), path, Object{"id": p["id"]})
+		if err == nil && method == "client.account.devices" {
+			return device.AccountDirectory(ctx, result, service, "", a.store.Route)
+		}
+		return result, err
 	}
 	switch method {
 	case "client.list":
 		return a.list()
+	case "client.checkConnection":
+		if c := a.client(target); c != nil {
+			c.CheckPaths()
+		}
+		return nil, nil
 	case "client.cached":
 		return a.cached(target, command)
 	case "client.draft.get", "client.draft.put":
@@ -443,6 +458,8 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 			out = append(out, item)
 		}
 		return out, ctx.Err()
+	case "client.accountConnect":
+		return a.connect(ctx, Object{"service": p["service"], "code": p["code"], "public": p["public"], "name": p["name"], "accountOnly": true, "automatic": p["automatic"]})
 	case "client.connect":
 		return a.connect(ctx, p)
 	case "client.reconnect":
@@ -535,6 +552,7 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 	case "client.call":
 		kind := persistence.ReadKind(str(command, "method"))
 		scope := persistence.Session{Env: target, Provider: str(command, "provider"), ID: str(command, "session")}
+		projectModels := kind == persistence.ModelList && scope.ID == "" && str(obj(command["options"]), "cwd") != ""
 		read := false
 		switch str(command, "method") {
 		case "providers", "sessions", "models", "transcript", "approvals":
@@ -542,7 +560,7 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 		}
 		c := a.client(target)
 		if c == nil || !c.Connected() {
-			if read && command["fresh"] != true {
+			if !projectModels && read && command["fresh"] != true {
 				if str(command, "method") == "transcript" && str(command, "cursor") == "" {
 					v, e := a.cached(target, command)
 					if e != nil || v != nil {
@@ -566,9 +584,12 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 			return nil, errors.New("设备离线，请重新连接")
 		}
 		v, e := c.Call(ctx, command)
+		if e == nil {
+			persistence.CacheCreatedSession(ctx, a.store, persistence.DirectoryKey{Env: target, Provider: str(command, "provider")}, str(command, "method"), v)
+		}
 		if e == nil && str(command, "method") == "sessions" {
 			e = a.store.WriteDirectory(ctx, persistence.DirectoryKey{Env: target, Provider: str(command, "provider")}, persistence.DirectoryHead{}, persistence.DirectoryBatch{Preview: true, Upserts: arr(obj(v)["sessions"])})
-		} else if e == nil && kind.Table() != "" {
+		} else if e == nil && !projectModels && kind.Table() != "" {
 			e = a.store.SaveList(ctx, scope, kind, arr(v))
 		}
 		return v, e
@@ -599,7 +620,7 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 			return nil, e
 		}
 		return a.store.ListSessions(ctx, k)
-	case "client.assetCache.get", "client.assetCache.put", "client.assetCache.clear":
+	case "client.assetCache.get", "client.assetCache.put", "client.assetCache.clear", "client.assetCache.removePrefix":
 		return a.store.Download(ctx, method, target, p)
 	default:
 		return nil, errors.New("浏览器仅提供远控功能")

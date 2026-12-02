@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/monkeyWie/reignhub/pkg/appdb"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -34,24 +35,26 @@ type Provider struct {
 	cfg              config.Config
 	broker           *events.Broker
 	mu               sync.Mutex
-	client           *rpc.Client
-	created          map[string]*rpc.Client
 	endpoint         string
-	ipc              *appIPC
-	lastError        string
-	pending          map[string]pending
-	next             uint64
-	connectMu        sync.Mutex
-	observeMu        sync.Mutex
-	questionReads    sync.Map
-	shared           *sharedConnection
-	retired          *rpc.Client
-	live             *liveStream
-	projectMu        sync.Mutex
-	projectsAt       time.Time
-	projects         *projectIndex
-	recencies        map[string]sessionRecencyEntry
-	recencySequence  uint64
+	loaded           map[string]bool
+	client           *rpc.Client
+	ready            chan struct{}
+	created          map[string]*rpc.Client
+
+	ipc           *appIPC
+	lastError     string
+	pending       map[string]pending
+	next          uint64
+	connectMu     sync.Mutex
+	observeMu     sync.Mutex
+	questionReads sync.Map
+
+	live            *liveStream
+	projectMu       sync.Mutex
+	projectsAt      time.Time
+	projects        *projectIndex
+	recencies       map[string]sessionRecencyEntry
+	recencySequence uint64
 }
 
 func New(c config.Config, _ string, b *events.Broker, stores ...*assets.Store) *Provider {
@@ -68,25 +71,19 @@ func (p *Provider) Start(ctx context.Context) error {
 	return p.startAppServer(ctx)
 }
 
-// Closing Hub releases its connections and owned backends.
+// Close detaches from the persistent server. Older stdio-only servers exit on EOF.
 func (p *Provider) Close() error {
 	p.connectMu.Lock()
 	defer p.connectMu.Unlock()
 	p.mu.Lock()
-	c, b, shared, retired := p.client, p.ipc, p.shared, p.retired
-	p.shared, p.retired = nil, nil
+	c, b := p.client, p.ipc
 	p.client = nil
+	p.notifyReadyWaitersLocked()
 	p.ipc = nil
-	p.created = nil
+	p.created, p.loaded = nil, nil
 	p.composerSettings = nil
 	p.pending = map[string]pending{}
 	p.mu.Unlock()
-	if shared != nil {
-		shared.http.CloseIdleConnections()
-	}
-	if retired != nil {
-		_ = retired.Close()
-	}
 	if c != nil {
 		_ = c.Close()
 		select {
@@ -105,9 +102,9 @@ func (p *Provider) Status(ctx context.Context) provider.Status {
 	instances, err := system.Discover(ctx, app)
 	cli := system.FindCLI(p.cfg.CodexCLI, app)
 	p.mu.Lock()
-	c, b, last, shared := p.client, p.ipc, p.lastError, p.shared
+	c, b, last, endpoint := p.client, p.ipc, p.lastError, p.endpoint
 	p.mu.Unlock()
-	s := provider.Status{ID: "codex-app", Name: "Codex", State: "unavailable", Installed: app != "" || cli != "", Running: len(instances) > 0, InstallPath: app, Instances: instances, LastError: last, Capabilities: provider.Capabilities{ComposerSettings: true, SessionRemoval: "archive", Streaming: true, History: true, Create: true, Send: true, Steer: true, Interrupt: true, Approvals: true, Desktop: true, ImageInput: true, FileInput: true}}
+	s := provider.Status{ID: "codex-app", Name: "Codex", State: "unavailable", Installed: app != "" || cli != "", Running: len(instances) > 0, InstallPath: app, Instances: instances, LastError: last, Capabilities: provider.Capabilities{ComposerSettings: true, SessionRemoval: "archive", SessionFork: true, ProjectList: true, Streaming: true, History: true, Create: true, Send: true, Steer: true, Interrupt: true, Approvals: true, Desktop: true, ImageInput: true, FileInput: true}}
 	if appErr != nil {
 		s.LastError = appErr.Error()
 	}
@@ -122,42 +119,17 @@ func (p *Provider) Status(ctx context.Context) provider.Status {
 	if s.InstallPath == "" {
 		s.InstallPath = cli
 	}
-	s.Detail = "打开 Codex 后自动连接"
-	if s.Running {
-		s.State = "detected"
-		s.Detail = "正在连接"
+	if s.Installed {
+		s.State, s.Detail = "detected", "正在连接"
 	}
-	if shared != nil {
-		s.Endpoint = "websocket"
-		if shared.connected(ctx) {
-			s.DesktopClients = 1
-			if c != nil && c.Alive() {
-				s.State, s.Detail = "connected", "已就绪"
-			} else {
-				s.State, s.Detail = "detected", "正在重新连接共享 Codex 后端"
+	if c != nil && c.Alive() {
+		s.State, s.Detail, s.Endpoint = "connected", "已就绪", endpoint
+		if b != nil {
+			if ipc := b.client(); ipc != nil && ipc.Alive() {
+				s.Running, s.Endpoint, s.DesktopClients = true, "ipc", len(instances)
+			} else if err := b.connectionError(); errors.Is(err, os.ErrPermission) {
+				s.LastError = appIPCConnectionError(err).Error()
 			}
-		} else {
-			s.State, s.Detail = "launch-required", "请通过 ReignHub 启动 Codex"
-		}
-		return s
-	}
-	if b != nil {
-		ipc := b.client()
-		if ipc != nil && ipc.Alive() {
-			s.Running = true
-		}
-		if ipc != nil && ipc.Alive() && c != nil && c.Alive() {
-			s.State = "connected"
-			s.Detail = "已就绪"
-			s.Endpoint = "ipc"
-			if system.CodexSharedDesktop && app != "" && b.needsSharedDesktop() {
-				s.Endpoint = "ipc-recovery"
-			}
-			s.DesktopClients = len(instances)
-		}
-		if system.CodexSharedDesktop && app != "" && (ipc == nil || !ipc.Alive()) && b.connectionError() != nil {
-			s.State, s.Detail = "launch-required", "请通过 ReignHub 启动 Codex"
-			s.Running = len(instances) > 0
 		}
 	}
 	return s
@@ -202,14 +174,14 @@ func (p *Provider) call(ctx context.Context, method string, params, out any) err
 }
 
 type thread struct {
-	ID, Name, Preview, Cwd string
-	Model                  string
-	ProjectID              string `json:"projectId"`
-	UpdatedAt              int64  `json:"updatedAt"`
-	CreatedAt              int64  `json:"createdAt"`
-	Source                 json.RawMessage
-	Originator             string
-	Status                 struct {
+	ID, Name, Preview, Cwd, Path string
+	Model                        string
+	ProjectID                    string `json:"projectId"`
+	UpdatedAt                    int64  `json:"updatedAt"`
+	CreatedAt                    int64  `json:"createdAt"`
+	Source                       json.RawMessage
+	Originator                   string
+	Status                       struct {
 		Type        string   `json:"type"`
 		ActiveFlags []string `json:"activeFlags"`
 	}
@@ -318,8 +290,7 @@ func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.
 	if err := p.call(ctx, "thread/turns/list", params, &turns); err != nil {
 		// Codex does not materialize a new thread's history until its first
 		// user message. Metadata remains readable in the creating connection.
-		knownEmpty := p.isCreatedThread(id) || p.sharedBackend() != nil && metadata.Thread.ID == id && metadata.Thread.Status.Type == "idle"
-		if cursor != "" || !knownEmpty || !unmaterializedTurns(err, id) {
+		if cursor != "" || anchor != nil || !p.emptyThreadHistory(metadata.Thread, id, err) {
 			return provider.Transcript{}, err
 		}
 	}
@@ -386,7 +357,16 @@ func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.
 	}
 	for i := len(turns.Data) - 1; i >= 0; i-- {
 		normalized := normalizeTurn(turns.Data[i])
-		p.attachments(ctx, id, metadata.Thread.Cwd, &normalized, turns.Data[i])
+		attachmentItems := turns.Data[i]
+		if normalized.ID == out.PartialTurn {
+			for _, full := range queueTurns {
+				if stringValue(full["id"]) == normalized.ID {
+					attachmentItems = rawJSON(full)
+					break
+				}
+			}
+		}
+		p.attachments(ctx, id, metadata.Thread.Cwd, &normalized, attachmentItems)
 		out.Turns = append(out.Turns, normalized)
 		out.Session.RecencyAt = max(out.Session.RecencyAt, provider.ConversationRecency([]provider.Turn{normalized}))
 		progress := out
@@ -407,6 +387,7 @@ func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.
 }
 func normalizeTurn(raw json.RawMessage) provider.Turn {
 	var t struct {
+		Error                      turnError
 		ID, Status                 string
 		Items                      []json.RawMessage
 		StartedAt, CompletedAt     *int64
@@ -415,6 +396,9 @@ func normalizeTurn(raw json.RawMessage) provider.Turn {
 	}
 	_ = json.Unmarshal(raw, &t)
 	out := provider.Turn{ID: t.ID, Status: t.Status, DurationMS: turnDuration(t.DurationMS, t.StartedAt, t.CompletedAt), Items: []provider.Item{}}
+	if t.Status == "failed" {
+		out.FailureCode = t.Error.failureCode()
+	}
 	out.RecencyAt = recordedTurnRecency(t.Status, t.StartedAt, t.CompletedAt, t.StartedAtMS, t.CompletedAtMS, t.DurationMS)
 	for _, raw := range t.Items {
 		var i struct {
@@ -514,16 +498,6 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	if o.Model != "" {
 		params["model"] = o.Model
 	}
-	var out struct {
-		Thread thread
-		codexSettings
-	}
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil || !c.Alive() {
-		return provider.Session{}, provider.ErrUnavailable
-	}
 	selection, err := readDesktopPermission(ctx, codexProjectHome())
 	if err != nil {
 		return provider.Session{}, fmt.Errorf("无法读取被控端 Codex 的默认权限: %w", err)
@@ -531,27 +505,55 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	if err := selection.apply(params); err != nil {
 		return provider.Session{}, err
 	}
+	return p.createThread(ctx, params, "")
+}
+
+func (p *Provider) ForkSession(ctx context.Context, source string) (provider.Session, error) {
+	if !safeThreadID(source) {
+		return provider.Session{}, errors.New("无效 Codex 会话 ID")
+	}
+	return p.createThread(ctx, map[string]any{"threadId": source, "excludeTurns": true}, source)
+}
+
+func (p *Provider) createThread(ctx context.Context, params map[string]any, source string) (provider.Session, error) {
+	method := "thread/start"
+	if source != "" {
+		method = "thread/fork"
+	}
+	p.mu.Lock()
+	c := p.client
+	p.mu.Unlock()
+	if c == nil || !c.Alive() {
+		return provider.Session{}, provider.ErrUnavailable
+	}
+	var out struct {
+		Thread thread
+		codexSettings
+	}
 	var createdRaw json.RawMessage
-	if err := p.threadWrite(ctx, c, "thread/start", params, &createdRaw); err != nil {
+	if err := p.threadWrite(ctx, c, method, params, &createdRaw); err != nil {
 		return provider.Session{}, err
 	}
 	if err := json.Unmarshal(createdRaw, &out); err != nil {
-		return provider.Session{}, err
+		return provider.Session{}, serverWriteError(method, err)
 	}
-	if out.Thread.ID == "" {
-		return provider.Session{}, errors.New("Codex did not return a thread ID")
+	if out.Thread.ID == "" || out.Thread.ID == source {
+		return provider.Session{}, serverWriteError(method, errors.New("Codex did not return a new thread ID"))
 	}
 	p.mu.Lock()
+	b := p.ipc
 	if p.client == c {
 		if p.created == nil {
 			p.created = make(map[string]*rpc.Client)
 		}
 		p.created[out.Thread.ID] = c
 		p.rememberComposerSettingsLocked(out.Thread.ID, out.codexSettings)
+	} else {
+		b = nil
 	}
 	p.mu.Unlock()
-	if b := p.appBridge(); b != nil {
-		b.register(out.Thread.ID, createdRaw, true)
+	if b != nil {
+		b.register(out.Thread.ID, createdRaw, source == "")
 	}
 	return p.session(out.Thread), nil
 }
@@ -563,6 +565,44 @@ func (p *Provider) isCreatedThread(id string) bool {
 	defer p.mu.Unlock()
 	return p.client != nil && p.created[id] == p.client && p.client.Alive()
 }
+
+// Only this private server's in-memory catalogue authorizes reattachment.
+func (p *Provider) loadedRuntimeClient(id string) *rpc.Client {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.loaded[id] && p.client != nil && p.client.Alive() {
+		return p.client
+	}
+	return nil
+}
+
+func (p *Provider) rejoinLoaded(ctx context.Context, id string) (*rpc.Client, error) {
+	c := p.loadedRuntimeClient(id)
+	if c == nil {
+		return nil, nil
+	}
+	// A previously loaded thread can be unloaded before the user opens it.
+	var current struct{ Thread thread }
+	if err := c.Call(ctx, "thread/read", map[string]any{"threadId": id}, &current); err != nil {
+		return nil, err
+	}
+	switch current.Thread.Status.Type {
+	case "active", "idle", "systemError":
+		client, err := p.resumeThread(ctx, c, id)
+		if err != nil && current.Thread.ID == id && current.Thread.Status.Type == "idle" && current.Thread.Preview == "" {
+			return p.rejoinEmptyThread(ctx, c, current.Thread, err)
+		}
+		return client, err
+	default:
+		p.mu.Lock()
+		if p.client == c {
+			delete(p.loaded, id)
+		}
+		p.mu.Unlock()
+		return nil, nil
+	}
+}
+
 func unmaterializedTurns(err error, id string) bool {
 	var e *rpc.Error
 	return errors.As(err, &e) && e.Code == -32600 && e.Message == "thread "+id+" is not materialized yet; thread/turns/list is unavailable before first user message"
@@ -571,53 +611,48 @@ func unmaterializedTurns(err error, id string) bool {
 func (p *Provider) threadClient(ctx context.Context, id string) (*rpc.Client, error) {
 	p.mu.Lock()
 	c := p.client
-	shared := p.shared != nil
 	created := c != nil && p.created[id] == c
 	p.mu.Unlock()
 	if c == nil || !c.Alive() {
 		return nil, provider.ErrUnavailable
 	}
-	if !created {
-		var resumed json.RawMessage
-		if err := c.Call(ctx, "thread/resume", map[string]any{"threadId": id, "excludeTurns": true}, &resumed); err != nil {
-			var rejection *rpc.Error
-			if shared && errors.As(err, &rejection) && rejection.Code == -32600 && rejection.Message == "no rollout found for thread id "+id {
-				// A fresh shared thread may exist in memory before it has a rollout.
-				// Only the same live server can confirm that exact empty thread.
-				var meta struct{ Thread thread }
-				if c.Call(ctx, "thread/read", map[string]any{"threadId": id}, &meta) == nil && meta.Thread.ID == id && meta.Thread.Status.Type == "idle" {
-					readErr := c.Call(ctx, "thread/turns/list", map[string]any{"threadId": id, "limit": 1, "itemsView": "notLoaded"}, nil)
-					if unmaterializedTurns(readErr, id) {
-						return c, nil
-					}
-				}
-			}
-			return nil, fmt.Errorf("无法接续原会话（不会另建会话）: %w", err)
-		}
-		p.mu.Lock()
-		if p.client != c {
-			p.mu.Unlock()
-			return nil, provider.ErrUnavailable
-		}
-		var settings codexSettings
-		gotSettings := json.Unmarshal(resumed, &settings) == nil
-		if gotSettings {
-			p.rememberComposerSettingsLocked(id, settings)
-		}
-		b := p.ipc
-		if b != nil || p.shared != nil {
-			if p.created == nil {
-				p.created = map[string]*rpc.Client{}
-			}
-			p.created[id] = c
-		}
+	if created {
+		return c, nil
+	}
+	return p.resumeThread(ctx, c, id)
+}
+
+func (p *Provider) resumeThread(ctx context.Context, c *rpc.Client, id string) (*rpc.Client, error) {
+	var resumed json.RawMessage
+	if err := c.Call(ctx, "thread/resume", map[string]any{"threadId": id, "excludeTurns": true}, &resumed); err != nil {
+		return nil, fmt.Errorf("无法接续原会话（不会另建会话）: %w", err)
+	}
+	return p.registerSubscription(c, id, resumed, false)
+}
+
+func (p *Provider) registerSubscription(c *rpc.Client, id string, resumed json.RawMessage, empty bool) (*rpc.Client, error) {
+	p.mu.Lock()
+	if p.client != c || empty && !p.loaded[id] && p.created[id] != c {
 		p.mu.Unlock()
-		if gotSettings {
-			p.stream().log.Publish(provider.StreamEvent{Kind: "composerSettings", SessionID: id})
-		}
-		if b != nil {
-			b.register(id, resumed, false)
-		}
+		return nil, provider.ErrUnavailable
+	}
+	var settings codexSettings
+	gotSettings := !empty && json.Unmarshal(resumed, &settings) == nil
+	if gotSettings {
+		p.rememberComposerSettingsLocked(id, settings)
+	}
+	b := p.ipc
+	if p.created == nil {
+		p.created = map[string]*rpc.Client{}
+	}
+	p.created[id] = c
+	delete(p.loaded, id)
+	p.mu.Unlock()
+	if gotSettings {
+		p.stream().log.Publish(provider.StreamEvent{Kind: "composerSettings", SessionID: id})
+	}
+	if b != nil {
+		b.register(id, resumed, empty)
 	}
 	return c, nil
 }
@@ -644,10 +679,49 @@ func (p *Provider) Models(ctx context.Context) ([]provider.Model, error) {
 	return models, nil
 }
 
+func (p *Provider) ProjectModels(ctx context.Context, cwd string) ([]provider.Model, error) {
+	catalogue, err := p.modelCatalogue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var config struct {
+		Config struct {
+			Model  string
+			Effort string `json:"model_reasoning_effort"`
+		}
+	}
+	// Older app-servers may only expose the model catalogue defaults.
+	_ = p.call(ctx, "config/read", map[string]any{"cwd": cwd, "includeLayers": false}, &config)
+	var models []provider.Model
+	configuredListed := false
+	for _, item := range catalogue {
+		m := item.Model
+		if config.Config.Model != "" {
+			m.Default = m.ID == config.Config.Model
+			configuredListed = configuredListed || m.Default
+		}
+		if len(item.Efforts) > 0 {
+			selected := item.DefaultEffort
+			if m.Default && config.Config.Effort != "" {
+				selected = config.Config.Effort
+			}
+			if !slices.ContainsFunc(item.Efforts, func(choice provider.ComposerChoice) bool { return choice.ID == selected }) {
+				selected = ""
+			}
+			m.Effort = &provider.ComposerControl{ID: "effort", Kind: "effort", Selected: selected, Choices: item.Efforts}
+		}
+		models = append(models, m)
+	}
+	if config.Config.Model != "" && !configuredListed {
+		models = append(models, provider.Model{ID: config.Config.Model, Name: config.Config.Model, Default: true})
+	}
+	return models, nil
+}
+
 type listedModel struct {
-	provider.Model
-	Efforts       []provider.ComposerChoice
 	DefaultEffort string
+	provider.Model
+	Efforts []provider.ComposerChoice
 }
 
 func (p *Provider) modelCatalogue(ctx context.Context) ([]listedModel, error) {
@@ -673,7 +747,7 @@ func (p *Provider) modelCatalogue(ctx context.Context) ([]listedModel, error) {
 		}
 		for _, m := range page.Data {
 			if !m.Hidden && m.Model != "" {
-				row := listedModel{Model: provider.Model{ID: m.Model, Name: m.DisplayName, Default: m.IsDefault, ImageInput: slices.Contains(m.InputModalities, "image")}, DefaultEffort: m.DefaultReasoningEffort}
+				row := listedModel{DefaultEffort: m.DefaultReasoningEffort, Model: provider.Model{ID: m.Model, Name: m.DisplayName, Default: m.IsDefault, ImageInput: slices.Contains(m.InputModalities, "image")}}
 				for _, effort := range m.SupportedReasoningEfforts {
 					if effort.ReasoningEffort != "" {
 						row.Efforts = append(row.Efforts, provider.ComposerChoice{ID: effort.ReasoningEffort, Label: effort.ReasoningEffort, Description: effort.Description})
@@ -711,20 +785,37 @@ func (p *Provider) Interrupt(ctx context.Context, id, turn string) error {
 	return p.threadWrite(ctx, c, "turn/interrupt", map[string]string{"threadId": id, "turnId": turn}, nil)
 }
 func (p *Provider) Approvals() []provider.Approval {
-	return p.approvals("")
+	approvals, _ := p.visibleApprovals(context.Background(), "")
+	return approvals
 }
 
-func (p *Provider) approvals(session string) []provider.Approval {
+func (p *Provider) visibleApprovals(ctx context.Context, session string) ([]provider.Approval, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	out := []provider.Approval{}
 	for _, a := range p.pending {
 		if !a.hidden && (session == "" || a.approval.SessionID == session) {
 			out = append(out, a.approval)
 		}
 	}
+	p.mu.Unlock()
+	visible := out[:0]
+	var readErr error
+	for _, a := range out {
+		closed, err := p.questionReceipt(ctx, a, false)
+		if err != nil {
+			readErr = err
+		} else if closed {
+			p.hidePending(a.ID)
+		} else {
+			visible = append(visible, a)
+		}
+	}
+	out = visible
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-	return out
+	if readErr != nil {
+		return out, readErr
+	}
+	return out, ctx.Err()
 }
 func (p *Provider) addPending(m rpc.Message, reply func(context.Context, any) error, route string) string {
 	var meta struct{ ThreadID, TurnID string }
@@ -764,8 +855,13 @@ func (p *Provider) Decide(ctx context.Context, id string, d provider.Decision) e
 	p.mu.Lock()
 	a, ok := p.pending[id]
 	p.mu.Unlock()
-	if !ok || a.claimed {
+	if !ok || a.claimed || a.hidden {
 		return errors.New("审批已处理或已过期")
+	}
+	if closed, err := p.questionReceipt(ctx, a.approval, false); err != nil {
+		return err
+	} else if closed {
+		return errors.New("问题已处理")
 	}
 	if len(a.approval.Questions) > 0 {
 		if err := validateQuestionDecision(a.approval, d); err != nil {
@@ -787,7 +883,7 @@ func (p *Provider) Decide(ctx context.Context, id string, d provider.Decision) e
 	// Claim once before writing: concurrent remote clients must not answer twice.
 	p.mu.Lock()
 	current, ok := p.pending[id]
-	ok = ok && !current.claimed
+	ok = ok && !current.claimed && !current.hidden
 	if ok {
 		current.claimed = true
 		p.pending[id] = current
@@ -799,11 +895,14 @@ func (p *Provider) Decide(ctx context.Context, id string, d provider.Decision) e
 	if a.route == "service" {
 		defer p.removePending(id)
 	}
-	if a.approval.AllowSkip && d.Decision == "skip" {
-		p.hidePending(id)
-		return nil
+	skip := a.approval.AllowSkip && d.Decision == "skip"
+	var err error
+	if skip {
+		_, err = p.questionReceipt(ctx, a.approval, true)
+	} else {
+		err = a.reply(ctx, result)
 	}
-	if err := a.reply(ctx, result); err != nil {
+	if err != nil {
 		// Keep a tombstone after an uncertain write: another snapshot must not
 		// recreate a submit button while the owner's acknowledgement is pending.
 		var uncertain interface{ OutcomeUnknown() bool }
@@ -820,6 +919,14 @@ func (p *Provider) Decide(ctx context.Context, id string, d provider.Decision) e
 		return err
 	}
 	p.hidePending(id)
+	if skip {
+		return nil
+	}
+	if a.approval.AllowSkip && len(d.Answers) < len(a.approval.Questions) {
+		if _, err := p.questionReceipt(ctx, a.approval, true); err != nil {
+			return fmt.Errorf("回答已提交，保存其余问题的跳过状态失败: %w", err)
+		}
+	}
 	if b := p.appBridge(); b != nil {
 		b.markDirty(a.approval.SessionID)
 	}
@@ -860,6 +967,7 @@ func (p *Provider) observe(m rpc.Message, reply func(context.Context, any) error
 			if json.Unmarshal(m.Params, &closed) == nil {
 				p.mu.Lock()
 				delete(p.created, closed.ThreadID)
+				delete(p.loaded, closed.ThreadID)
 				delete(p.composerSettings, closed.ThreadID)
 				p.mu.Unlock()
 			}

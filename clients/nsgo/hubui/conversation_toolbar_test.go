@@ -109,6 +109,7 @@ func TestConversationToolbarDetailsPreserveWorkspace(t *testing.T) {
 	if app.Exists("id:connection-status-local") || app.Exists("id:connection-status-remote") {
 		t.Fatal("compact local conversation retained a remote connection indicator")
 	}
+	app.Press("id:conversation-more")
 	app.Find("id:attachment-cache")
 	app.Screenshot("conversation-toolbar-local-compact")
 }

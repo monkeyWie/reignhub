@@ -7,7 +7,6 @@ import (
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/i18n"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -19,17 +18,18 @@ func sessionFilterMenuRow(cx *core.Scope) core.Style {
 		Padding:   core.Symmetric(6, 10), CornerRadius: 8, MinWidth: core.Pt(0)}
 }
 
-func sessionFilterChoice(cx *core.Scope, id string, title func() string, detail func() string, checked func() bool, selectOption func()) base.MenuItem {
+func sessionFilterChoice(cx *core.Scope, id string, title func() string, leading core.Node, checked func() bool, selectOption func()) base.MenuItem {
+	text := singleLine(cx, title, 13, false)
+	text.Style.FlexGrow = 1
+	children := []core.Node{}
+	if leading != nil {
+		children = append(children, leading)
+	}
 	return base.MenuItem{TestID: id, Label: title(), Checked: checked, OnSelect: selectOption, NoCloseOnSelect: true,
 		Style: sessionFilterMenuRow(cx), StyleFunc: func() core.Style { return pressStyle(cx) },
-		Children: []core.Node{core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 2}, Children: []core.Node{
-			singleLine(cx, title, 13, false),
-			core.Show{When: func() bool { return detail != nil && detail() != "" }, Then: func(cx *core.Scope) core.Node {
-				return singleLine(cx, detail, 11, true)
-			}},
-		}}, core.Icon{SVG: lucide.Check(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), FlexShrink: 0}, StyleFunc: func() core.Style {
+		Children: append(children, text, core.Icon{SVG: lucide.Check(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), FlexShrink: 0}, StyleFunc: func() core.Style {
 			return core.Style{Color: palette(cx).accent, Opacity: core.Alpha(choose(checked(), float32(1), float32(0)))}
-		}}}}
+		}})}
 }
 
 func sessionFilterSubmenu(cx *core.Scope, id, title string, icon func() *core.SVG, selection func() int, children []core.Node) core.Node {
@@ -49,33 +49,30 @@ func sessionFilterSubmenu(cx *core.Scope, id, title string, icon func() *core.SV
 		Children: children}
 }
 
-func (s *State) sessionFilterGroup(cx *core.Scope, dimension, title string, icon func() *core.SVG, selection *map[string]bool) core.Node {
-	stamp := core.NewMemo(cx, func() uint64 { s.read(); return s.catalogueVersion })
+type filterMenuModel struct {
+	*sessionFilters
+	read, changed func()
+	options       func(string) []sessionFilterOption
+}
+
+func (s *State) sessionFilterGroup(cx *core.Scope, model filterMenuModel, dimension, title string, icon func() *core.SVG, selection *map[string]bool) core.Node {
 	options := core.NewMemoFunc(cx, func() []sessionFilterOption {
-		stamp.Get()
-		i18n.Language(cx)
-		return core.Untracked(cx, func() []sessionFilterOption { return s.sessionFilterOptions(dimension) })
+		s.read()
+		return model.options(dimension)
 	}, slices.Equal[[]sessionFilterOption])
-	duplicates := core.NewMemoFunc(cx, func() map[string]int {
-		counts := map[string]int{}
-		for _, o := range options.Get() {
-			counts[o.Title]++
-		}
-		return counts
-	}, nil)
-	return sessionFilterSubmenu(cx, "filter-menu-"+dimension, title, icon, func() int { s.read(); return len(*selection) }, []core.Node{
+	return sessionFilterSubmenu(cx, "filter-menu-"+dimension, title, icon, func() int { model.read(); return len(*selection) }, []core.Node{
 		sessionFilterChoice(cx, "filter-"+dimension+"-all", func() string { return locales.For(cx).FilterAll() }, nil,
-			func() bool { s.read(); return len(*selection) == 0 }, func() { *selection = nil; s.filtersChanged() }),
+			func() bool { model.read(); return len(*selection) == 0 }, func() { *selection = nil; model.changed() }),
 		ui.MenuSeparator{},
 		core.Each(options.Get, func(o sessionFilterOption) string { return o.Key }, func(cx *core.Scope, option func() sessionFilterOption, _ func() int) core.Node {
 			key := option().Key
-			return sessionFilterChoice(cx, sessionFilterID(dimension, key), func() string { return option().Title }, func() string {
-				// Paths and device names disambiguate equal project names only.
-				if duplicates.Get()[option().Title] > 1 {
-					return option().Detail
-				}
-				return ""
-			}, func() bool { s.read(); return (*selection)[key] }, func() {
+			var leading core.Node
+			if dimension == "device" {
+				leading = s.hostGlyph(cx, key, 15)
+			} else {
+				leading = agentGlyph(cx, key, 15)
+			}
+			return sessionFilterChoice(cx, sessionFilterID(dimension, key), func() string { return option().Title }, leading, func() bool { model.read(); return (*selection)[key] }, func() {
 				if (*selection)[key] {
 					delete(*selection, key)
 				} else {
@@ -84,7 +81,7 @@ func (s *State) sessionFilterGroup(cx *core.Scope, dimension, title string, icon
 					}
 					(*selection)[key] = true
 				}
-				s.filtersChanged()
+				model.changed()
 			})
 		}),
 	})
@@ -97,18 +94,23 @@ func sessionFiltersButtonID(section string) string {
 	return section + "-filters"
 }
 
-func (s *State) sessionFiltersButton(cx *core.Scope, section string, open *core.Signal[bool], unread func() bool) core.Node {
-	f := s.sectionFilters(section)
+func (s *State) sessionFiltersButton(cx *core.Scope) core.Node {
+	model := filterMenuModel{&s.filters, s.read, s.filtersChanged, s.sessionFilterOptions}
+	return s.filterMenu(cx, "all", model, core.NewSignal(cx, false))
+}
+
+func (s *State) filterMenu(cx *core.Scope, section string, f filterMenuModel, open *core.Signal[bool]) core.Node {
 	// Narrow windows use the same drill-in sheet as touch, keeping cascades
 	// from covering their parents or running beyond the viewport.
 	sheet := core.NewMemo(cx, func() bool { return !cx.Env().Desktop() || cx.Env().Window().Width < 650 })
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		onSheet := sheet.Get()
 		tipOpen := core.NewSignal(cx, false)
-		tip := tooltipCard(cx, label(cx, locales.For(cx).SessionFilters(), 12, false))
+		action := sidebarIconButton(cx, sessionFiltersButtonID(section), locales.For(cx).SessionFilters(), lucide.Funnel, nil)
+		tip := action.Tooltip.(base.Tooltip)
 		tip.Open = func() bool { return tipOpen.Get() && !open.Get() }
 		tip.OnOpenChange = func(value bool, _ base.Reason) { tipOpen.Set(value && !open.GetUntracked()) }
-		return base.Menu{TestID: sessionFiltersButtonID(section), Label: locales.For(cx).SessionFilters(), Open: open.Get,
+		return base.Menu{TestID: action.TestID, Label: action.Label, Open: open.Get,
 			Presentation: choose(onSheet, base.PresentSheet, base.PresentPopup),
 			OnOpenChange: func(value bool, _ base.Reason) {
 				open.Set(value)
@@ -117,21 +119,10 @@ func (s *State) sessionFiltersButton(cx *core.Scope, section string, open *core.
 				}
 			},
 			Placement: core.PlaceBottom, Align: core.AlignEnd, Offset: 4, Margin: 8,
-			Style: core.Style{Width: core.Pt(40), Height: core.Pt(36), CornerRadius: 10, FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-			StyleFunc: func() core.Style {
-				s.read()
-				st := contextualIconStyle(cx)
-				if !open.Get() && (unread() || f.count() == 0) {
-					st = st.Merge(contextualAffordance(cx, "directory-section", true))
-				}
-				if open.Get() || f.count() > 0 {
-					st.Color = palette(cx).foreground
-				}
-				return st
-			}, Tooltip: tip,
+			Style: action.Style, StyleFunc: action.StyleFunc, Tooltip: tip,
 			Trigger: core.View{Children: []core.Node{
-				core.Icon{SVG: lucide.Funnel(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}},
-				core.Show{When: func() bool { s.read(); return f.count() > 0 }, Then: func(cx *core.Scope) core.Node {
+				action.Children[0],
+				core.Show{When: func() bool { f.read(); return f.count() > 0 }, Then: func(cx *core.Scope) core.Node {
 					return core.View{Style: core.Style{Position: core.Absolute, Top: core.Pt(-4), Right: core.Pt(-5), Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).accent} }}
 				}},
 			}},
@@ -147,23 +138,36 @@ func (s *State) sessionFiltersButton(cx *core.Scope, section string, open *core.
 			Children: []core.Node{core.Func(func(cx *core.Scope) core.Node {
 				l := locales.For(cx)
 				children := []core.Node{
-					s.sessionFilterGroup(cx, "device", l.FilterDevices(), lucide.Monitor, &f.Devices),
-					s.sessionFilterGroup(cx, "agent", l.FilterAgents(), lucide.Bot, &f.Agents),
-					s.sessionFilterGroup(cx, "project", l.FilterProjects(), lucide.Folder, &f.Projects),
+					s.sessionFilterGroup(cx, f, "device", l.FilterDevices(), lucide.Monitor, &f.Devices),
+					s.sessionFilterGroup(cx, f, "agent", l.FilterAgents(), lucide.Bot, &f.Agents),
 				}
 				if section == "all" {
 					groups := []core.Node{}
-					for _, o := range []sessionFilterOption{{Key: groupProject, Title: l.GroupByProject()}, {Key: groupDevice, Title: l.GroupByDevice()}, {Key: groupAgent, Title: l.GroupByAgent()}} {
+					for _, o := range []sessionFilterOption{{Key: groupFlat, Title: l.FlatView()}, {Key: groupProject, Title: l.GroupByProject()}, {Key: groupDevice, Title: l.GroupByDevice()}, {Key: groupAgent, Title: l.GroupByAgent()}} {
 						choice := sessionFilterChoice(cx, "group-"+o.Key, func() string { return o.Title }, nil, func() bool { s.read(); return s.grouping == o.Key }, func() { s.setGrouping(o.Key) })
 						choice.Role, choice.NoCloseOnSelect = core.RoleMenuItemRadio, false
 						groups = append(groups, choice)
 					}
-					children = append(children, ui.MenuSeparator{}, sessionFilterSubmenu(cx, "session-grouping", l.SessionGrouping(), lucide.ListTree, nil, groups))
+					children = append(children, ui.MenuSeparator{}, sessionFilterSubmenu(cx, "session-grouping", l.SessionListView(), lucide.List, nil, groups))
+					var orders []core.Node
+					for _, o := range []struct {
+						key   projectSortOrder
+						title string
+					}{
+						{sortByActivity, l.SortActivity()}, {sortNewestCreated, l.SortNewestCreated()}, {sortOldestCreated, l.SortOldestCreated()},
+					} {
+						choice := sessionFilterChoice(cx, "sort-"+string(o.key), func() string { return o.title }, nil,
+							func() bool { s.read(); return s.projectSort == o.key },
+							func() { s.projectSort = o.key; s.saveSidebarPreferences() })
+						choice.Role, choice.NoCloseOnSelect = core.RoleMenuItemRadio, false
+						orders = append(orders, choice)
+					}
+					children = append(children, sessionFilterSubmenu(cx, "session-sorting", l.SessionSort(), lucide.ArrowUpDown, nil, orders))
 				}
-				children = append(children, core.Show{When: func() bool { s.read(); return f.count() > 0 }, Then: func(cx *core.Scope) core.Node {
+				children = append(children, core.Show{When: func() bool { f.read(); return f.count() > 0 }, Then: func(cx *core.Scope) core.Node {
 					return core.Group{ui.MenuSeparator{}, base.MenuItem{TestID: "reset-session-filters", Label: l.ClearFilters(), NoCloseOnSelect: true,
 						Style: sessionFilterMenuRow(cx), StyleFunc: func() core.Style { return pressStyle(cx) },
-						OnSelect: func() { s.clearSessionFilters(section) }, Children: []core.Node{glyph(cx, lucide.RotateCcw, 16), label(cx, l.ClearFilters(), 13, false)}}}
+						OnSelect: func() { *f.sessionFilters = sessionFilters{}; f.changed() }, Children: []core.Node{glyph(cx, lucide.RotateCcw, 16), label(cx, l.ClearFilters(), 13, false)}}}
 				}})
 				panel := core.View{TestID: "session-filter-panel", Style: core.Style{MinWidth: core.Pt(0)}, Children: children}
 				if onSheet {

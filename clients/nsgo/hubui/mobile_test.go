@@ -32,9 +32,12 @@ func testMobileDeviceAndScanner(t *testing.T, os core.OS, scan bool) {
 	api := &mobileDemo{newDemoAPI()}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, api, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: os, Idiom: core.IdiomPhone, Locale: "zh-CN", ScanCode: true}))
 	showSessionDirectory(t, app)
+	app.Press("id:remote-devices")
 	app.WaitFor("id:device-second", time.Second)
-	app.Find("id:device-demo-device")
-	app.Find("id:device-second")
+	app.Find("id:device-control-list >> id:device-demo-device")
+	if app.Exists("id:device-pairing-section") {
+		t.Fatal("controller-only device displayed host pairing information")
+	}
 	if app.Exists("text:Relay · WebSocket") || app.Exists("text:P2P · WebRTC") {
 		t.Fatal("device list exposed connection paths instead of presence")
 	}
@@ -42,6 +45,7 @@ func testMobileDeviceAndScanner(t *testing.T, os core.OS, scan bool) {
 	if !scan {
 		app.Screenshot("mobile-devices")
 	}
+	app.Press("id:dialog-devices-close")
 	app.WaitFor(sessionSelector("second", "codex-app", "demo-chat"), time.Second)
 	app.Press(sessionSelector("second", "codex-app", "demo-chat"))
 	app.WaitFor("id:chat-input", time.Second)
@@ -59,6 +63,7 @@ func testMobileDeviceAndScanner(t *testing.T, os core.OS, scan bool) {
 		}
 		return &core.ScannedCode{Kind: core.CodeQR, Text: "invalid fixture"}, nil
 	}
+	app.Press("id:remote-devices")
 	app.Press("id:scan-qr")
 	app.Find("text:不是有效的 ReignHub 设备二维码，请扫描电脑上的设备二维码。")
 	code := pairingCode(Object{"service": DefaultService, "connectionId": "654321", "public": "fixture-public"})

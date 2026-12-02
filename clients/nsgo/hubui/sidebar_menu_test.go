@@ -19,18 +19,8 @@ func sidebarMenuAction(app *nsgotest.App, id string) {
 	activateTestControl(app, id)
 }
 
-func openSectionFilters(app *nsgotest.App, section string) {
-	id := sessionFiltersButtonID(section)
-	if nsgotest.Target() == "macos" {
-		// Native keyboard disclosure; browser tests exercise pointer hover.
-		app.Focus("id:section:" + section)
-		app.Focus("id:" + id)
-		app.Key("Enter")
-	} else {
-		app.Hover("id:section:" + section)
-		app.Hover("id:" + id)
-		app.Press("id:" + id)
-	}
+func openSessionFilters(app *nsgotest.App) {
+	activateTestControl(app, "session-filters")
 	app.WaitFor("id:session-filter-panel", time.Second)
 }
 
@@ -68,7 +58,7 @@ func activateTestControl(app *nsgotest.App, id string) {
 	}
 }
 
-func TestSectionFiltersStayIndependentAndDiscoverable(t *testing.T) {
+func TestToolbarFiltersApplyAcrossSidebar(t *testing.T) {
 	for _, touch := range []bool{false, true} {
 		t.Run(choose(touch, "touch", "pointer"), func(t *testing.T) {
 			if touch && nsgotest.Target() != "" {
@@ -80,40 +70,20 @@ func TestSectionFiltersStayIndependentAndDiscoverable(t *testing.T) {
 				env = core.Environment{Idiom: core.IdiomPhone, OS: core.OSAndroid}
 			}
 			app := nsgotest.Start(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 1000), nsgotest.Environment(env))
-			for _, section := range []string{"pinned", "all", "recent"} {
-				trigger := app.Find("id:" + sessionFiltersButtonID(section))
-				if !touch && nsgotest.Target() == "" && trigger.Style.Opacity != 0 {
-					t.Fatal("pointer filter is always visible", section)
-				}
-				if touch && trigger.Style.Opacity == 0 {
-					t.Fatal("touch filter requires hover", section)
-				}
+			if app.Find("id:session-filters").Style.Opacity == 0 {
+				t.Fatal("global filters hidden")
 			}
-			openSectionFilters(app, "all")
+			openSessionFilters(app)
 			app.Find("id:session-grouping")
 			openFilterDimension(app, "device")
 			app.Press("id:" + sessionFilterID("device", "remote"))
 			app.WaitUntil(time.Second, func() bool { return app.Find("id:" + sessionFilterID("device", "remote")).Props.Checked })
 			closeSectionFilters(app)
 			app.WaitUntil(time.Second, func() bool {
-				return !app.Exists("id:"+sessionRowID("all", s.sessions[0])) && app.Exists("id:"+sessionRowID("recent", s.sessions[0])) && app.Exists("id:"+sessionRowID("pinned", s.sessions[2]))
+				return !app.Exists("id:"+sessionRowID("all", s.sessions[0])) && !app.Exists("id:"+sessionRowID("working", s.sessions[0])) && !app.Exists("id:"+sessionRowID("pinned", s.sessions[2]))
 			})
-			openSectionFilters(app, "recent")
-			if app.Exists("id:session-grouping") {
-				t.Fatal("recent exposes grouping")
-			}
-			openFilterDimension(app, "device")
-			app.Press("id:" + sessionFilterID("device", "local"))
-			app.WaitUntil(time.Second, func() bool { return app.Find("id:" + sessionFilterID("device", "local")).Props.Checked })
-			closeSectionFilters(app)
-			app.WaitUntil(time.Second, func() bool {
-				return !app.Exists("id:"+sessionRowID("recent", s.sessions[1])) && app.Exists("id:"+sessionRowID("all", s.sessions[1]))
-			})
-			activateTestControl(app, "section:all")
-			openSectionFilters(app, "all")
-			if app.Find("id:section:all").Props.Expanded {
-				t.Fatal("filter click toggled collapsed section")
-			}
+			app.Find("id:" + sessionRowID("all", s.sessions[1]))
+
 		})
 	}
 }
@@ -128,8 +98,34 @@ func TestSidebarFooterAccountAndActions(t *testing.T) {
 		t.Fatal("secondary controls remain outside the menu")
 	}
 	footer := globalBounds(app.Find("id:sidebar-footer"))
-	if globalBounds(app.Find("id:new-session")).Origin.Y < footer.Origin.Y {
-		t.Fatal("new session is not in the footer")
+	search := globalBounds(app.Find("id:session-search-surface"))
+	devices := globalBounds(app.Find("id:sidebar-footer >> id:remote-devices"))
+	if app.Exists("id:device-remote") || app.Exists("id:connect-device") || app.Exists("id:scan-qr") {
+		t.Fatal("device controls occupy the resting sidebar")
+	}
+	newChat := globalBounds(app.Find("id:new-session"))
+	filter := globalBounds(app.Find("id:session-filters"))
+	if newChat.Size != filter.Size || newChat.Origin.Y != filter.Origin.Y || newChat.Origin.X+newChat.Size.Width > filter.Origin.X || filter.Origin.X != devices.Origin.X || filter.Size.Width != devices.Size.Width {
+		t.Fatal("sidebar actions are off axis", newChat, filter, devices)
+	}
+	buttonInk := func(id string) core.Color {
+		node := app.Find("id:" + id)
+		for len(node.Children) > 0 {
+			node = node.Children[0]
+		}
+		for _, op := range node.Ops {
+			if op.Color != 0 {
+				return op.Color
+			}
+		}
+		t.Fatalf("missing icon color for %s", id)
+		return 0
+	}
+	if buttonInk("new-session") != buttonInk("session-filters") {
+		t.Fatal("persistent toolbar icons differ in color")
+	}
+	if newChat.Origin.Y >= footer.Origin.Y || search.Origin.X+search.Size.Width > newChat.Origin.X {
+		t.Fatal("new session is not beside search above the directory")
 	}
 	app.Post(func() {
 		s.cx.Post(func() {

@@ -59,6 +59,11 @@ func (f *questionAPI) Call(ctx context.Context, method string, p Object, target 
 }
 func questionUIFixture(t *testing.T, width core.Points, dark, optional bool, questions ...Object) (*nsgotest.App, *questionAPI) {
 	t.Helper()
+	return questionUIFixtureEnv(t, width, core.Environment{Dark: dark}, optional, questions...)
+}
+
+func questionUIFixtureEnv(t *testing.T, width core.Points, env core.Environment, optional bool, questions ...Object) (*nsgotest.App, *questionAPI) {
+	t.Helper()
 	if len(questions) == 0 {
 		questions = []Object{
 			{"id": "scope", "question": "这次调整希望应用到哪些设备？", "options": []Object{{"label": "仅当前设备", "description": "只调整这台设备上的显示方式。"}, {"label": "所有已连接设备", "description": "保持本机与远程设备的体验一致。"}}},
@@ -74,7 +79,7 @@ func questionUIFixture(t *testing.T, width core.Points, dark, optional bool, que
 		// directory. OS window occlusion must not suspend this form fixture.
 		s := newState(cx, f)
 		s.loadAppearance()
-		s.setAppearance(choose(dark, "dark", "light"))
+		s.setAppearance(choose(env.Dark, "dark", "light"))
 		s.ready = true
 		s.devices = []Object{{"id": "demo-device", "name": "Test device", "connected": true}}
 		s.workspaces = map[string]workspaceCache{"demo-device": {providers: demoProviders()}}
@@ -84,7 +89,7 @@ func questionUIFixture(t *testing.T, width core.Points, dark, optional bool, que
 			s.sessions = append(s.sessions, session)
 		}
 		return s.workspaceView(cx)
-	}, nsgotest.Size(width, 844), nsgotest.Environment(core.Environment{Dark: dark}))
+	}, nsgotest.Size(width, 844), nsgotest.Environment(env))
 	openDemoChat(t, app)
 	app.WaitFor("id:question-card-question", 3*time.Second)
 	return app, f
@@ -153,6 +158,58 @@ func TestQuestionOptionsCustomAnswersAndRecovery(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestQuestionDesktopReturnAdvancesAndSends(t *testing.T) {
+	if nsgotest.Target() != "macos" && nsgotest.Target() != "web" && nsgotest.Target() != "windows" && nsgotest.Target() != "linux" {
+		t.Skip("requires desktop editor key events")
+	}
+	app, f := questionUIFixture(t, 1100, false, true)
+	const first, last = "id:question-input-question-0", "id:question-input-question-1"
+	app.Type(first, " ")
+	app.Key("enter")
+	if !app.Exists(first) || !app.Find("id:question-submit-question").Props.Disabled {
+		t.Fatal("Return accepted a blank optional answer")
+	}
+	app.Type(first, "第一行")
+	app.Key("shift+enter")
+	app.Type(first, "第二行")
+	app.Key("enter")
+	app.WaitFor(last, time.Second)
+	if len(f.writes) != 0 {
+		t.Fatal("Return submitted before the last question")
+	}
+	app.Type(last, "完成")
+	app.Key("enter")
+	write := awaitQuestion(t, f)
+	answers := object(object(write.request["decision"])["answers"])
+	if object(answers["scope"])["answers"].([]string)[0] != "第一行\n第二行" || object(answers["notes"])["answers"].([]string)[0] != "完成" {
+		t.Fatalf("unexpected answers: %v", answers)
+	}
+	write.result <- nil
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:question-card-question") })
+}
+
+func TestQuestionMobileReturnInsertsNewline(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses a simulated phone keyboard")
+	}
+	app, f := questionUIFixtureEnv(t, 390, core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}, false, Object{"id": "notes", "question": "还有其他要求吗？"})
+	const field = "id:question-input-question-0"
+	app.Type(field, "第一行")
+	app.Submit(field)
+	app.Type(field, "第二行")
+	if got := app.Find(field).Text; got != "第一行\n第二行" || len(f.writes) != 0 {
+		t.Fatalf("mobile Return changed the answer to %q, submissions=%d", got, len(f.writes))
+	}
+	activateTestControl(app, "question-submit-question")
+	write := awaitQuestion(t, f)
+	answers := object(object(write.request["decision"])["answers"])
+	if object(answers["notes"])["answers"].([]string)[0] != "第一行\n第二行" {
+		t.Fatalf("multiline answer lost: %v", answers)
+	}
+	write.result <- nil
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:question-card-question") })
 }
 
 func TestQuestionSkipAndSessionNavigation(t *testing.T) {
@@ -262,4 +319,96 @@ func TestQuestionCompactResponseAndDismissal(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestQuestionKeepsSourcePositionAcrossSyncAndSkip(t *testing.T) {
+	page := Object{"turns": []Object{{"id": "turn", "status": "completed", "items": []Object{
+		{"id": "u", "role": "user", "text": "Start"}, {"id": "ask", "role": "assistant", "type": "agentMessage"}, {"id": "final", "role": "assistant", "text": "Finished"},
+	}}}}
+	form := Object{"id": "optional", "sessionId": "demo-chat", "turnId": "turn", "allowSkip": true, "params": Object{"itemId": "ask"}, "questions": []Object{{"id": "q", "question": "Which device?"}}}
+	f := &questionAPI{demoAPI: newDemoAPI(), writes: make(chan questionSubmission, 1)}
+	app, s := conversationFixture(t, f, 390, page, true)
+	app.Post(func() { s.setApprovals([]Object{form}); s.changed() })
+	const card = "id:question-card-optional"
+	app.WaitFor(card, time.Second)
+	q := app.Find(card).Bounds()
+	u, final := app.Find("id:message-turn|u").Bounds(), app.Find("id:message-turn|final").Bounds()
+	if q.Origin.Y < u.Origin.Y+u.Size.Height-1 || q.Origin.Y+q.Size.Height > final.Origin.Y+1 {
+		t.Fatal("question lost its place between prompt and final reply", u, q, final)
+	}
+	app.Press("id:question-skip-optional")
+	write := awaitQuestion(t, f)
+	write.result <- nil
+	app.WaitUntil(2*time.Second, func() bool { return !app.Exists(card) })
+	app.Post(func() { s.setTranscript(page); s.changed() })
+	app.Settle()
+	if app.Exists(card) || !app.Exists("id:message-turn|final") {
+		t.Fatal("history refresh changed the skipped state or the final reply")
+	}
+}
+
+type delayedQuestionPoll struct {
+	*questionAPI
+	reads chan chan []Object
+}
+
+func (f *delayedQuestionPoll) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method != "client.call" || str(r, "method") != "approvals" {
+		return f.questionAPI.Call(ctx, method, p, target, r)
+	}
+	result := make(chan []Object, 1)
+	select {
+	case f.reads <- result:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case pending := <-result:
+		return pending, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestQuestionSkipDiscardsEarlierPoll(t *testing.T) {
+	f := &delayedQuestionPoll{questionAPI: &questionAPI{demoAPI: newDemoAPI(), writes: make(chan questionSubmission, 1)}, reads: make(chan chan []Object, 1)}
+	app, s := conversationFixture(t, f, 390, Object{}, true)
+	form := Object{"id": "q", "sessionId": "demo-chat", "allowSkip": true, "questions": []Object{{"id": "a", "question": "Pick a device"}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	nextRead := make(chan struct{}, 1)
+	app.Post(func() {
+		w := &sessionStream{s: s, ctx: ctx, key: s.key(), session: "demo-chat", target: s.target, provider: "codex-app", approvals: nextRead}
+		s.stream = w
+		s.setApprovals([]Object{form})
+		s.changed()
+		go w.pollApprovals()
+	})
+	receive := func() chan []Object {
+		t.Helper()
+		select {
+		case answer := <-f.reads:
+			return answer
+		case <-time.After(3 * time.Second):
+			t.Fatal("pending approval read did not start")
+			return nil
+		}
+	}
+	app.Settle()
+	old := receive()
+	app.Press("id:question-skip-q")
+	write := awaitQuestion(t, f.questionAPI)
+	write.result <- nil
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:question-card-q") })
+	old <- []Object{form}
+	nextRead <- struct{}{}
+	fresh := receive()
+	app.Settle()
+	if app.Exists("id:question-card-q") {
+		t.Fatal("late approval response reopened a skipped question")
+	}
+	newForm := copyObject(form)
+	newForm["id"] = "next"
+	fresh <- []Object{newForm}
+	app.WaitFor("id:question-card-next", time.Second)
 }

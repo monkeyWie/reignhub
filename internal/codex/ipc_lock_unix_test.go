@@ -5,6 +5,7 @@ package codex
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,10 +71,97 @@ func TestIPCLockedButUndiscoverableThreadIsNeverResumed(t *testing.T) {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
-	if err = p.Send(ctx, "held", "continue"); err == nil || !strings.Contains(err.Error(), "不会强行接管") {
+	if err = p.Send(ctx, "held", "continue"); err == nil || !strings.Contains(err.Error(), "其他 Codex 窗口") {
 		t.Fatalf("unsafe route: %v", err)
 	}
 }
+
+// Exercise both transports through normal startup. A short socket path is
+// required on macOS even when the system test directory has a long prefix.
+func TestPrivateFallbackAndIPCRecovery(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "rh-ipc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("REIGN_TEST_STDIO_CODEX", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(config.Config{DataDir: t.TempDir(), CodexCLI: exe}, "", events.New())
+	t.Cleanup(func() { _ = p.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	if err := p.AutoConnect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	private := p.client
+	if status := p.Status(ctx); !status.Ready() || status.Endpoint != "stdio" {
+		t.Fatalf("missing IPC blocked private runtime: %+v", status)
+	}
+
+	locks := filepath.Join(home, "thread-writer-locks")
+	if err := os.Mkdir(locks, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Create(filepath.Join(locks, "external.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Probe(ctx, "external", "", 0); !errors.Is(err, errOwnerUnreachable) {
+		t.Fatalf("held thread was not read-only: %v", err)
+	}
+	if err := p.Send(ctx, "external", "held"); err == nil || p.isCreatedThread("external") {
+		t.Fatal("claimed an external writer")
+	}
+	if err := p.Send(ctx, "independent", "continue"); err != nil {
+		t.Fatal("unrelated session did not resume on private backend", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Send(ctx, "external", "released"); err != nil || !p.isCreatedThread("external") {
+		t.Fatal("released thread did not resume on private backend", err)
+	}
+
+	socket := codexipc.Endpoint(home)
+	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := os.Chmod(socket, 0600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		wire, err := listener.Accept()
+		if err == nil {
+			defer wire.Close()
+			(&ipcFixture{t: t, wire: wire}).serve()
+		}
+	}()
+	for p.Status(ctx).Endpoint != "ipc" {
+		select {
+		case <-ctx.Done():
+			t.Fatal("IPC did not reconnect", ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	client, owner, err := p.writeRoute(ctx, "desktop")
+	if err != nil || client != nil || owner != "app-owner" || p.client != private {
+		t.Fatalf("recovered owner: %q, private client replaced: %t, error: %v", owner, p.client != private, err)
+	}
+}
+
 func TestIPCOwnerTimeoutThenWriterRelease(t *testing.T) {
 	p := New(config.Config{}, "", events.New())
 	var mu sync.Mutex
@@ -107,7 +195,7 @@ func TestIPCOwnerTimeoutThenWriterRelease(t *testing.T) {
 	err = p.Send(ctx, "held", "first attempt")
 	var discovery *ownerDiscoveryError
 	var unknown *codexipc.UnknownOutcome
-	if !errors.As(err, &discovery) || errors.As(err, &unknown) || !f.b.needsSharedDesktop() {
+	if !errors.As(err, &discovery) || errors.As(err, &unknown) || !f.b.ownerUnreachable("held") {
 		t.Fatalf("expected a definite pre-submit failure and recovery action: %v", err)
 	}
 	mu.Lock()

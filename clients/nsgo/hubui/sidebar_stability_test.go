@@ -14,7 +14,7 @@ func TestSessionRowSurvivesCatalogueRefresh(t *testing.T) {
 		s = workspaceLayoutFixture(cx)
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1100, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
-	row := sessionRowID("all", s.sessions[0])
+	row := sessionRowID("working", s.sessions[0])
 	rowID := app.Find("id:" + row).ID
 	spinnerID := app.Find("id:running-" + row).ID
 	rotation := app.Find("id:running-" + row).Animated.Rotate
@@ -54,8 +54,8 @@ func TestSessionRowSurvivesCatalogueRefresh(t *testing.T) {
 	indent := globalBounds(app.Find("id:" + row)).Origin.X
 	app.Post(func() { s.cx.Post(func() { s.setGrouping(groupAgent) }) })
 	app.Settle()
-	if globalBounds(app.Find("id:"+row)).Origin.X <= indent {
-		t.Fatal("grouping did not update the row indentation")
+	if globalBounds(app.Find("id:"+row)).Origin.X != indent {
+		t.Fatal("project grouping moved a Working row")
 	}
 	app.Post(func() { s.cx.Post(func() { s.setGrouping(groupProject) }) })
 	app.Settle()

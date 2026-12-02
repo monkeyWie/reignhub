@@ -42,7 +42,7 @@ func (s *State) terminalPane(cx *core.Scope, p *terminalPanel) core.Node {
 			s.changed()
 		}
 	})
-	add.Disabled = func() bool { s.read(); return len(p.tabs) >= model.MaxTerminals }
+	add.Disabled = func() bool { s.read(); return len(p.tabs) >= model.MaxTerminals || !s.terminalCapability("terminal") }
 	kill := contextualIconButton(cx, "terminal-terminate", msgs.TerminateTerminal(), lucide.Trash, func() { s.closeTerminal(p, p.active, false) })
 	kill.Disabled = func() bool { s.read(); return p.active == nil || p.active.closing }
 	hide := contextualIconButton(cx, "terminal-hide", msgs.HideTerminal(), lucide.Triangle, s.toggleTerminal)
@@ -54,7 +54,7 @@ func (s *State) terminalPane(cx *core.Scope, p *terminalPanel) core.Node {
 			Children: []core.Node{
 				core.Scroll{Horizontal: true, TestID: "terminal-tab-scroll", Style: core.Style{MinWidth: core.Pt(0), FlexShrink: 1, Height: core.Pt(32)}, Children: []core.Node{tabs}},
 				add,
-				core.Show{When: func() bool { return s.agentCapability("terminalProfiles") && len(p.tabs) < model.MaxTerminals }, Then: func(cx *core.Scope) core.Node { return s.terminalProfilePicker(cx, p) }},
+				core.Show{When: func() bool { return s.terminalCapability("terminalProfiles") && len(p.tabs) < model.MaxTerminals }, Then: func(cx *core.Scope) core.Node { return s.terminalProfilePicker(cx, p) }},
 				spacer(), kill, hide,
 			}},
 		core.Show{When: func() bool { s.read(); return p.active != nil && p.active.closeError != "" }, Then: func(cx *core.Scope) core.Node {
@@ -176,10 +176,10 @@ func (s *State) terminalTabTooltip(cx *core.Scope, tab *terminalTab) base.Toolti
 		if tab.reportedPath != "" {
 			return tab.reportedPath
 		}
-		if directory := str(s.selected, "cwd"); directory != "" {
-			return directory
+		if tab.route.cwd != "" {
+			return tab.route.cwd
 		}
-		return str(s.selected, "projectDir")
+		return s.terminalDirectory()
 	}
 	activity := core.NewMemo(cx, func() string {
 		s.read()
@@ -205,12 +205,12 @@ func (s *State) terminalTabTooltip(cx *core.Scope, tab *terminalTab) base.Toolti
 // waits for this read, including on slow or older hosts.
 func (s *State) terminalProfilePicker(cx *core.Scope, p *terminalPanel) core.Node {
 	profiles := core.NewSignalFunc(cx, []Object(nil), nil)
-	api, target, provider, session := s.api, s.target, str(s.selected, "providerId"), str(s.selected, "id")
+	api, route := s.api, s.currentTerminalRoute()
 	ctx, cancel := context.WithTimeout(cx.Context(), 8*time.Second)
 	cx.Cleanup(cancel)
 	go func() {
 		defer cancel()
-		v, err := rpc(ctx, api, target, provider, session, "terminal.profiles", nil)
+		v, err := route.request(ctx, api, "terminal.profiles", Object{})
 		if err == nil {
 			cx.Post(func() { profiles.Set(objects(v)) })
 		}

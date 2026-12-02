@@ -12,13 +12,15 @@ func TestProjectDetailsCountsDirectoriesAndScope(t *testing.T) {
 	var s *State
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
+		s.grouping = groupProject
+		s.sessions[0]["status"] = "waiting"
 		s.sessions[0]["project"] = Object{"name": "ReignHub", "roots": []any{"/work/reign", "/work/docs", "/work/reign"}}
 		s.sessions[1]["project"] = Object{"name": "ReignHub", "roots": []string{`D:\code\reign`, `D:\code\docs`}}
 		for _, ss := range s.sessions[:2] {
 			ss["gitInfo"] = Object{"repository": "github.com/team/reign", "branch": "main"}
 		}
 		item := func() directoryRow {
-			for _, r := range s.directoryRows() {
+			for _, r := range s.directoryRows().browse {
 				if r.Kind == "project" {
 					return r
 				}

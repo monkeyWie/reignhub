@@ -136,11 +136,10 @@ ReignHub-owned sessions resume with the stored native session ID or Pi session f
 Permission and reasoning choices belong to the selected session. Codex offers
 the built-in read-only, workspace approval, automatic review and full-access
 presets permitted by its permission profiles and managed policy. Reasoning
-choices come from the selected model. Writes follow the current IPC owner or
-the shared app-server. The permission control shows the active session preset
+choices come from the selected model. The selected effort comes from the owning session’s settings or the host’s saved model and effort for that thread. An unknown effort has no selected level. Writes follow the current IPC owner or
+the private app-server for a thread it owns or can resume. The permission control shows the active session preset
 or custom profile reported by its owner, including when managed policy
-restricts the available choices. An IPC snapshot or a shared-server resume
-refreshes the control on first entry. Until the host reports a policy, the
+restricts the available choices. IPC snapshots and private backend settings refresh the control. Until the host reports a policy, the
 control shows that its permission has yet to sync.
 
 ACP uses session configuration options and legacy session modes reported by the
@@ -205,3 +204,5 @@ These are encrypted endpoint payloads, not new public service APIs. Inspected
 `internal/relay/relay.go` and `packages/worker-core/src/room.ts` continue forwarding
 opaque frames and need no changes. Both host Provider and controller must be
 updated to display newly normalized question metadata.
+
+Before the first message, controllers may request `models` with an empty session and `options.cwd` set to the selected host directory. Providers can return the default model and optional per-model `effort` control without starting a conversation. Missing defaults defer to the Agent. Existing sessions continue to report their current settings separately.

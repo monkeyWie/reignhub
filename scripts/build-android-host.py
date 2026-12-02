@@ -51,7 +51,9 @@ for target in android:
         subprocess.run(['go','run','./cmd/android-package','-sdk-manifest',str(manifest),*overrides],cwd=root,check=True)
         tools = d8s[-1].parent
         icon = tmp/'res/mipmap-xxxhdpi/ic_launcher.png'
-        resource_inputs = []
+        network_resources = tmp/'network.zip'
+        subprocess.run([str(tools/'aapt2'),'compile',str(root/'native/android/res/xml/preview_network_security.xml'),'-o',str(network_resources)],check=True)
+        resource_inputs = [str(network_resources)]
         with zipfile.ZipFile(apk) as z:
             if 'res/mipmap-xxxhdpi-v4/ic_launcher.png' in z.namelist():
                 icon.parent.mkdir(parents=True)
@@ -59,7 +61,7 @@ for target in android:
                 manifest.write_text(manifest.read_text().replace('<application', '<application android:icon="@mipmap/ic_launcher"', 1))
                 resources = tmp/'resources.zip'
                 subprocess.run([str(tools/'aapt2'),'compile',str(icon),'-o',str(resources)],check=True)
-                resource_inputs = [str(resources)]
+                resource_inputs.append(str(resources))
         linked = tmp/'manifest.apk'
         subprocess.run([str(tools/'aapt2'),'link','-I',jar,'--manifest',str(manifest),*resource_inputs,'-o',str(linked)],check=True)
         unsigned = tmp/'unsigned.apk'

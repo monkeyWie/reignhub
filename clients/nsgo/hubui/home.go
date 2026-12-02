@@ -15,7 +15,9 @@ import (
 // its catalogue lifetimes remain mounted while users inspect local readiness.
 func (s *State) home(cx *core.Scope) core.Node {
 	if !s.api.CanHost() {
-		return s.welcome(cx)
+		return core.Show{When: func() bool { s.read(); return len(s.accountDevices) > 0 }, Then: func(cx *core.Scope) core.Node {
+			return core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{label(cx, "从侧边栏选择会话", 15, true)}}
+		}, Else: s.welcome}
 	}
 	return core.View{TestID: "workspace-home", Style: fill, StyleFunc: func() core.Style { return s.workspaceSurface(cx) }, Children: []core.Node{
 		core.Scroll{TestID: "home-scroll", Style: fill, Children: []core.Node{
@@ -37,37 +39,49 @@ func actionRow(nodes ...core.Node) core.Node {
 	return core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignCenter, Gap: 8}, Children: nodes}
 }
 
+func (s *State) deviceQRUnavailable() bool {
+	s.read()
+	qr := object(s.host["qr"])
+	return str(qr, "connectionId") == "" || str(qr, "connectionId") != str(s.host, "connectionId") || str(qr, "service") == "" || str(qr, "public") == ""
+}
+
+func (s *State) localDeviceName(cx *core.Scope) string {
+	s.read()
+	if name := str(s.host, "name"); name != "" {
+		return name
+	}
+	return locales.For(cx).LocalDevice()
+}
+
+func (s *State) localDeviceCode(cx *core.Scope, id string, size core.Points) core.Text {
+	return core.Text{TestID: id, ContentFunc: func() string {
+		s.read()
+		v := str(s.host, "connectionId")
+		if len(v) == 6 {
+			return v[:3] + " " + v[3:]
+		}
+		if v != "" {
+			return v
+		}
+		return locales.For(cx).DeviceNotRegistered()
+	}, Selectable: core.SelectableOn, Style: core.Style{FontSize: size, FontWeight: core.FontWeightSemibold, LetterSpacing: 2, FlexShrink: 1, MinWidth: core.Pt(0)}}
+}
+
 func (s *State) localOverview(cx *core.Scope, prefix string) core.Node {
 	msgs := locales.For(cx)
 	hasID := func() bool { s.read(); return str(s.host, "connectionId") != "" }
 	copyID := s.copyButton(cx, prefix+"copy-device-id", msgs.CopyDeviceID(), "outline", func() string { return str(s.host, "connectionId") }, func() bool { return !hasID() })
 	qr := button(cx, prefix+"show-qr", msgs.DeviceQRCode(), lucide.QrCode, "outline", func() { s.dialog.Set("qr") }).(core.View)
-	qr.Disabled = func() bool { s.read(); return !hasID() || len(object(s.host["qr"])) == 0 }
+	qr.Disabled = s.deviceQRUnavailable
 	return core.View{Style: core.Style{Gap: 28, MinWidth: core.Pt(0)}, Children: []core.Node{
 		contentSection(cx, "", "",
-			row(identityGlyph(cx, platformIconKey(platformClientInfo().Platform), 22), singleLine(cx, func() string {
-				s.read()
-				if name := str(s.host, "name"); name != "" {
-					return name
-				}
-				return msgs.LocalDevice()
-			}, 16, false), spacer(), dynamicText(cx, func() string { s.read(); return str(s.host, "status") }, 12, true), core.Show{When: hasID, Then: func(cx *core.Scope) core.Node { return s.connectionIndicator(cx, func() string { return "" }, prefix) }}),
+			row(identityGlyph(cx, platformIconKey(platformClientInfo().Platform), 22), singleLine(cx, func() string { return s.localDeviceName(cx) }, 16, false), spacer(), dynamicText(cx, func() string { s.read(); return str(s.host, "status") }, 12, true), core.Show{When: hasID, Then: func(cx *core.Scope) core.Node { return s.connectionIndicator(cx, func() string { return "" }, prefix) }}),
 			label(cx, msgs.YourDeviceID(), 12, true),
-			core.Text{TestID: prefix + "device-code", ContentFunc: func() string {
-				s.read()
-				v := str(s.host, "connectionId")
-				if len(v) == 6 {
-					return v[:3] + " " + v[3:]
-				}
-				if v != "" {
-					return v
-				}
-				return msgs.DeviceNotRegistered()
-			}, Selectable: core.SelectableOn, Style: core.Style{FontSize: 36, FontWeight: core.FontWeightSemibold, LetterSpacing: 2}},
+			s.localDeviceCode(cx, prefix+"device-code", 36),
 			singleLine(cx, func() string { s.read(); return str(s.host, "serviceUrl") }, 12, true),
 			actionRow(copyID, qr, row(
 				labelledIconButton(cx, prefix+"configure-service", msgs.ConfigureService(), lucide.Settings2, func() { s.openSettings("connection") }),
-				labelledIconButton(cx, prefix+"manage-access", msgs.AccessManagement(), lucide.ShieldCheck, func() { s.settingsReturn = ""; s.dialog.Set("local-access") }))),
+				labelledIconButton(cx, prefix+"manage-access", msgs.AccessManagement(), lucide.ShieldCheck, func() { s.dialogReturn = ""; s.dialog.Set("local-access") }))),
 		),
 		sectionDivider(cx),
 		contentSection(cx, "", "",
@@ -85,7 +99,7 @@ func (s *State) localOverview(cx *core.Scope, prefix string) core.Node {
 				return core.View{TestID: prefix + "agent-" + str(p(), "id"), Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(10, 0), MinWidth: core.Pt(0)}, Children: []core.Node{
 					agentGlyph(cx, str(p(), "id"), 20),
 					agentLabel(cx, p),
-					s.agentControls(cx, prefix, p, func(kind string) { s.settingsReturn = ""; s.dialog.Set(kind) }),
+					s.agentControls(cx, prefix, p, func(kind string) { s.dialogReturn = ""; s.dialog.Set(kind) }),
 				}}
 			}),
 		),
@@ -107,7 +121,7 @@ func (s *State) localAccess(cx *core.Scope) core.Node {
 	}, func(a, b []Object) bool { return reflect.DeepEqual(a, b) })
 	return core.View{Style: core.Style{Gap: 20}, Children: []core.Node{
 		label(cx, "首次连接需本机确认；配置密码后，输入正确密码可自动授权。", 13, true),
-		actionRow(button(cx, "set-password", "设置访问密码", nil, "outline", func() { s.settingsReturn = "local-access"; s.dialog.Set("password") }), core.Show{When: func() bool { s.read(); return flag(s.host, "passwordEnabled") }, Then: func(cx *core.Scope) core.Node {
+		actionRow(button(cx, "set-password", "设置访问密码", nil, "outline", func() { s.dialogReturn = "local-access"; s.dialog.Set("password") }), core.Show{When: func() bool { s.read(); return flag(s.host, "passwordEnabled") }, Then: func(cx *core.Scope) core.Node {
 			return s.actionButton(cx, "clear-password", "关闭密码访问", nil, "ghost", func() { s.call("clear-password", "host.password", Object{"clearPassword": true}, nil) })
 		}}),
 		sectionDivider(cx),

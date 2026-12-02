@@ -15,9 +15,23 @@ type DirectoryBatch struct {
 	Changes        []DirectoryChange
 }
 type DirectoryDAO interface {
+	RememberCreatedSession(context.Context, DirectoryKey, Object) error
 	DirectoryPosition(context.Context, DirectoryKey) (DirectoryHead, error)
 	WriteDirectory(context.Context, DirectoryKey, DirectoryHead, DirectoryBatch) error
 	ListSessions(context.Context, DirectoryKey) ([]Object, error)
+}
+
+// Cache only a confirmed creation in the same Provider scope. A local cache
+// failure cannot turn an accepted remote write into a retryable command.
+func CacheCreatedSession(ctx context.Context, dao DirectoryDAO, k DirectoryKey, method string, result any) {
+	if method != "create" && method != "session.fork" {
+		return
+	}
+	row, _ := result.(Object)
+	id, _ := row["id"].(string)
+	if id != "" && row["providerId"] == k.Provider {
+		_ = dao.RememberCreatedSession(ctx, k, row)
+	}
 }
 
 type DirectoryChange struct {

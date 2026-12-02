@@ -69,14 +69,14 @@ func TestAllEnvironmentsLoadWithoutSelectionAndKeepRoutes(t *testing.T) {
 	app.WaitFor("text:消息来自 remote", time.Second)
 	app.Type("id:chat-input", "remote draft")
 	input := app.Find("id:chat-input").ID
-	openSectionFilters(app, "all")
+	openSessionFilters(app)
 	app.Press("id:session-grouping")
 	app.Press("id:group-device-agent")
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:session-filter-panel") })
 	if app.Find("id:chat-input").ID != input || app.Find("id:chat-input").Text != "remote draft" {
 		t.Fatal("grouping remounted conversation")
 	}
-	openSectionFilters(app, "all")
+	openSessionFilters(app)
 	app.Press("id:session-grouping")
 	app.Press("id:group-project")
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:session-filter-panel") })
@@ -99,11 +99,13 @@ func TestAllEnvironmentsLoadWithoutSelectionAndKeepRoutes(t *testing.T) {
 	f.remoteOffline.Store(false)
 	app.WaitUntil(4*time.Second, func() bool { return app.Find("id:connection-status-remote").Props.Label == "连接正常" })
 	app.Press("id:new-session")
-	app.WaitFor("id:new-session-provider", time.Second)
-	app.Press("id:new-session-device")
-	app.Press("role:option 本机")
-	app.Type("id:new-session-cwd", "/fixture/new")
-	app.Press("id:create-session-confirm")
+	app.Press("id:" + projectChoiceID(projectLocation{Target: "local", Provider: "codex-app", Path: "/local/repo"}))
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") && !app.Find("id:chat-input").Props.Disabled })
+	if len(f.routes) > 0 {
+		t.Fatal("opened native session before first send")
+	}
+	app.Type("id:chat-input", "first local message")
+	app.Press("id:send-message")
 	app.WaitUntil(time.Second, func() bool { return len(f.routes) > 0 })
 	if got := <-f.routes; got != "local/codex-app" {
 		t.Fatal("new session sent to wrong execution environment", got)
@@ -159,7 +161,7 @@ func TestTreeExpansionAndCompactSidebar(t *testing.T) {
 		s.devices = []Object{{"id": "local", "local": true, "connected": true}, {"id": "remote", "name": "Linux Studio", "connected": true}}
 		s.workspaces = map[string]workspaceCache{"local": {providers: demoProviders()}, "remote": {providers: demoProviders()}}
 		s.sessions = []Object{
-			{"id": "build", "deviceId": "local", "providerId": "codex-app", "title": "重构会话目录与设备连接", "cwd": "/work/reign", "projectKey": "shared", "createdAt": 300, "updatedAt": 800, "status": "running"},
+			{"id": "build", "deviceId": "local", "providerId": "codex-app", "title": "重构会话目录与设备连接", "cwd": "/work/reign", "projectKey": "shared", "createdAt": 300, "updatedAt": 800, "status": "idle"},
 			{"id": "review", "deviceId": "remote", "providerId": "claude-code", "title": "审查多设备同步与断线恢复", "cwd": "/srv/reign", "projectKey": "shared", "createdAt": 200, "updatedAt": 900, "status": "waiting"},
 			{"id": "design", "deviceId": "local", "providerId": "pi", "title": "完成侧边栏交互设计", "cwd": "/work/design", "createdAt": 100, "status": "idle"},
 		}
@@ -167,12 +169,11 @@ func TestTreeExpansionAndCompactSidebar(t *testing.T) {
 		return s.directory(cx)
 	}, nsgotest.Size(390, 1000), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	app.Screenshot("unified-sidebar-projects-light")
-	openSectionFilters(app, "all")
+	openSessionFilters(app)
 	app.Press("id:session-grouping")
 	app.Press("id:group-device-agent")
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:session-filter-panel") })
-	app.Press("id:section:pinned")
-	app.Press("id:section:recent")
+	app.Find("id:" + sessionRowID("pinned", s.sessions[2]))
 	app.Screenshot("unified-sidebar-device-agent-light")
 	// Actual expansion control must change visible descendants.
 	root := s.sessionTree(uniqueSessions(s.sessions))[0]

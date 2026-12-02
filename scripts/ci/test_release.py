@@ -28,13 +28,14 @@ class ReleaseContractTests(unittest.TestCase):
             names = release.desktop_assets(v)
             names += [f'reignhub-{v}-ios-unsigned.ipa', f'reignhub-{v}-android-arm64-debug.apk']
             names += release.server_assets(v)
+            names.append(f'reignhub-web-worker-{v}.tar.gz')
             args = SimpleNamespace(version=v, output=tmp)
             for name in names:
                 path = output / name
                 path.write_bytes(b'fixture artifact')
                 release.checksum(path)
             release.verify(args)
-            self.assertEqual(len((output / 'SHA256SUMS').read_text().splitlines()), 18)
+            self.assertEqual(len((output / 'SHA256SUMS').read_text().splitlines()), 19)
             path.write_bytes(b'corrupted artifact')
             with self.assertRaises(SystemExit):
                 release.verify(args)

@@ -25,7 +25,7 @@ func WithMethod(ctx context.Context, method string) context.Context {
 	}
 	p := Urgent
 	switch method {
-	case "transcript", "attachment.read", "attachment.write", "terminal.read", "terminal.attach", "terminal.open", "terminal.openProfile":
+	case "preview.request", "preview.read", "preview.write", "transcript", "attachment.read", "attachment.write", "terminal.read", "terminal.attach", "terminal.open", "terminal.openProfile":
 		p = Bulk
 	case "providers", "sessions", "sync", "models":
 		p = Normal

@@ -2,6 +2,7 @@ package hubui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +156,8 @@ func TestSessionTooltipAndContextualActions(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		state = s
+		s.sessions[0]["title"] = strings.Repeat("部署流程与构建记录", 5)
+		s.sessions[0]["status"] = "idle"
 		item := directoryRow{ID: "fixture", Title: str(s.sessions[0], "title"), Path: str(s.sessions[0], "cwd"), Session: s.sessions[0], Section: "all"}
 		return core.View{Style: fill, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{
 			core.View{Style: core.Style{Width: core.Pt(390), Margin: core.Edges{Top: 80}}, Children: []core.Node{s.sessionRow(cx, func() directoryRow { return item }, &listTouchBrake{})}},
@@ -162,9 +165,30 @@ func TestSessionTooltipAndContextualActions(t *testing.T) {
 	}, nsgotest.Size(800, 420), nsgotest.Environment(core.Environment{Locale: "zh-CN", Idiom: core.IdiomDesktop, OS: core.OSMacOS}))
 	app.SetEnvironment(core.Environment{Locale: "zh-CN", Idiom: core.IdiomDesktop, OS: core.OSMacOS})
 	row := sessionSelector("local", "codex-app", "build")
+	id := sessionRowID("all", state.sessions[0])
+	titleRight := func() core.Points {
+		b := globalBounds(app.Find(row).Children[0])
+		return b.Origin.X + b.Size.Width
+	}
+	bounds := globalBounds(app.Find(row))
+	if gap := bounds.Origin.X + bounds.Size.Width - titleRight(); gap < 0 || gap > 10 {
+		t.Fatalf("idle title leaves %v points unused", gap)
+	}
+	app.Post(func() { state.sessions[0]["status"] = "running"; state.changed() })
+	app.WaitFor("id:running-"+id, time.Second)
+	if gap := globalBounds(app.Find("id:status-"+id)).Origin.X - titleRight(); gap < 0 || gap > 8 {
+		t.Fatalf("title leaves %v points before the running indicator", gap)
+	}
 	app.Hover(row)
 	app.Advance(500 * time.Millisecond)
 	app.WaitFor("id:session-hover-card", time.Second)
+	checkActionSpace := func() {
+		t.Helper()
+		if gap := globalBounds(app.Find("id:actions-"+id)).Origin.X - titleRight(); gap < 0 || gap > 8 {
+			t.Fatalf("title leaves %v points before visible actions", gap)
+		}
+	}
+	checkActionSpace()
 	card := app.Find("id:session-hover-card")
 	b := globalBounds(card)
 	if b.Size.Width < 100 || b.Size.Width > 340 || b.Size.Height < 50 || card.Parent.Style.BorderWidth == 0 {
@@ -175,6 +199,7 @@ func TestSessionTooltipAndContextualActions(t *testing.T) {
 	app.Key("tab")
 	app.Focus(row)
 	app.Key("tab")
+	checkActionSpace()
 	app.Key("enter")
 	if state.pinned[sessionIdentity(state.sessions[0])] == 0 {
 		t.Fatal("keyboard did not activate pin action")

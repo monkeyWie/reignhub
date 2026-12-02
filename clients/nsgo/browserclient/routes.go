@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/coder/websocket"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"sync"
@@ -27,7 +28,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 		Closed: func(c *Client) bool { return c.ctx.Err() != nil }, Name: (*Client).Path, Close: (*Client).Close,
 		Probe: func(ctx context.Context, c *Client) error {
 			_, err := c.Call(ctx, Object{"method": "network"})
-			return err
+			return control.PeerProbeError(err)
 		},
 		Select: func(ctx context.Context, c *Client, g uint64) error {
 			_, err := c.Call(ctx, Object{"method": "peer.select", "params": g})

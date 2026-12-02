@@ -77,7 +77,7 @@ func TestAndroidTaskCompletesAfterSwitchingChats(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Host(host))
 	openDemoChatTask := func() {
 		showSessionDirectory(t, app)
-		app.WaitFor("id:device-demo-device", time.Second)
+
 		app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)
 		app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
 		app.WaitFor("text:任务输出", time.Second)

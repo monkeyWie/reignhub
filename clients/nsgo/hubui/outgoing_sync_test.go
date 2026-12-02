@@ -51,7 +51,7 @@ func TestCompleteFreshHistoryClearsAbsentFailuresAndPersistsReconciliation(t *te
 	request.reply <- outgoingTranscript(Object{"id": "remote", "role": "user", "text": "actually sent"}, Object{"id": "answer", "role": "assistant", "text": "fully synchronized"})
 	app.WaitFor("text:fully synchronized", time.Second)
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:delivery-absent") && !app.Exists("id:delivery-echo") })
-	app.Find("id:delivery-inflight")
+	app.Find("id:message-inflight")
 	// Cleanup must survive navigating away or reopening the app, rather than
 	// leaving the old failed overlay in the next persisted projection.
 	app.WaitUntil(2*time.Second, func() bool {

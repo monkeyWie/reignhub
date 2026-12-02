@@ -144,7 +144,7 @@ func TestLockedMissingOwnerWarnsOnlyAffectedSessionAndClearsOnRecovery(t *testin
 	checkRows := func(warn bool) {
 		t.Helper()
 		page, err := p.Sessions(ctx, "")
-		if err != nil || len(page.Sessions) != 2 || page.Sessions[0].CodexOwnerUnreachable != warn || page.Sessions[1].CodexOwnerUnreachable || f.b.needsSharedDesktop() != warn {
+		if err != nil || len(page.Sessions) != 2 || page.Sessions[0].CodexOwnerUnreachable != warn || page.Sessions[1].CodexOwnerUnreachable {
 			t.Fatalf("directory/restart availability: %+v %v", page, err)
 		}
 	}
@@ -156,7 +156,7 @@ func TestLockedMissingOwnerWarnsOnlyAffectedSessionAndClearsOnRecovery(t *testin
 	if err != nil || !history.Session.CodexOwnerUnreachable {
 		t.Fatalf("persisted history failed to retain session warning: %+v %v", history.Session, err)
 	}
-	if _, err := p.Probe(ctx, "held", "", 0); !errors.Is(err, errOwnerUnreachable) {
+	if batch, err := p.Probe(ctx, "held", "", 0); !errors.Is(err, errOwnerUnreachable) || batch.CodexWriterReady {
 		t.Fatalf("probe acknowledged an unreachable owner: %v", err)
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
@@ -168,8 +168,8 @@ func TestLockedMissingOwnerWarnsOnlyAffectedSessionAndClearsOnRecovery(t *testin
 	}
 	checkRows(true)
 	reachable.Store(true)
-	if _, err := p.Probe(ctx, "held", "", 0); err != nil {
-		t.Fatalf("recovery probe: %v", err)
+	if batch, err := p.Probe(ctx, "held", "", 0); err != nil || !batch.CodexWriterReady {
+		t.Fatalf("recovery probe: %+v, %v", batch, err)
 	}
 	checkRows(false)
 }

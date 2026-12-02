@@ -70,6 +70,53 @@ func (f *connectionFixture) Call(ctx context.Context, method string, p Object, t
 	return v, err
 }
 
+type silentPeerFixture struct {
+	*connectionFixture
+	checks atomic.Int32
+}
+
+func (f *silentPeerFixture) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.checkConnection" && target == "demo-device" {
+		f.checks.Add(1)
+		f.offline.Store(true) // The socket only reports the loss after a peer check.
+		return nil, nil
+	}
+	return f.connectionFixture.Call(ctx, method, p, target, r)
+}
+
+func TestEditingUnconfirmedChatChecksPeerAndRecoversDraft(t *testing.T) {
+	f := &silentPeerFixture{connectionFixture: &connectionFixture{demoAPI: newDemoAPI()}}
+	f.autoReconnect.Store(true)
+	app, s := conversationFixture(t, f, 360, Object{}, true)
+	app.Post(func() {
+		s.devices[0]["autoReconnect"] = true
+		s.connection(s.target).established = true
+		s.catalogue(s.target).codexAccess = nil
+		s.directoryChecking = true // A slow service presence read is independent.
+		s.changed()
+	})
+	app.Type("id:chat-input", "draft")
+	app.Type("id:chat-input", " text")
+	app.WaitUntil(2*time.Second, func() bool { return f.checks.Load() == 1 })
+	if !app.Find("id:send-message").Props.Disabled {
+		t.Fatal("unconfirmed writer enabled sending")
+	}
+	draft := app.Find("id:chat-input").Text
+	app.Post(s.pollPresence)
+	app.WaitUntil(4*time.Second, func() bool {
+		return f.reconnects.Load() == 1 && !app.Find("id:send-message").Props.Disabled
+	})
+	// Lose the connection again right after a successful reconnect.
+	f.offline.Store(true)
+	app.Post(s.pollPresence)
+	app.WaitUntil(4*time.Second, func() bool {
+		return f.reconnects.Load() == 2 && !app.Find("id:send-message").Props.Disabled
+	})
+	if f.checks.Load() != 1 || f.sends.Load() != 0 || app.Find("id:chat-input").Text != draft || draft == "" {
+		t.Fatal("recovery duplicated a check or changed/sent the draft")
+	}
+}
+
 func TestAutomaticConnectionErrorsUseStatusInsteadOfOverlay(t *testing.T) {
 	failed := make(chan struct{})
 	f := &connectionFixture{demoAPI: newDemoAPI(), firstWatchFailure: failed}
@@ -79,13 +126,13 @@ func TestAutomaticConnectionErrorsUseStatusInsteadOfOverlay(t *testing.T) {
 	app.Type("id:chat-input", "保留草稿")
 	f.broken.Store(true)
 	close(failed)
-	app.Find("role:button 连接正常")
+	waitCompactConnection(app, "连接正常")
 	if app.Exists("id:error-banner") {
 		t.Fatal("automatic read failure showed an operation error")
 	}
 	app.Press("id:connection-status-demo-device")
 	app.WaitFor("id:connection-error-raw", time.Second)
-	app.Find("role:button 连接正常")
+	waitCompactConnection(app, "连接正常")
 	if raw := app.Find("id:connection-error-raw").Text; strings.Count(raw, "context deadline exceeded") != 1 {
 		t.Fatalf("duplicate details: %q", raw)
 	}
@@ -283,7 +330,7 @@ func TestReconnectStatusShowsAnimatedIndicator(t *testing.T) {
 		})
 	})
 	app.WaitFor("id:connection-retrying", time.Second)
-	app.Find("role:button 连接中")
+	waitCompactConnection(app, "连接中")
 	app.Screenshot("phone-connection-retrying")
 }
 
@@ -329,10 +376,10 @@ func TestVerifiedConnectionImmediatelyUpdatesIconAndIgnoresStalePresence(t *test
 			s.changed()
 		})
 	})
-	app.WaitFor("role:button 连接正常", time.Second)
+	waitCompactConnection(app, "连接正常")
 	close(f.release)
 	app.WaitUntil(time.Second, func() bool { return !s.presencePolling })
-	app.Find("role:button 连接正常")
+	waitCompactConnection(app, "连接正常")
 }
 
 func TestKeepAliveForegroundStillChecksConnectionAndResyncs(t *testing.T) {
@@ -352,7 +399,7 @@ func TestKeepAliveForegroundStillChecksConnectionAndResyncs(t *testing.T) {
 		})
 	})
 	app.WaitUntil(time.Second, func() bool { return f.reconnects.Load() == 1 })
-	app.WaitFor("role:button 连接正常", time.Second)
+	waitCompactConnection(app, "连接正常")
 	if app.Find("id:chat-input").Text != "前后台切换保留草稿" || f.sends.Load() != 0 {
 		t.Fatal("foreground recovery changed/replayed draft")
 	}

@@ -21,6 +21,7 @@ type catalogueState struct {
 	polling, manual, cached, cacheLoading bool
 	loaded                                bool
 	completed                             map[string]bool
+	codexAccess                           map[string]sessionWriteAccess
 	nextPoll                              time.Time
 	pollInterval                          time.Duration
 }
@@ -64,6 +65,7 @@ func (s *State) catalogueProgress() {
 }
 func (s *State) reconcileEnvironments() {
 	known := map[string]bool{}
+	ready := map[string]bool{}
 	for _, d := range s.devices {
 		id := str(d, "id")
 		known[id] = true
@@ -73,8 +75,18 @@ func (s *State) reconcileEnvironments() {
 		if !c.cached {
 			s.loadCachedWorkspace(id)
 		}
-		if !flag(d, "connected") && (c.polling || !c.nextPoll.IsZero()) {
-			s.cancelTargetCatalogue(id)
+		ready[id] = s.connectionReady(id)
+		if !ready[id] {
+			c.codexAccess = nil
+			if c.polling || !c.nextPoll.IsZero() {
+				s.cancelTargetCatalogue(id)
+			}
+		}
+	}
+	// A new connection must confirm activity, even if the cached page is identical.
+	for _, ss := range s.sessions {
+		if !ready[str(ss, "deviceId")] {
+			delete(s.sessionActivity, sessionIdentity(ss))
 		}
 	}
 	for id := range s.catalogues {
@@ -224,6 +236,9 @@ func (s *State) workspace(target string) workspaceCache {
 	w, ok := s.workspaces[target]
 	if !ok {
 		for _, session := range s.sessions {
+			if str(session, "providerId") == projectDraftProvider {
+				continue
+			}
 			id := str(session, "deviceId")
 			if id == target || id == "" && target == s.target {
 				w.sessions = append(w.sessions, session)
@@ -251,21 +266,15 @@ func (s *State) publishWorkspaces() {
 			entry["deviceId"] = id
 			if s.selected != nil && id == s.target && str(entry, "id") == str(s.selected, "id") && str(entry, "providerId") == str(s.selected, "providerId") {
 				title := str(entry, "title")
-				if title != "" && title != str(s.selected, "title") || flag(entry, "codexOwnerUnreachable") != flag(s.selected, "codexOwnerUnreachable") {
+				if title != "" && title != str(s.selected, "title") {
 					s.selected = copyObject(s.selected)
-					if title != "" {
-						s.selected["title"] = title
-					}
-					if flag(entry, "codexOwnerUnreachable") {
-						s.selected["codexOwnerUnreachable"] = true
-					} else {
-						delete(s.selected, "codexOwnerUnreachable")
-					}
+					s.selected["title"] = title
 				}
 			}
 			sessions = append(sessions, entry)
 		}
 	}
+	sessions = s.appendProjectDrafts(sessions)
 	s.providers = s.workspaces[s.target].providers
 	if !reflect.DeepEqual(s.sessions, sessions) {
 		s.sessions = sessions
@@ -277,6 +286,10 @@ func (s *State) applyCataloguePage(providerID string, incoming []Object, complet
 	s.applyEnvironmentPage(s.target, providerID, incoming, complete)
 }
 func (s *State) applyEnvironmentPage(target, providerID string, incoming []Object, complete bool) {
+	c := s.catalogue(target)
+	if providerID == "codex-app" && (complete || c.codexAccess == nil) {
+		c.codexAccess = make(map[string]sessionWriteAccess, len(incoming))
+	}
 	s.observeSessionActivity(target, incoming)
 	if complete {
 		s.reconcileSessionRemovals(target, providerID, incoming)
@@ -293,6 +306,15 @@ func (s *State) applyEnvironmentPage(target, providerID string, incoming []Objec
 	for _, session := range incoming {
 		if str(session, "providerId") == providerID && visibleSession(session) {
 			key := providerID + "|" + str(session, "id")
+			if providerID == "codex-app" {
+				access := writeAllowed
+				if flag(session, "codexOwnerCheckPending") {
+					access = writeUnconfirmed
+				} else if flag(session, "codexOwnerUnreachable") {
+					access = writeLocked
+				}
+				c.codexAccess[str(session, "id")] = access
+			}
 			next := copyObject(session)
 			if strings.TrimSpace(str(next, "title")) == "" {
 				next["title"] = previous[key]["title"]
@@ -308,7 +330,13 @@ func (s *State) applyEnvironmentPage(target, providerID string, incoming []Objec
 	sort.Slice(w.sessions, func(i, j int) bool { return sessionIdentity(w.sessions[i]) < sessionIdentity(w.sessions[j]) })
 	s.workspaces[target] = w
 	if complete {
-		s.catalogue(target).completed[providerID] = true
+		c.completed[providerID] = true
+	}
+	if w := s.stream; w != nil && w.writerReady && w.target == target && w.provider == providerID {
+		access, listed := c.codexAccess[w.session]
+		if access == writeLocked || complete && !listed {
+			w.writerReady = false
+		}
 	}
 	s.publishWorkspaces()
 	s.changed()

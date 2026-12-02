@@ -41,10 +41,12 @@ func (b *listTouchBrake) wrap(list core.List) core.Node {
 	if !b.enabled {
 		return list
 	}
-	b.ref = &core.Ref{}
-	list.Ref = b.ref
+	if list.Ref == nil {
+		list.Ref = &core.Ref{}
+	}
+	b.ref = list.Ref
 	list.OnScroll = func(e core.ScrollEvent) { b.offset = e.Offset }
 	list.OnMomentumStart = func(e core.ScrollEvent) { b.offset, b.momentum = e.Offset, true }
 	list.OnMomentumEnd = func(e core.ScrollEvent) { b.offset, b.momentum = e.Offset, false }
-	return core.View{TestID: "session-list-touch-surface", Style: fill, OnTouchCapture: b.capture, Children: []core.Node{list}}
+	return core.View{TestID: list.TestID + "-touch-surface", Style: fill, OnTouchCapture: b.capture, Children: []core.Node{list}}
 }

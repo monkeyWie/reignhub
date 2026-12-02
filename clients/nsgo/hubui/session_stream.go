@@ -3,6 +3,10 @@ package hubui
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/control"
@@ -24,10 +28,13 @@ type sessionStream struct {
 	journalBytes                          int
 	syncVersion                           uint64
 	approvals                             chan struct{}
+	approvalRevision                      atomic.Uint64
 	historyRetry                          readretry.Backoff
 	historyRetryVersion                   uint64
 	nextSnapshot                          time.Time
 	verified                              bool
+	writerReady                           bool
+	firstCodexRead                        bool
 	historyError                          error
 }
 
@@ -75,6 +82,11 @@ func (w *sessionStream) startSnapshot() {
 	if !w.current() || w.snapshotInFlight || time.Now().Before(w.nextSnapshot) {
 		return
 	}
+	if w.s.firstCodexTurns[w.key] {
+		w.firstCodexRead = true
+		w.syncing(true)
+		return
+	}
 	w.historyRetryVersion++
 	w.snapshotInFlight = true
 	w.historyError = nil
@@ -90,11 +102,15 @@ func (w *sessionStream) startSnapshot() {
 	// When re-entering a cached conversation, older partial turns can move
 	// its measured tail or temporarily shorten an already complete answer.
 	// Keep that page readable until this initial verification completes.
+	initialHistory := w.s.transcript
 	verifyingPage := !w.verified && len(objects(w.s.transcript["turns"])) > 0 && len(w.s.messageRows) > 0
 	var coldStore historyStorage
-	if w.target != control.LocalTarget && w.s.transcript == nil && w.s.snapshots != nil {
+	if w.target != control.LocalTarget && w.s.transcript == nil && !w.s.openingCacheChecked && w.s.snapshots != nil {
 		coldStore = w.s.snapshots.storage
 	}
+	firstCodexRead := w.firstCodexRead
+	openingCodex := w.provider == "codex-app" && !w.verified
+	w.firstCodexRead = false
 	go func() {
 		previewCtx, stopPreviews := context.WithCancel(w.ctx)
 		defer stopPreviews()
@@ -112,10 +128,27 @@ func (w *sessionStream) startSnapshot() {
 			options["historyItems"] = persistence.PageSize
 		}
 		v, err := rpc(ctx, w.s.api, w.target, w.provider, w.session, "transcript", options)
+		// The controller can reopen the conversation while the host is still
+		// materializing the first turn, after the local send has already settled.
+		if openingCodex {
+			for _, delay := range []time.Duration{250 * time.Millisecond, time.Second} {
+				if err == nil {
+					break
+				}
+				missingMetadata := firstCodexRead && strings.Contains(err.Error(), "failed to read session metadata")
+				if !missingMetadata && !codexFirstTurnPending(err) {
+					break
+				}
+				if readretry.Wait(ctx, delay) != nil {
+					break
+				}
+				v, err = rpc(ctx, w.s.api, w.target, w.provider, w.session, "transcript", options)
+			}
+		}
 		stopPreviews()
 		t := object(v)
 		var cached Object
-		if err == nil && coldStore != nil && str(t, "partialTurn") != "" {
+		if err == nil && coldStore != nil && (str(t, "nextCursor") != "" || str(t, "partialTurn") != "") {
 			// On a slow store the network may win the race with session entry.
 			// Verify the durable boundary before a suffix can replace that cache.
 			var page persistence.HistoryPage
@@ -129,10 +162,17 @@ func (w *sessionStream) startSnapshot() {
 			if cached != nil && w.s.transcript == nil {
 				w.s.applyCachedTranscript(cached)
 			}
-			prior := w.s.transcript
-			if err == nil && w.snapshotMatches(epoch, t) && w.target != control.LocalTarget && needsEarlierSnapshotPage(prior, t, !w.verified) {
+			prior := initialHistory
+			if prior == nil {
+				prior = cached
+			}
+			if prior == nil {
+				prior = w.s.transcript
+			}
+			verifying := !w.verified
+			if err == nil && w.snapshotMatches(epoch, t) && w.target != control.LocalTarget && needsEarlierSnapshotPage(prior, t, verifying) {
 				go func() {
-					t, err := w.bridgeSnapshot(prior, t)
+					t, err := w.bridgeSnapshot(prior, t, verifying)
 					w.s.cx.Post(func() {
 						if w.current() {
 							w.finishSnapshot(started, epoch, t, err)
@@ -146,6 +186,12 @@ func (w *sessionStream) startSnapshot() {
 	}()
 }
 
+func codexFirstTurnPending(err error) bool {
+	message := err.Error()
+	return strings.Contains(message, "thread/turns/list is unavailable before first user message") ||
+		strings.Contains(message, "includeTurns is unavailable before first user message")
+}
+
 func (w *sessionStream) applySnapshotPreview(epoch string, partial Object, verifyingPage, coldStore bool) {
 	if !w.current() || !w.snapshotMatches(epoch, partial) {
 		return
@@ -153,7 +199,8 @@ func (w *sessionStream) applySnapshotPreview(epoch string, partial Object, verif
 	if verifyingPage || (!w.verified && w.s.openingRow.turn != "" && len(w.s.messageRows) > 0) {
 		return
 	}
-	if str(partial, "partialTurn") != "" && (coldStore || len(objects(w.s.transcript["turns"])) != 0) {
+	awaitingCache := coldStore && !w.s.openingCacheChecked
+	if awaitingCache && str(partial, "nextCursor") != "" || str(partial, "partialTurn") != "" && (awaitingCache || len(objects(w.s.transcript["turns"])) != 0) {
 		return
 	}
 	if len(objects(partial["turns"])) == 0 {
@@ -244,8 +291,14 @@ func (w *sessionStream) replayAfter(t Object) []Object {
 // A fragment is an addition, never an authoritative deletion. Keep cached
 // messages and the live tail until the complete snapshot can reconcile them.
 func previewTranscript(old, partial Object) Object {
+	cached := objects(old["turns"])
+	ids := historyRowIDs(objects(partial["turns"]))
+	if len(cached) > 0 && !slices.ContainsFunc(cached, func(t Object) bool { return ids[str(t, "id")] }) {
+		// This fragment cannot yet place the cached rows on either side.
+		return old
+	}
 	previous := map[string]Object{}
-	for _, turn := range objects(old["turns"]) {
+	for _, turn := range cached {
 		previous[str(turn, "id")] = turn
 	}
 	next := copyObject(partial)
@@ -255,36 +308,40 @@ func previewTranscript(old, partial Object) Object {
 	turns := []Object{}
 	for _, turn := range objects(partial["turns"]) {
 		value := copyObject(turn)
-		items := []Object{}
-		seen := map[string]bool{}
-		for _, item := range objects(turn["items"]) {
-			seen[str(item, "id")] = true
-			items = append(items, item)
-		}
-		for _, item := range objects(previous[str(turn, "id")]["items"]) {
-			if !seen[str(item, "id")] {
-				items = append(items, item)
-			}
-		}
-		value["items"] = items
+		value["items"] = insertCachedRows(objects(previous[str(turn, "id")]["items"]), objects(turn["items"]))
 		turns = append(turns, value)
 	}
 	next["turns"] = turns
 	next = mergeLatest(old, next)
-	turns = append([]Object{}, objects(next["turns"])...)
-	seen := map[string]bool{}
-	for _, turn := range turns {
-		seen[str(turn, "id")] = true
-	}
-	for _, turn := range objects(old["turns"]) {
-		if !seen[str(turn, "id")] {
-			seen[str(turn, "id")] = true
-			turns = append(turns, turn)
-		}
-	}
-	next["turns"] = turns
+	next["turns"] = insertCachedRows(cached, objects(next["turns"]))
 	return next
 }
+
+// Keep missing runs before their next shared row. Only a trailing run with
+// no later anchor belongs at the end of a progressive preview.
+func insertCachedRows(cached, incoming []Object) []Object {
+	ids := historyRowIDs(incoming)
+	prefixes := map[string][]Object{}
+	var pending []Object
+	for _, row := range cached {
+		id := str(row, "id")
+		if !ids[id] {
+			pending = append(pending, row)
+		} else if len(pending) > 0 {
+			prefixes[id], pending = pending, nil
+		}
+	}
+	if len(prefixes) == 0 && len(pending) == 0 {
+		return incoming
+	}
+	var rows []Object
+	for _, row := range incoming {
+		rows = append(rows, prefixes[str(row, "id")]...)
+		rows = append(rows, row)
+	}
+	return append(rows, pending...)
+}
+
 func (w *sessionStream) batch(b Object) {
 	if !w.current() {
 		return
@@ -303,9 +360,11 @@ func (w *sessionStream) batch(b Object) {
 	refreshSettings := w.epoch == "" || flag(b, "reset")
 	w.epoch, w.cursor = str(b, "epoch"), number(b, "cursor")
 	for _, e := range events {
+		if str(e, "turnId") != "" {
+			w.s.releaseFirstCodexHistory(w.key)
+		}
 		if str(e, "kind") == "composerSettings" {
 			refreshSettings = true
-			break
 		}
 	}
 	if refreshSettings {
@@ -382,6 +441,11 @@ func (w *sessionStream) run(epoch string, cursor int64) {
 		w.s.cx.Post(func() {
 			if w.current() {
 				w.s.setConnectionIssue(w.target, "watch", err)
+				if err != nil {
+					w.writerReady = false
+				} else if probe && w.provider == "codex-app" {
+					w.writerReady = flag(object(v), "codexWriterReady") && w.s.sessionWriteAccess() != writeLocked
+				}
 				if err == nil {
 					w.batch(object(v))
 				} else if !w.snapshotInFlight {
@@ -401,6 +465,7 @@ func (w *sessionStream) run(epoch string, cursor int64) {
 		case <-applied:
 		}
 		if err != nil {
+			probe = true
 			if readretry.Wait(w.ctx, retry.Next(err)) != nil {
 				return
 			}
@@ -422,16 +487,17 @@ func (w *sessionStream) pollApprovals() {
 	timer := time.NewTicker(5 * time.Second)
 	defer timer.Stop()
 	for w.ctx.Err() == nil {
+		revision := w.approvalRevision.Load()
 		v, err := rpc(w.ctx, w.s.api, w.target, w.provider, w.session, "approvals", nil)
 		w.s.cx.Post(func() {
-			if w.current() && err == nil {
-				w.s.approvals = nil
+			if w.current() && err == nil && revision == w.approvalRevision.Load() {
+				var active []Object
 				for _, a := range objects(v) {
 					if str(a, "sessionId") == w.session {
-						w.s.approvals = append(w.s.approvals, a)
+						active = append(active, a)
 					}
 				}
-				w.s.pruneQuestionDrafts()
+				w.s.setApprovals(active)
 				w.s.changed()
 			}
 		})
@@ -448,4 +514,13 @@ func (w *sessionStream) pollApprovals() {
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+func (s *State) setApprovals(active []Object) {
+	if reflect.DeepEqual(active, s.approvals) {
+		return
+	}
+	s.approvals = active
+	s.pruneQuestionDrafts()
+	s.rebuildMessages()
 }

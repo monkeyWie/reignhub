@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -48,6 +49,10 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 		return err
 	}
 	defer ws.CloseNow()
+	if opts.HostSignal != nil {
+		opts.HostSignal(true)
+		defer opts.HostSignal(false)
+	}
 	if dataWS != nil {
 		defer dataWS.CloseNow()
 	}
@@ -87,7 +92,16 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 		}
 		heartbeat.received()
 		var f relay.Frame
-		if json.Unmarshal(raw, &f) != nil || f.Peer == "" {
+		if json.Unmarshal(raw, &f) != nil {
+			continue
+		}
+		if f.Kind == "directory-changed" && f.Peer == "" {
+			if opts.DirectoryChanged != nil {
+				opts.DirectoryChanged()
+			}
+			continue
+		}
+		if f.Peer == "" {
 			continue
 		}
 		if f.Kind == "account-removed" {
@@ -159,6 +173,7 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 	limiter := make(chan struct{}, 8)
 	probes := make(chan struct{}, 2)
 	terminalSlots := make(chan struct{}, 4)
+	previewSlots := make(chan struct{}, 48)
 	var reads hostReads
 	peer, err = newWire(ctx, ws, peerID, key, true, opts, func(data []byte) {
 		if opts.ResolveKey != nil {
@@ -202,6 +217,9 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 		slots := limiter
 		if req.Method == "network" {
 			slots = probes // Liveness must remain measurable while Agent reads stall.
+		}
+		if strings.HasPrefix(req.Method, "preview.") {
+			slots = previewSlots
 		}
 		if req.Method == "terminal.read" {
 			slots = terminalSlots

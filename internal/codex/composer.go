@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,11 +157,35 @@ func (p *Provider) permissionChoices(ctx context.Context) ([]provider.ComposerCh
 	return out, nil
 }
 
+// Read model and effort as a pair so a newer model cannot inherit the previous
+// model's effort. A present null effort in thread settings clears older values.
+func ipcModelEffort(latest, mode map[string]any, lastModel, lastEffort string) (model, effort string) {
+	if nativeMode := object(latest["collaborationMode"]); nativeMode != nil {
+		mode = nativeMode
+	}
+	modeSettings := object(mode["settings"])
+	threadModel := stringValue(latest["model"])
+	modeModel := stringValue(modeSettings["model"])
+	model = cmp.Or(threadModel, lastModel, modeModel)
+	if value, ok := latest["effort"]; ok {
+		return model, stringValue(value)
+	}
+	if (lastModel == "" || lastModel == model) && lastEffort != "" {
+		return model, lastEffort
+	}
+	if modeModel == "" || modeModel == model {
+		return model, stringValue(modeSettings["reasoning_effort"])
+	}
+	return model, ""
+}
+
+func stateModelEffort(state map[string]any) (string, string) {
+	return ipcModelEffort(object(state["latestThreadSettings"]), object(state["latestCollaborationMode"]), stringValue(state["latestModel"]), stringValue(state["latestReasoningEffort"]))
+}
+
 func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]provider.ComposerControl, error) {
-	p.mu.Lock()
-	settings := p.composerSettings[id]
-	p.mu.Unlock()
-	var unloaded bool
+	var settings codexSettings
+	var unloaded, explicitOwnerEffort bool
 	var state json.RawMessage
 	if b := p.appBridge(); b != nil {
 		b.mu.Lock()
@@ -170,19 +195,22 @@ func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]pr
 		b.mu.Unlock()
 	}
 	var snapshot struct {
-		CurrentPermissions, LatestThreadSettings *codexSettings
-		LatestModel, LatestReasoningEffort       string
+		CurrentPermissions                            *codexSettings
+		LatestThreadSettings, LatestCollaborationMode map[string]any
+		LatestModel, LatestReasoningEffort            string
 	}
 	if len(state) > 0 && json.Unmarshal(state, &snapshot) == nil {
-		settings = codexSettings{}
-		if snapshot.LatestThreadSettings != nil {
-			settings = *snapshot.LatestThreadSettings
-		}
 		if current := snapshot.CurrentPermissions; current != nil && (current.ActivePermissionProfile.ID != "" || current.SandboxPolicy.Type != "" || current.Sandbox.Type != "") {
 			settings = *current
+		} else if snapshot.LatestThreadSettings != nil {
+			_ = json.Unmarshal(rawJSON(snapshot.LatestThreadSettings), &settings)
 		}
-		settings.Model, settings.Effort = snapshot.LatestModel, snapshot.LatestReasoningEffort
+		_, explicitOwnerEffort = snapshot.LatestThreadSettings["effort"]
+		settings.Model, settings.Effort = ipcModelEffort(snapshot.LatestThreadSettings, snapshot.LatestCollaborationMode, snapshot.LatestModel, snapshot.LatestReasoningEffort)
 	} else {
+		p.mu.Lock()
+		prior := p.composerSettings[id]
+		p.mu.Unlock()
 		var metadata struct {
 			Thread struct {
 				ID, Model, ReasoningEffort string
@@ -200,8 +228,20 @@ func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]pr
 		p.mu.Lock()
 		settings = p.composerSettings[id]
 		p.mu.Unlock()
-		if settings.Model == "" {
-			settings.Model, settings.Effort = metadata.Thread.Model, metadata.Thread.ReasoningEffort
+		thread := metadata.Thread
+		if settings.Model == prior.Model && settings.Effort == prior.Effort {
+			if thread.Model != "" && thread.Model != settings.Model {
+				settings.Model, settings.Effort = thread.Model, ""
+			}
+			if thread.ReasoningEffort != "" {
+				settings.Effort = thread.ReasoningEffort
+			}
+		}
+	}
+	if settings.Effort == "" && !explicitOwnerEffort {
+		storedModel, effort := storedThreadEffort(ctx, codexProjectHome(), id)
+		if settings.Model == "" || settings.Model == storedModel {
+			settings.Model, settings.Effort = cmp.Or(settings.Model, storedModel), effort
 		}
 	}
 	var controls []provider.ComposerControl
@@ -224,8 +264,8 @@ func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]pr
 		if !(m.ID == model || model == "" && m.Default) || len(m.Efforts) == 0 {
 			continue
 		}
-		effort := m.DefaultEffort
-		if settings.Model == m.ID && settings.Effort != "" {
+		effort := ""
+		if settings.Model == "" || settings.Model == m.ID {
 			effort = settings.Effort
 		}
 		controls = append(controls, provider.ComposerControl{ID: "effort", Label: "推理级别", Selected: effort, Choices: m.Efforts})

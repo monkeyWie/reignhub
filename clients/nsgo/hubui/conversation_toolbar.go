@@ -22,17 +22,73 @@ func (s *State) contentToolbarSlot(cx *core.Scope) core.Node {
 		Style: fill.Merge(core.Style{Height: core.Pct(100), Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 12, Right: 12}, Margin: core.Edges{Left: 5}}),
 		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			if selection.Get() == "" {
-				return nil
+				return spacer()
 			}
 			return core.Untracked(cx, func() core.Node { return s.conversationToolbar(cx) })
-		})},
+		}), s.restorePreviewButton(cx), s.portsButton(cx), s.downloadButton(cx)},
 	}
 }
 
+func compactActionRow(cx *core.Scope, id, title string, icon func() *core.SVG, action func(), disabled func() bool) core.Node {
+	return base.MenuItem{TestID: id, Label: title, Disabled: disabled, OnSelect: action,
+		Style: core.Style{MinHeight: core.Pt(48), Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(6, 14), Gap: 15, CornerRadius: 10},
+		StyleFunc: func() core.Style {
+			st := pressStyle(cx)
+			if disabled != nil && disabled() {
+				st.Opacity = core.Alpha(.46)
+			}
+			return st
+		},
+		Children: []core.Node{glyph(cx, icon, 19), singleLine(cx, func() string { return title }, 15, false)},
+	}
+}
+
+const compactHeaderPillHeight = 52
+const compactMoreButtonSize = 44
+
+func (s *State) compactConversationActions(cx *core.Scope, open *core.Signal[bool]) core.Node {
+	l := locales.For(cx)
+	title := singleLine(cx, func() string {
+		s.read()
+		if name := str(s.selected, "title"); name != "" {
+			return name
+		}
+		return l.UnnamedSession()
+	}, 13, true)
+	title.TestID = "conversation-actions-title"
+	title.Style.Margin = core.Edges{Left: 14, Right: 14, Top: 8, Bottom: 6}
+	items := []core.Node{title}
+	if terminal := s.terminalMenuItem(cx); terminal != nil {
+		items = append(items, terminal)
+	}
+	if !isWeb() {
+		items = append(items, compactActionRow(cx, "ports", l.Ports(), lucide.Cable, func() { s.dialog.Set("ports") }, nil))
+	}
+	items = append(items, compactActionRow(cx, "downloads", l.Downloads(), lucide.Download, func() { s.dialog.Set("downloads") }, nil),
+		compactActionRow(cx, "attachment-cache", l.ManageAttachmentCache(), lucide.HardDrive, func() { s.dialog.Set("clear-cache") }, nil))
+	return core.View{Ref: s.downloadTarget(cx), Children: []core.Node{base.Menu{
+		TestID: "conversation-more", Label: l.MoreConversationActions(), Open: open.Get,
+		OnOpenChange: func(value bool, _ base.Reason) { open.Set(value) },
+		Placement:    core.PlaceBottom, Align: core.AlignEnd, Margin: 8,
+		// Bottom placement starts at the bottom of the centered trigger.
+		// Move the panel up to the top of the surrounding capsule.
+		Offset:    -(compactHeaderPillHeight + compactMoreButtonSize) / 2,
+		Style:     core.Style{Width: core.Pt(compactMoreButtonSize), Height: core.Pt(compactMoreButtonSize), CornerRadius: 22, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+		StyleFunc: func() core.Style { return pressStyle(cx) }, Trigger: glyph(cx, lucide.Ellipsis, 20),
+		PopupStyle: core.Style{Padding: core.All(8), CornerRadius: 22},
+		PopupStyleFunc: func() core.Style {
+			c := palette(cx)
+			return core.Style{Width: core.Pt(min(244, cx.Env().Window().Width-20)), Background: c.elevated, Color: c.foreground,
+				Shadows: []core.BoxShadow{{Offset: core.Point{Y: 6}, Blur: 24, Color: core.RGB(0).Faded(choose(cx.Dark(), float32(.30), .13))}}}
+		},
+		Children: items,
+	}}}
+}
+
 func (s *State) conversationToolbar(cx *core.Scope) core.Node {
-	cache := labelledIconButton(cx, "attachment-cache", "管理附件缓存", lucide.HardDrive, func() { s.dialog.Set("clear-cache") }).(core.View)
+	cache := contextualIconButton(cx, "attachment-cache", locales.For(cx).ManageAttachmentCache(), lucide.HardDrive, func() { s.dialog.Set("clear-cache") })
 	cache.Desktop.WindowDrag = core.WindowDragOff
-	cache.Style.Width, cache.Style.Height, cache.Style.MinHeight, cache.Style.Padding = core.Pt(32), core.Pt(30), core.Pt(30), core.All(7)
+	cache.Style.Width = core.Pt(32)
 	return core.View{TestID: "conversation-header", Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Height: core.Pct(100)}),
 		Children: []core.Node{
 			core.View{TestID: "conversation-title-control", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{MaxWidth: core.Pt(360), MinWidth: core.Pt(0), FlexShrink: 1}, Children: []core.Node{s.conversationDetails(cx)}},
@@ -78,7 +134,7 @@ func (s *State) conversationDetails(cx *core.Scope) core.Node {
 		Children: []core.Node{core.View{TestID: "conversation-info-panel", Style: core.Style{Gap: 14, MinWidth: core.Pt(0)}, Children: []core.Node{
 			heading,
 			row(s.hostGlyph(cx, s.target, 16), singleLine(cx, func() string { s.read(); return s.environmentName(s.target) }, 13, true)),
-			row(agentGlyph(cx, str(s.selected, "providerId"), 16), singleLine(cx, func() string { s.read(); return s.providerName(s.target, str(s.selected, "providerId")) }, 13, true)),
+			row(agentGlyph(cx, s.sessionAgent(s.selected), 16), singleLine(cx, func() string { s.read(); return s.providerName(s.target, s.sessionAgent(s.selected)) }, 13, true)),
 			core.Show{When: func() bool { s.read(); return projectDirectory(s.selected).Path != "" }, Then: func(cx *core.Scope) core.Node {
 				return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{label(cx, locales.For(cx).Projects(), 11, true),
 					singleLine(cx, func() string { s.read(); return projectDirectory(s.selected).Title }, 13, false),

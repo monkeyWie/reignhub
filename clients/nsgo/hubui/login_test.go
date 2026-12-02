@@ -161,3 +161,60 @@ func TestNativePasswordAndSocialLogin(t *testing.T) {
 		})
 	}
 }
+
+func TestPhoneLoginCodeStaysVisibleWithKeyboard(t *testing.T) {
+	target := nsgotest.Target()
+	if isWeb() || (target != "" && target != "android" && target != "ios_simulator") {
+		t.Skip("phone login")
+	}
+	env := core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}
+	var cx *core.Scope
+	f := &feedbackAPI{demoAPI: newDemoAPI(), requests: make(chan feedbackRequest, 8)}
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		s := newState(cx, f)
+		s.applyColors()
+		s.dialog.Set("account")
+		return core.Dynamic(func(scope *core.Scope) core.Node { return s.dialogView(scope, s.dialog.Get()) })
+	}, nsgotest.Size(360, 800), nsgotest.Environment(env))
+	app.Press("id:account-email")
+	app.Type("id:account-email", "fixture@example.test")
+	app.Advance(400 * time.Millisecond)
+	app.Press("id:account-start")
+	awaitFeedback(t, f).result <- nil
+	app.WaitFor("id:account-otp", 3*time.Second)
+	if target == "" {
+		env.KeyboardHeight = 306
+		app.SetEnvironment(env)
+	}
+	app.WaitUntil(5*time.Second, func() bool { return cx.Env().KeyboardHeight() > 0 })
+	check := func(stage string) {
+		t.Helper()
+		// Let the native keyboard's animation and the field reveal finish.
+		app.Advance(400 * time.Millisecond)
+		app.Settle()
+		app.Screenshot("phone-login-" + stage)
+		body := app.Find("id:dialog-account-body").Bounds()
+		header := app.Find("id:dialog-account-close-header").Bounds()
+		top := max(body.Origin.Y, header.Origin.Y+header.Size.Height)
+		bottom := min(body.Origin.Y+body.Size.Height, cx.Env().Window().Height-cx.Env().KeyboardHeight())
+		for _, id := range []string{"account-otp", "account-verify"} {
+			b := app.Find("id:" + id).Bounds()
+			if b.Size.Height < 44 || b.Origin.Y < top-1 || b.Origin.Y+b.Size.Height > bottom+1 {
+				t.Fatalf("%s: %s bounds %v outside visible form %g..%g", stage, id, b, top, bottom)
+			}
+		}
+	}
+	check("empty")
+	const otp = "id:account-otp >> label:/.+/"
+	app.Type(otp, "012345")
+	check("complete")
+	app.Press("id:account-start")
+	awaitFeedback(t, f).result <- nil
+	app.WaitUntil(time.Second, func() bool { return app.Find(otp).Text == "" })
+	check("resend")
+	app.Type(otp, "123456")
+	app.Press("id:account-verify")
+	awaitFeedback(t, f).result <- nil
+	app.WaitForGone("id:dialog-account", 2*time.Second)
+}

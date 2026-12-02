@@ -12,13 +12,13 @@ ReignHub shows one **Codex** integration. Sessions created in the App, CLI or VS
 3. Open ReignHub. Codex connects automatically and its switch defaults on.
 4. Open a session in the sidebar, or connect another device to manage it remotely.
 
-No App restart or separate CLI enablement is required. On desktop platforms, live interaction requires a compatible, reachable local Codex connection service. A visible history entry alone does not prove its current owner can be reached.
+ReignHub uses local IPC when it can reach the window that owns a session. If IPC is unavailable, ReignHub uses its own Codex backend to create sessions or continue an unlocked session. Saved messages continue to sync while another window holds the session. Close the chat in that window and select **Retry** in the composer to send messages here. On supported hosts, select **Branch chat** to continue from the saved conversation in a new session. ReignHub reconnects automatically when IPC returns.
 
 <ArchitectureDiagram kind="codex" />
 
 ## Ownership and quitting
 
-Existing sessions execute through their current owner. Sessions created by ReignHub use its private Codex backend. Explicitly quitting ReignHub closes that backend and may interrupt its tasks; it does not terminate the external Codex App, CLI or editor. Closing the window keeps ReignHub in the tray.
+Existing sessions execute through their current owner. Sessions created by ReignHub use its private Codex backend. With a Codex version that supports local sockets, running tasks continue after you quit ReignHub. Reopening ReignHub reconnects to the same backend. If that process has stopped, ReignHub starts a replacement and shows the saved history. Older, stdio-only Codex versions end their backend on quit. Closing the window keeps ReignHub in the tray.
 
 ## Connection and retry
 

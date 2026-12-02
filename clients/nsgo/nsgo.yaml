@@ -13,6 +13,7 @@ licenses:
   # The BSD-licensed memory module also ships a LICENSE-LOGO URL for its artwork.
   allow: [modernc.org/memory]
 android:
+  loopback_cleartext: true
   permissions: [android.permission.INTERNET, android.permission.CAMERA, android.permission.POST_NOTIFICATIONS]
 linux:
   maintainer: "liwei <liwei2633@gmail.com>"
@@ -20,6 +21,8 @@ linux:
   license: MIT
 apple:
   info:
+    NSAppTransportSecurity:
+      NSAllowsLocalNetworking: true
     NSCameraUsageDescription: 扫描 ReignHub 设备二维码以连接电脑。
 
 i18n:

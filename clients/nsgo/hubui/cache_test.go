@@ -83,7 +83,7 @@ func startCachedWorkspace(t *testing.T, connected bool, noCache ...bool) (*nsgot
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
-	app.WaitFor("id:device-demo-device", time.Second)
+
 	return app, f
 }
 
@@ -103,7 +103,7 @@ func TestSavedDeviceOpensCachedMessagesWhileConnectingAndAfterFailure(t *testing
 		t.Fatal("connection gated editing or initiated reads before connecting")
 	}
 	f.connectResult <- errors.New("设备离线")
-	app.WaitFor("role:button 未连接", time.Second)
+	waitCompactConnection(app, "未连接")
 	app.Find("text:本地保存的完整消息")
 	if app.Exists("text:设备离线，显示本地缓存；连接恢复后同步最新消息。") {
 		t.Fatal("connection status must stay in the header, not below messages")
@@ -171,7 +171,7 @@ func TestLateDiskSnapshotCannotOverwriteNewerLiveMessages(t *testing.T) {
 	f := &lateSnapshotAPI{cachedWorkspaceAPI: base, started: make(chan struct{}), release: make(chan struct{})}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
-	app.WaitFor("id:device-demo-device", time.Second)
+
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)
 	app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
 	app.WaitFor("text:后台同步到的最新消息", time.Second)

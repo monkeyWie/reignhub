@@ -3,6 +3,7 @@ package hubui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,73 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+type archivePathFixture struct {
+	*downloadFixture
+	path string
+}
+
+func (f *archivePathFixture) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.call" && str(r, "method") == "host.attachment.path" {
+		if target != "local" || str(r, "provider") != "codex" || str(r, "session") != "fixture" || str(object(r["params"]), "id") != "report" {
+			return nil, fmt.Errorf("wrong attachment scope")
+		}
+		return f.path, nil
+	}
+	return f.downloadFixture.Call(ctx, method, p, target, r)
+}
+
+func TestLocalMessageAttachmentFolder(t *testing.T) {
+	if nsgotest.Target() != "" || isWeb() {
+		t.Skip("isolated file-manager inspection")
+	}
+	name := "report #20%.md"
+	source, saved := filepath.Join(t.TempDir(), name), filepath.Join(t.TempDir(), name)
+	for _, path := range []string{source, saved} {
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &archivePathFixture{downloadFixture: &downloadFixture{demoAPI: newDemoAPI()}, path: saved}
+	for _, target := range []string{"remote", "local"} {
+		var s *State
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			cx.SetTheme(core.DefaultTheme())
+			s = newState(cx, f)
+			s.target, s.selected = target, Object{"providerId": "codex", "id": "fixture", "cwd": filepath.Dir(source)}
+			a := Object{"id": "report", "name": name, "source": source, "state": "ready", "kind": "file"}
+			return s.message(cx, func() Message { return Message{ID: "fixture", Role: "assistant", Attachments: []Object{a}} })
+		}, nsgotest.Size(550, 400), nsgotest.Measure(), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+		app.Hover("id:attachment-report")
+		if target == "remote" {
+			if app.Exists("id:reveal-report") || !app.Exists("id:download-report") {
+				t.Fatal("remote attachment advertised the wrong actions")
+			}
+			continue
+		}
+		left, right := globalBounds(app.Find("id:reveal-report")), globalBounds(app.Find("id:download-report"))
+		if left.Size.Width <= 0 || left.Origin.X+left.Size.Width > right.Origin.X {
+			t.Fatalf("folder and download actions overlap: %+v %+v", left, right)
+		}
+		app.Press("id:reveal-report")
+		app.WaitUntil(time.Second, func() bool { return len(app.RevealedFiles) == 1 })
+		if app.RevealedFiles[0] != source {
+			t.Fatalf("expected original file, got %q", app.RevealedFiles)
+		}
+		if err := os.Remove(source); err != nil {
+			t.Fatal(err)
+		}
+		app.RightClick("id:attachment-report")
+		app.Press("id:attachment-reveal-action")
+		app.WaitUntil(time.Second, func() bool { return len(app.RevealedFiles) == 2 })
+		if app.RevealedFiles[1] != saved || len(s.downloads.tasks.GetUntracked()) != 0 || f.reads.Load() != 0 {
+			t.Fatal("reveal did not select the archived copy independently of download", app.RevealedFiles)
+		}
+		if s.noticeGeneration != 0 {
+			t.Fatal("opening the file manager also displayed a workspace notice")
+		}
+	}
+}
 
 type linkRoutingAPI struct {
 	*downloadFixture
@@ -41,6 +109,7 @@ func TestMessageFileLinksFollowExecutionDevice(t *testing.T) {
 		{"local relative", "local", "build%20file.zip", true, true, false, true, false},
 		{"local absolute", "local", filepath.ToSlash(file), true, true, false, true, false},
 		{"remote matching local path", "remote", filepath.ToSlash(file), true, true, true, false, false},
+		{"remote Windows forward slashes", "remote", "D:/project/build.zip", true, true, true, false, false},
 		{"remote Windows path", "remote", `C:\project\build.zip`, true, true, true, false, false},
 		{"remote unavailable", "remote", "build%20file.zip", true, false, false, false, true},
 		{"remote unexported", "remote", "build%20file.zip", false, false, false, false, true},
@@ -71,10 +140,15 @@ func TestMessageFileLinksFollowExecutionDevice(t *testing.T) {
 			if !pointer {
 				t.Fatal("message link has no pointer cursor")
 			}
+			dir := t.TempDir()
+			app.PickDirectories = func(nsgotest.DirectoryPick) []core.Directory { return []core.Directory{{Path: dir}} }
 			app.Press("text:Download file")
 			if tc.download {
-				app.WaitFor("id:attachment-download-save", time.Second)
-				if len(app.Saves) != 1 || !bytes.Equal(app.Saves[0].Data, f.data) {
+				app.WaitUntil(time.Second, func() bool {
+					return len(s.downloads.tasks.GetUntracked()) == 1 && s.downloads.count.GetUntracked() == 0
+				})
+				data, err := os.ReadFile(filepath.Join(dir, "ReignHub.apk"))
+				if err != nil || !bytes.Equal(data, f.data) {
 					t.Fatal("remote link did not save verified bytes")
 				}
 				select {
@@ -85,7 +159,7 @@ func TestMessageFileLinksFollowExecutionDevice(t *testing.T) {
 				default:
 					t.Fatal("remote attachment was not read")
 				}
-			} else if f.reads.Load() != 0 || app.Exists("id:attachment-download") {
+			} else if f.reads.Load() != 0 || len(s.downloads.tasks.GetUntracked()) != 0 {
 				t.Fatal("local/unavailable link downloaded")
 			}
 			if tc.reveal {

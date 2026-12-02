@@ -125,6 +125,28 @@ func TestTerminalOwnershipReplayAndRecovery(t *testing.T) {
 		t.Fatal("delayed open recreated a terminated process", err)
 	}
 }
+
+func TestTerminalDeviceScopeIsolation(t *testing.T) {
+	m, _, legacy, p, _ := fixture(t)
+	owner := Scope{Owner: legacy.Owner}
+	opened := openFixture(t, m, owner, p)
+	p.Attachment = opened.Attachment
+	ctx := context.Background()
+	for _, other := range []Scope{legacy, {Owner: "controller-b"}} {
+		if _, err := m.Attach(ctx, other, p); !errors.Is(err, ErrMissing) {
+			t.Fatal("foreign attachment", other, err)
+		}
+		if err := m.Terminate(ctx, other, p); !errors.Is(err, ErrMissing) {
+			t.Fatal("foreign close", other, err)
+		}
+	}
+	if err := m.Terminate(ctx, owner, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CloseStatus(ctx, legacy, p); !errors.Is(err, ErrMissing) {
+		t.Fatal("foreign close confirmation", err)
+	}
+}
 func TestTerminalCancellationDoesNotStopShell(t *testing.T) {
 	m, e, s, p, _ := fixture(t)
 	initial := openFixture(t, m, s, p)

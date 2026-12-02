@@ -11,7 +11,7 @@ import (
 )
 
 // All trailing sidebar actions share the title-bar button's center line.
-func sidebarIconButton(cx *core.Scope, id, title string, icon func() *core.SVG, action func()) core.Node {
+func sidebarIconButton(cx *core.Scope, id, title string, icon func() *core.SVG, action func()) core.View {
 	v := labelledIconButton(cx, id, title, icon, action).(core.View)
 	v.Style.Width, v.Style.Height, v.Style.MinHeight, v.Style.Padding = core.Pt(40), core.Pt(36), core.Pt(36), core.All(8)
 	if !cx.Env().Desktop() {
@@ -32,10 +32,15 @@ func (s *State) accountName() string {
 }
 
 func (s *State) refreshAccountStatus() {
-	if s.accountStatusLoading || s.ctx.Err() != nil {
+	if s.accountStatusLoading {
+		s.accountRefreshPending = true
+		return
+	}
+	if s.ctx.Err() != nil {
 		return
 	}
 	s.accountStatusLoading = true
+	s.accountChecked = time.Now()
 	method, origin := "client.account.status", serviceOrigin()
 	if s.api.CanHost() {
 		method = "host.account.status"
@@ -54,13 +59,23 @@ func (s *State) refreshAccountStatus() {
 			var list any
 			list, listErr = s.api.Call(ctx, strings.TrimSuffix(method, "status")+"devices", params, "", nil)
 			directory = objects(object(list)["devices"])
+			if service := str(object(list), "service"); service != "" {
+				origin = service
+			}
 		}
 		s.cx.Post(func() {
 			s.accountStatusLoading = false
+			if s.accountRefreshPending {
+				s.accountRefreshPending = false
+				defer s.refreshAccountStatus()
+			}
 			if s.ctx.Err() == nil && err == nil {
 				s.accountStatus = object(v)
+				if flag(s.accountStatus, "linked") {
+					s.accountLogin = nil
+				}
 				if listErr == nil {
-					s.accountDevices = directory
+					s.applyAccountDirectory(origin, directory)
 				}
 				s.changed()
 			}

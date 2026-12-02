@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -27,46 +28,47 @@ func (d *Dispatcher) terminal(ctx context.Context, r Request) (any, error) {
 	if remote && (owner == "" || d.RemoteTerminalAllowed == nil || !d.RemoteTerminalAllowed()) {
 		return nil, &ResponseError{Code: "TERMINAL_DENIED", Message: "请在被控设备的「设置 → 连接」中开启远程终端"}
 	}
-	if !remote {
+	if remote {
+		owner = "remote:" + owner
+	} else {
 		owner = "local"
 	}
-	if r.Provider == "" || r.Session == "" || d.Providers[r.Provider] == nil {
-		return nil, errors.New("请选择有效会话")
-	}
-	if d.ProviderEnabled != nil && !d.ProviderEnabled(r.Provider) {
-		return nil, errors.New("此 Agent 已在本机关闭")
-	}
-	if r.Method == "terminal.profiles" {
-		return terminal.Profiles(ctx)
-	}
 	var p terminal.Params
-	if err := json.Unmarshal(r.Params, &p); err != nil {
+	if len(r.Params) > 0 && json.Unmarshal(r.Params, &p) != nil {
 		return nil, errors.New("无效终端参数")
 	}
-	scope := terminal.Scope{Owner: owner, Provider: r.Provider, Session: r.Session}
+	scope := terminal.Scope{Owner: owner}
+	if r.Provider != "" {
+		var err error
+		scope, err = d.legacyTerminalScope(owner, r, p)
+		if err != nil {
+			return nil, err
+		}
+	} else if r.Session != "" || p.DraftID != "" {
+		return nil, errors.New("无效终端范围")
+	}
 	switch r.Method {
+	case "terminal.profiles":
+		return terminal.Profiles(ctx)
 	case "terminal.open", "terminal.openProfile":
 		if (r.Method == "terminal.openProfile") != (p.Profile != "") {
 			return nil, errors.New("无效终端配置")
 		}
 		return d.Terminals.Open(ctx, scope, p, func(ctx context.Context) (string, error) {
-			t, err := d.Providers[r.Provider].Transcript(ctx, r.Session, "")
-			if err != nil {
-				return "", err
-			}
-			if t.Session.ID != r.Session {
-				return "", errors.New("会话不存在")
-			}
-			dir := strings.TrimSpace(t.Session.CWD)
-			if dir == "" {
-				dir = strings.TrimSpace(t.Session.ProjectDir)
+			dir := p.CWD
+			if r.Provider != "" {
+				var err error
+				dir, err = d.legacyTerminalDirectory(ctx, r, p)
+				if err != nil {
+					return "", err
+				}
 			}
 			if !filepath.IsAbs(dir) {
-				return "", errors.New("此会话未提供可用的工作目录")
+				return "", errors.New("请选择设备上的绝对目录")
 			}
 			info, err := os.Stat(dir)
 			if err != nil || !info.IsDir() {
-				return "", errors.New("此会话的工作目录已不存在或无法访问")
+				return "", errors.New("工作目录不存在或无法访问")
 			}
 			return dir, nil
 		})
@@ -93,4 +95,49 @@ func (d *Dispatcher) terminal(ctx context.Context, r Request) (any, error) {
 	default:
 		return nil, errors.New("不支持的终端操作")
 	}
+}
+
+// Earlier controllers use a Provider grant and a native session or draft ID.
+// Keep those shells isolated from device-scoped terminals throughout their lifetime.
+func (d *Dispatcher) legacyTerminalScope(owner string, r Request, p terminal.Params) (terminal.Scope, error) {
+	if d.Providers[r.Provider] == nil {
+		return terminal.Scope{}, errors.New("请选择有效会话")
+	}
+	if d.ProviderEnabled != nil && !d.ProviderEnabled(r.Provider) {
+		return terminal.Scope{}, errors.New("此 Agent 已在本机关闭")
+	}
+	scope := terminal.Scope{Owner: owner, Provider: r.Provider, Session: "session:" + r.Session}
+	if p.DraftID != "" {
+		if r.Session != "" || len(p.DraftID) != 64 {
+			return terminal.Scope{}, errors.New("无效项目草稿")
+		}
+		if _, err := hex.DecodeString(p.DraftID); err != nil {
+			return terminal.Scope{}, errors.New("无效项目草稿")
+		}
+		scope.Session = "draft:" + p.DraftID
+	} else if r.Session == "" || p.CWD != "" {
+		return terminal.Scope{}, errors.New("请选择有效会话")
+	}
+	return scope, nil
+}
+
+func (d *Dispatcher) legacyTerminalDirectory(ctx context.Context, r Request, p terminal.Params) (string, error) {
+	agent := d.Providers[r.Provider]
+	if p.DraftID != "" {
+		if !agent.Status(ctx).Capabilities.Create {
+			return "", errors.New("此 Agent 不支持新建会话")
+		}
+		return p.CWD, nil
+	}
+	t, err := agent.Transcript(ctx, r.Session, "")
+	if err != nil {
+		return "", err
+	}
+	if t.Session.ID != r.Session {
+		return "", errors.New("会话不存在")
+	}
+	if dir := strings.TrimSpace(t.Session.CWD); dir != "" {
+		return dir, nil
+	}
+	return strings.TrimSpace(t.Session.ProjectDir), nil
 }

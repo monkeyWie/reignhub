@@ -39,6 +39,7 @@ type Observer func(Message, func(context.Context, any) error)
 type Client struct {
 	conn     *websocket.Conn
 	read     func() ([]byte, error)
+	writes   chan struct{}
 	writeRaw func(context.Context, []byte) error
 	closeRaw func() error
 	next     atomic.Uint64
@@ -52,6 +53,11 @@ type Client struct {
 
 func Dial(ctx context.Context, endpoint string, observer Observer) (*Client, error) {
 	return dial(ctx, endpoint, nil, observer, &http.Client{Timeout: 10 * time.Second})
+}
+
+// DialLocal performs a WebSocket handshake over a private local transport.
+func DialLocal(ctx context.Context, transport *http.Transport, observer Observer) (*Client, error) {
+	return dial(ctx, "ws://localhost/", nil, observer, &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 }
 
 // DialAuthenticated connects to an app-server with WebSocket capability auth.
@@ -80,7 +86,7 @@ func dial(ctx context.Context, endpoint string, headers http.Header, observer Ob
 	}
 	conn.SetReadLimit(16 << 20)
 	life, cancel := context.WithCancel(context.Background())
-	c := &Client{conn: conn, pending: make(map[string]chan Message), ctx: life, cancel: cancel, done: make(chan struct{}), observer: observer}
+	c := &Client{writes: make(chan struct{}, 1), conn: conn, pending: make(map[string]chan Message), ctx: life, cancel: cancel, done: make(chan struct{}), observer: observer}
 	go c.readLoop()
 	var initialized json.RawMessage
 	err = c.Call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "reignhub", "title": "ReignHub", "version": "0.1.0"}, "capabilities": map[string]bool{"experimentalApi": true}}, &initialized)
@@ -148,10 +154,25 @@ func (c *Client) write(ctx context.Context, data any) error {
 	if err != nil {
 		return err
 	}
-	if c.writeRaw != nil {
-		return c.writeRaw(ctx, b)
+	select {
+	case c.writes <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.ctx.Done():
+		return c.ctx.Err()
 	}
-	return c.conn.Write(ctx, websocket.MessageText, b)
+	defer func() { <-c.writes }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Cancellation can discard a queued request or its response. Once bytes
+	// start moving, finish this frame on the shared connection's own budget.
+	frame, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	if c.writeRaw != nil {
+		return c.writeRaw(frame, b)
+	}
+	return c.conn.Write(frame, websocket.MessageText, b)
 }
 
 func (c *Client) readLoop() {

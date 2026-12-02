@@ -6,6 +6,7 @@ import "github.com/nsgo-dev/nsgo/core"
 
 type terminalReceiver struct{}
 
+func (s *State) terminalMenuItem(*core.Scope) core.Node               { return nil }
 func (s *State) terminalButton(*core.Scope) core.Node                 { return nil }
 func (s *State) withTerminal(_ *core.Scope, chat core.Node) core.Node { return chat }
 

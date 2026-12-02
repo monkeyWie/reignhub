@@ -49,6 +49,7 @@ func (s *State) observeNativeBackground() {
 		s.directoryChecked = time.Time{}
 		s.presenceGeneration++
 		s.presencePolling = false
+		s.checkConnectedDevices()
 		s.pollPresence()
 	})
 	s.cx.OnHostEvent("ras.open-session", func(v any) {

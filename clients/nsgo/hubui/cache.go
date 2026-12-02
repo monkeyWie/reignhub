@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -111,6 +112,36 @@ func openingPageQuery() persistence.PageQuery {
 	}}
 }
 
+// The raw tail owns sync and persistence. Older folded pages only participate
+// in presentation and retain their database cursors for subsequent scrolling.
+type sessionOpening struct {
+	checked bool
+	tail    Object
+	prefix  historyPrefix
+}
+
+func (o *sessionOpening) fill(ctx context.Context, dao historyStorage, route persistence.Session, page persistence.HistoryPage, height core.Points) {
+	view := o.tail
+	// Use a compact single-line row as a lower bound before layout. After the
+	// handoff the mounted list uses its actual measurements for further paging.
+	const compactRowHeight = 32
+	for page.Before != nil && len(o.prefix.pages) < historyWindowPages-1 && core.Points(len(messages(view)))*compactRowHeight < height {
+		older, err := readDisplayedPage(ctx, dao, route, persistence.PageQuery{Before: page.Before}, page.Transcript)
+		if err != nil || older.Revision != page.Revision || len(objects(older.Transcript["turns"])) == 0 {
+			return
+		}
+		size := persistence.PagePayloadBytes(older.Transcript)
+		if o.prefix.bytes+size > persistence.PageBytes {
+			return
+		}
+		older.View()
+		o.prefix.bytes += size
+		o.prefix.pages = append([]persistence.HistoryPage{older}, o.prefix.pages...)
+		view = joinPages(pageView(o.prefix.pages), o.tail, persistence.WindowSize)
+		page = older
+	}
+}
+
 // Switch the heading, editor and history together when the local page is
 // ready. A slow store gets the usual loading view and can never hold navigation.
 func (s *State) prepareSession(session Object, target string) {
@@ -118,20 +149,31 @@ func (s *State) prepareSession(session Object, target string) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.cancelEntry = cancel
 	// Keep a single read alive across the handoff if the disk is slow.
-	var opened bool
+	var opened, waitingForTail bool
 	var generation uint64
-	open := func(page Object) {
+	open := func(page sessionOpening) {
 		s.cancelEntry = nil
-		s.openSession(session, target, page, true)
+		s.openSession(session, target, &page)
 		generation = s.sessionGeneration
 		opened = true
 		s.cancelPageRead = cancel
 	}
-	timer := time.AfterFunc(100*time.Millisecond, func() {
+	const handoffBudget = 100 * time.Millisecond
+	height := s.cx.Env().Window().Height
+	deadline := time.Now().Add(handoffBudget)
+	// If only the optional prefix is slow, show the already readable tail.
+	available := make(chan Object, 1)
+	timer := time.AfterFunc(handoffBudget, func() {
 		s.cx.Post(func() {
 			if ctx.Err() == nil && !opened {
-				open(nil)
-				s.transcriptLoading = true
+				var tail Object
+				select {
+				case tail = <-available:
+				default:
+				}
+				open(sessionOpening{tail: tail})
+				waitingForTail = tail == nil
+				s.transcriptLoading = waitingForTail
 				s.changed()
 			}
 		})
@@ -140,18 +182,30 @@ func (s *State) prepareSession(session Object, target string) {
 	go func() {
 		defer timer.Stop()
 		page, err := dao.ReadPage(ctx, route, openingPageQuery())
+		var cached sessionOpening
+		if err == nil {
+			cached.checked = true
+			cached.tail = page.View()
+			cached.prefix.end = page.Start
+			available <- cached.tail
+			fill, stop := context.WithDeadline(ctx, deadline)
+			if fill.Err() == nil {
+				cached.fill(fill, dao, route, page, height)
+			}
+			stop()
+		}
 		s.cx.Post(func() {
 			if ctx.Err() != nil {
 				return
 			}
-			var cached Object
-			if err == nil {
-				cached = page.View()
-			}
 			if !opened {
 				open(cached)
-			} else if generation == s.sessionGeneration {
-				s.applyCachedTranscript(cached)
+			} else if waitingForTail && generation == s.sessionGeneration {
+				s.openingCacheChecked = cached.checked
+				if s.transcript == nil {
+					s.historyPrefix = cached.prefix
+				}
+				s.applyCachedTranscript(cached.tail)
 			}
 			s.cancelPageRead = nil
 			cancel()
@@ -194,7 +248,7 @@ func (s *State) applyCachedTranscript(cached Object) {
 	s.transcriptLoading = false
 	if cached != nil && s.transcript == nil {
 		s.openingRow = firstHistoryRow(cached)
-		s.setTranscript(cached)
+		s.applyTranscript(cached, false)
 		// A disk baseline may arrive after the initial watch was launched.
 		// Resume only before any remote baseline or snapshot has started.
 		if resume := object(cached["resume"]); str(resume, "epoch") != "" && s.stream != nil && s.stream.current() && !s.stream.baseline && !s.stream.snapshotInFlight {
@@ -232,7 +286,20 @@ func (s *State) cataloguePending() bool {
 }
 
 func (s *State) emptyTranscript(cx *core.Scope) core.Node {
-	return core.Show{When: func() bool { s.read(); return s.selected != nil && s.transcript == nil }, Then: func(cx *core.Scope) core.Node {
+	return core.Show{When: func() bool {
+		s.read()
+		if s.selected == nil || s.transcript != nil {
+			return false
+		}
+		w := s.stream
+		if w != nil && w.current() && w.provider == "codex-app" && (w.historyError == nil || codexFirstTurnPending(w.historyError)) {
+			pending := s.outgoing[w.key]
+			if len(pending) > 0 && pending[len(pending)-1].Status == "failed" {
+				return false
+			}
+		}
+		return true
+	}, Then: func(cx *core.Scope) core.Node {
 		pending := func() bool {
 			s.read()
 			return s.transcriptLoading || s.transcriptSyncing || s.connection(s.target).reconnecting || s.stream != nil && s.stream.current() && s.stream.snapshotInFlight
@@ -247,6 +314,9 @@ func (s *State) emptyTranscript(cx *core.Scope) core.Node {
 				}
 				if s.connected() {
 					if s.stream != nil && s.stream.current() && s.stream.historyError != nil {
+						if s.stream.provider == "codex-app" && codexFirstTurnPending(s.stream.historyError) {
+							return locales.For(cx).WaitingForFirstHistory()
+						}
 						_, detail := operationErrorText(s.stream.historyError.Error(), nil)
 						return "消息加载失败：" + detail
 					}

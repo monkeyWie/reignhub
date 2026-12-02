@@ -27,12 +27,18 @@ func (f *remoteTerminalFixture) Call(ctx context.Context, method string, p Objec
 	if method != "client.call" || !strings.HasPrefix(name, "terminal.") {
 		return f.API.Call(ctx, method, p, target, r)
 	}
-	if target != "fixture-host" || str(r, "provider") != "pi" || str(r, "session") != "fixture-chat" {
+	params := object(r["params"])
+	if target != "fixture-host" || r["provider"] != nil || r["session"] != nil || params["draftId"] != nil {
 		return nil, errors.New("unexpected terminal destination")
 	}
-	params := object(r["params"])
+	if name != "terminal.open" && params["cwd"] != nil {
+		return nil, errors.New("directory sent after open")
+	}
 	switch name {
 	case "terminal.open":
+		if str(params, "cwd") != "/paired/project" {
+			return nil, errors.New("missing project directory")
+		}
 		f.opens.Add(1)
 		return model.Snapshot{ID: str(params, "id"), Attachment: "fixture", Size: model.Size{Cols: 80, Rows: 24},
 			Sequence: 1, Data: []byte("\x1b]2;paired-shell\x07ready\r\n")}, nil
@@ -61,15 +67,19 @@ func TestTerminalViewerUsesPairedHost(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, api)
 		s.width.Set(390)
-		s.target, s.selected = "fixture-host", Object{"providerId": "pi", "id": "fixture-chat"}
-		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
+		s.target, s.selected = "fixture-host", Object{"providerId": "pi", "id": "fixture-chat", "projectDir": "/paired/project"}
+		s.devices = []Object{{"id": "fixture-host", "terminal": true}}
 		return s.conversation(cx, true)
 	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
-	app.Press("id:terminal-toggle")
+	toggle := func() {
+		app.Press("id:conversation-more")
+		app.Press("id:terminal-toggle")
+	}
+	toggle()
 	app.WaitFor("text:paired-shell", 5*time.Second)
-	app.Press("id:terminal-toggle")
+	toggle()
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:conversation-terminal") })
-	app.Press("id:terminal-toggle")
+	toggle()
 	app.WaitFor("id:conversation-terminal", 3*time.Second)
 	app.Key("q")
 	app.WaitUntil(2*time.Second, func() bool { return len(api.input) > 0 })

@@ -27,11 +27,12 @@ type Frame struct {
 	Body       []byte `json:"body,omitempty"`
 }
 type connection struct {
-	ws     *websocket.Conn
-	device string
-	peer   string
-	data   *websocket.Conn
-	life   context.Context
+	welcomed chan struct{}
+	ws       *websocket.Conn
+	device   string
+	peer     string
+	data     *websocket.Conn
+	life     context.Context
 }
 
 func (c *connection) send(f Frame) error {
@@ -237,7 +238,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	life, end := context.WithCancel(s.ctx)
 	defer end()
-	c := &connection{ws: ws, device: deviceID, life: life}
+	c := &connection{ws: ws, device: deviceID, life: life, welcomed: make(chan struct{})}
 	ticket := ""
 	if s.Grant != nil {
 		ticket = s.Grant(id, deviceID, role)
@@ -306,7 +307,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = room.host.send(Frame{Peer: peer, Kind: "bye"})
 		}
 	}()
-	if err = c.send(Frame{Peer: peer, Kind: "welcome", Protocol: 1, AllowRelay: allowWebSocket}); err != nil {
+	err = c.send(Frame{Peer: peer, Kind: "welcome", Protocol: 1, AllowRelay: allowWebSocket})
+	close(c.welcomed)
+	if err != nil {
 		return
 	}
 	// Ping bounds half-open connections and keeps common reverse proxies alive.
@@ -412,6 +415,25 @@ func (s *Server) DisconnectDevice(host, device string) {
 	s.mu.Unlock()
 	for _, ws := range sockets {
 		_ = ws.CloseNow()
+	}
+}
+
+// DirectoryChanged wakes the authenticated host after a committed pairing request.
+func (s *Server) DirectoryChanged(host string) {
+	s.mu.Lock()
+	room := s.rooms[host]
+	s.mu.Unlock()
+	if room == nil {
+		return
+	}
+	c := room.host
+	select {
+	case <-c.life.Done():
+		return
+	case <-c.welcomed:
+	}
+	if c.send(Frame{Kind: "directory-changed"}) != nil {
+		_ = c.ws.CloseNow()
 	}
 }
 

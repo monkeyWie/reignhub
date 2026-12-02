@@ -36,7 +36,7 @@ func StartProcess(ctx context.Context, cmd *exec.Cmd, observer Observer) (*Clien
 	}
 	exited := make(chan struct{})
 	life, cancel := context.WithCancel(context.Background())
-	c := &Client{pending: make(map[string]chan Message), ctx: life, cancel: cancel, done: make(chan struct{}), observer: observer}
+	c := &Client{writes: make(chan struct{}, 1), pending: make(map[string]chan Message), ctx: life, cancel: cancel, done: make(chan struct{}), observer: observer}
 	scanner := bufio.NewScanner(out)
 	scanner.Buffer(make([]byte, 64<<10), 32<<20)
 	c.read = func() ([]byte, error) {
@@ -49,24 +49,9 @@ func StartProcess(ctx context.Context, cmd *exec.Cmd, observer Observer) (*Clien
 		}
 		return nil, io.EOF
 	}
-	writes := make(chan struct{}, 1)
 	c.writeRaw = func(ctx context.Context, data []byte) error {
-		select {
-		case writes <- struct{}{}:
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-c.ctx.Done():
-			return io.ErrClosedPipe
-		}
-		defer func() { <-writes }()
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// Bound local writes too: an unresponsive child must not hold every RPC.
 		stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
 		defer stop()
-		timer := time.AfterFunc(10*time.Second, func() { _ = cmd.Process.Kill() })
-		defer timer.Stop()
 		_, err := in.Write(append(data, '\n'))
 		return err
 	}

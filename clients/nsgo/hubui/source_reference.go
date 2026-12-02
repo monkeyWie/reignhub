@@ -3,6 +3,7 @@ package hubui
 import (
 	"strings"
 
+	"github.com/monkeyWie/reignhub/internal/webpreview"
 	"github.com/monkeyWie/reignhub/pkg/filelink"
 	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/core"
@@ -51,12 +52,14 @@ func messageDocument(source, cwd string, streaming bool) textview.Document {
 // Visit parsed links so fenced code, literal examples and images keep their
 // native Markdown semantics. Child slices belong to this newly parsed document.
 func sourceReferenceBlocks(blocks []textview.Block, cwd string) {
-	for _, block := range blocks {
+	for i, block := range blocks {
 		switch b := block.(type) {
 		case textview.Paragraph:
-			sourceReferenceInlines(b.Content, cwd)
+			b.Content = sourceReferenceInlines(b.Content, cwd)
+			blocks[i] = b
 		case textview.Heading:
-			sourceReferenceInlines(b.Content, cwd)
+			b.Content = sourceReferenceInlines(b.Content, cwd)
+			blocks[i] = b
 		case textview.Blockquote:
 			sourceReferenceBlocks(b.Children, cwd)
 		case textview.List:
@@ -64,44 +67,73 @@ func sourceReferenceBlocks(blocks []textview.Block, cwd string) {
 				sourceReferenceBlocks(item.Children, cwd)
 			}
 		case textview.Details:
-			sourceReferenceInlines(b.Summary, cwd)
+			b.Summary = sourceReferenceInlines(b.Summary, cwd)
+			blocks[i] = b
 			sourceReferenceBlocks(b.Children, cwd)
 		case textview.Table:
-			for _, cell := range b.Head {
-				sourceReferenceInlines(cell.Content, cwd)
+			for j, cell := range b.Head {
+				b.Head[j].Content = sourceReferenceInlines(cell.Content, cwd)
 			}
 			for _, row := range b.Rows {
-				for _, cell := range row {
-					sourceReferenceInlines(cell.Content, cwd)
+				for j, cell := range row {
+					row[j].Content = sourceReferenceInlines(cell.Content, cwd)
 				}
 			}
 		}
 	}
 }
 
-func sourceReferenceInlines(items []textview.Inline, cwd string) {
+func sourceReferenceInlines(items []textview.Inline, cwd string) []textview.Inline {
+	var out []textview.Inline
 	for i, item := range items {
 		switch n := item.(type) {
+		case textview.Text:
+			if parts := serviceInlines(n.Text); parts != nil {
+				if out == nil {
+					out = append(make([]textview.Inline, 0, len(items)+len(parts)), items[:i]...)
+				}
+				out = append(out, parts...)
+				continue
+			}
+		case textview.Code:
+			if u, err := webpreview.Parse(n.Code); err == nil {
+				items[i] = textview.Link{URL: u.String(), Content: []textview.Inline{n}}
+			}
 		case textview.Link:
 			if label, hint := filelink.SourceLocation(n.URL, cwd); label != "" {
 				items[i] = textview.Custom{Name: "source-reference", Text: label, Data: sourceReference{label, hint}}
 			}
 		case textview.Strong:
-			sourceReferenceInlines(n.Content, cwd)
+			n.Content = sourceReferenceInlines(n.Content, cwd)
+			items[i] = n
 		case textview.Emphasis:
-			sourceReferenceInlines(n.Content, cwd)
+			n.Content = sourceReferenceInlines(n.Content, cwd)
+			items[i] = n
 		case textview.Strikethrough:
-			sourceReferenceInlines(n.Content, cwd)
+			n.Content = sourceReferenceInlines(n.Content, cwd)
+			items[i] = n
 		case textview.Underline:
-			sourceReferenceInlines(n.Content, cwd)
+			n.Content = sourceReferenceInlines(n.Content, cwd)
+			items[i] = n
 		case textview.Mark:
-			sourceReferenceInlines(n.Content, cwd)
+			n.Content = sourceReferenceInlines(n.Content, cwd)
+			items[i] = n
 		case textview.Superscript:
-			sourceReferenceInlines(n.Content, cwd)
+			n.Content = sourceReferenceInlines(n.Content, cwd)
+			items[i] = n
 		case textview.Subscript:
-			sourceReferenceInlines(n.Content, cwd)
+			n.Content = sourceReferenceInlines(n.Content, cwd)
+			items[i] = n
 		case textview.Small:
-			sourceReferenceInlines(n.Content, cwd)
+			n.Content = sourceReferenceInlines(n.Content, cwd)
+			items[i] = n
+		}
+		if out != nil {
+			out = append(out, items[i])
 		}
 	}
+	if out != nil {
+		return out
+	}
+	return items
 }

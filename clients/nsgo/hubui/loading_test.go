@@ -18,7 +18,8 @@ func TestRunningSessionsShareRotation(t *testing.T) {
 		return core.Show{When: shown.Get, Then: func(cx *core.Scope) core.Node { return s.workspaceView(cx) }}
 	}, nsgotest.Size(1100, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	sessions := append([]Object(nil), s.sessions...)
-	first := "id:running-" + sessionRowID("recent", sessions[0])
+	app.Press("id:section:working")
+	first := "id:running-" + sessionRowID("working", sessions[0])
 	firstID := app.Find(first).ID
 	running := []string{first}
 	for _, index := range []int{1, 2} {
@@ -31,11 +32,7 @@ func TestRunningSessionsShareRotation(t *testing.T) {
 			})
 		})
 		app.Settle()
-		section := "recent"
-		if index == 2 {
-			section = "pinned"
-		}
-		running = append(running, "id:running-"+sessionRowID(section, session))
+		running = append(running, "id:running-"+sessionRowID("working", session))
 		app.Find(running[len(running)-1])
 	}
 	if app.Find(first).ID != firstID {
@@ -68,6 +65,7 @@ func TestRunningSessionsShareRotation(t *testing.T) {
 	app.Advance(200 * time.Millisecond)
 	app.Post(func() { s.cx.Post(func() { shown.Set(true) }) })
 	app.Settle()
+	app.Press("id:section:working")
 	app.Find(first)
 	if nsgotest.Target() == "" {
 		env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN", ReduceMotion: true}

@@ -15,6 +15,7 @@ type Directory struct {
 }
 type Message struct {
 	ID, Role, Text, Turn    string
+	FailureCode             string
 	Delivery, DeliveryError string
 	Live                    bool
 	Timestamp               int64
@@ -125,6 +126,10 @@ func presentationItems(turn Object) []Object {
 }
 
 func messages(t Object) []Message {
+	return messagesWithQuestions(t, nil)
+}
+
+func messagesWithQuestions(t Object, questions map[historyRowID]string) []Message {
 	out := []Message{}
 	active := str(activeTurn(t), "id")
 	for _, turn := range objects(t["turns"]) {
@@ -159,6 +164,12 @@ func messages(t Object) []Message {
 			}
 		}
 		for _, item := range presentationItems(turn) {
+			if key := questions[historyRowID{turn: id, item: str(item, "id")}]; key != "" {
+				flush(false)
+				flushDetails()
+				workRow = -1
+				out = append(out, Message{ID: "approval:" + key, Role: "question", Turn: id})
+			}
 			role := str(item, "role")
 			if str(item, "type") == "contextCompaction" {
 				flush(false)
@@ -194,6 +205,9 @@ func messages(t Object) []Message {
 		// Earlier groups stop animating as soon as a later message arrives.
 		flush(live)
 		flushDetails()
+		if str(turn, "status") == "failed" {
+			out = append(out, Message{ID: "turn-failure:" + id, Role: "turnFailure", Turn: id, FailureCode: str(turn, "failureCode")})
+		}
 		if workRow >= 0 && workGroups == 1 && turn["durationMs"] != nil && number(turn, "durationMs") >= 0 {
 			out[workRow].DurationMS = new(number(turn, "durationMs"))
 		}
@@ -350,10 +364,16 @@ func mergeLatest(old, latest Object) Object {
 		}
 	}
 	for i, turn := range next {
+		prior := byID[str(turn, "id")]
+		// A status-only snapshot can follow a terminal error notification.
+		if str(turn, "status") == "failed" && str(prior, "status") == "failed" && str(turn, "failureCode") == "" && str(prior, "failureCode") != "" {
+			turn = copyObject(turn)
+			turn["failureCode"] = prior["failureCode"]
+			next[i] = turn
+		}
 		if str(turn, "id") == partial && !joinedPartial {
 			continue
 		}
-		prior := byID[str(turn, "id")]
 		if prior == nil || str(turn, "status") != "inProgress" {
 			continue // A final snapshot is authoritative, including corrected text.
 		}
@@ -421,6 +441,9 @@ func mergeLatest(old, latest Object) Object {
 				kept = append(kept, t)
 			}
 		}
+		if len(kept) == 0 {
+			return out
+		}
 		out["turns"] = append(kept, next...)
 		out["nextCursor"], out["partialTurn"] = old["nextCursor"], old["partialTurn"]
 		if partial == "" && str(old, "partialTurn") == str(next[0], "id") {
@@ -480,6 +503,11 @@ func applyEvents(source Object, events []Object) (Object, bool) {
 			// Explicit lifecycle events are ordered by the subscription cursor.
 			// They may reopen a turn; item/text events alone must not do so.
 			turn["status"] = e["status"]
+			if str(e, "status") != "failed" {
+				delete(turn, "failureCode")
+			} else if code := str(e, "failureCode"); code != "" {
+				turn["failureCode"] = code
+			}
 			turn["recencyAt"] = max(number(turn, "recencyAt"), number(e, "recencyAt"))
 			recency = max(recency, number(turn, "recencyAt"))
 			if e["durationMs"] != nil && number(e, "durationMs") >= 0 {

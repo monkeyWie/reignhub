@@ -62,8 +62,13 @@ func TestOnlyFreshSnapshotAfterRPCSettlesRemovesAbsentLocalMessage(t *testing.T)
 	m.Status = "failed"
 	s.outgoing[s.key()] = []*outgoingMessage{m}
 	s.reconcileOutgoing(now.Add(time.Second))
+	if len(s.outgoing[s.key()]) != 1 {
+		t.Fatal("empty Codex history removed the failed first message and its retry action")
+	}
+	s.transcript = outgoingTranscript(Object{"id": "other", "role": "user", "text": "other message"})
+	s.reconcileOutgoing(now.Add(time.Second))
 	if len(s.outgoing[s.key()]) != 0 {
-		t.Fatal("failed message absent from fresh history was retained")
+		t.Fatal("established conversation retained a failed message absent from fresh history")
 	}
 	m.FinishedAt = time.Time{}
 	m.Status = "sending"
@@ -129,7 +134,7 @@ func TestFreshReconciliationPreservesRequestsStillRunningOrFinishedAfterSnapshot
 	recent := &outgoingMessage{ID: "recent", Text: "settled during read", Status: "failed", FinishedAt: started.Add(time.Second)}
 	failed := &outgoingMessage{ID: "failed", Text: "absent failure", Status: "failed", FinishedAt: started.Add(-time.Second)}
 	s.outgoing[s.key()] = []*outgoingMessage{sending, recent, failed}
-	s.transcript = outgoingTranscript()
+	s.transcript = outgoingTranscript(Object{"id": "earlier", "role": "assistant", "text": "Earlier reply"})
 	s.reconcileOutgoing(started)
 	if got := s.outgoing[s.key()]; len(got) != 2 || got[0] != sending || got[1] != recent {
 		t.Fatal("reconciled incomplete write results", got)

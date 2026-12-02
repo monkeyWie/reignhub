@@ -46,6 +46,22 @@ func (s *memoryStore) ForgetHistory(ctx context.Context, env string) error {
 	}
 	return nil
 }
+func (s *memoryStore) RememberCreatedSession(ctx context.Context, k persistence.DirectoryKey, row Object) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dirs == nil {
+		s.dirs = map[persistence.DirectoryKey]map[string]Object{}
+		s.heads = map[persistence.DirectoryKey]persistence.DirectoryHead{}
+	}
+	if s.dirs[k] == nil {
+		s.dirs[k] = map[string]Object{}
+	}
+	if id := str(row, "id"); s.dirs[k][id] == nil {
+		s.dirs[k][id] = row
+	}
+	return nil
+}
+
 func (s *memoryStore) DirectoryPosition(ctx context.Context, k persistence.DirectoryKey) (persistence.DirectoryHead, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

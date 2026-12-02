@@ -1,23 +1,36 @@
 package hubui
 
 import (
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type colorScheme struct {
 	canvas, sidebar, page, elevated, muted, selected, border, text, secondary, brand, brandText, code uint32
+	sidebarText, sidebarSecondary, readingText                                                        uint32
+}
+
+// Use the system material on native Apple surfaces. Older systems and
+// increased-contrast appearances keep the opaque controls.
+func conversationGlass(cx *core.Scope) bool {
+	env := cx.Env()
+	appleSurface := env.OS() == core.OSMacOS || env.OS() == core.OSIOS && env.Idiom() == core.IdiomPhone
+	return appleSurface && !isWeb() && !env.Simulated() && env.OSVersion().Major >= 26 && !env.IncreaseContrast()
 }
 
 // Zinc surfaces with green links, selected controls and attention markers.
 var lightColors = colorScheme{
 	canvas: 0xfafafa, sidebar: 0xfafafa, page: 0xffffff, elevated: 0xffffff,
 	muted: 0xf4f4f5, selected: 0xf4f4f5, border: 0xe4e4e7,
+	sidebarText: 0x50525a, sidebarSecondary: 0x696b74, readingText: 0x35363c,
 	text: 0x09090b, secondary: 0x71717a, brand: 0x79c476, brandText: 0x102610, code: 0xf4f4f5,
 }
 var darkColors = colorScheme{
 	canvas: 0x09090b, sidebar: 0x18181b, page: 0x09090b, elevated: 0x18181b,
 	muted: 0x27272a, selected: 0x27272a, border: 0x27272a,
+	sidebarText: 0xbfc1c4, sidebarSecondary: 0x969699, readingText: 0xdddfe2,
 	text: 0xfafafa, secondary: 0xa1a1aa, brand: 0x79c476, brandText: 0x09090b, code: 0x18181b,
 }
 
@@ -39,8 +52,8 @@ func schemePalette(c colorScheme, p core.Palette) core.Palette {
 		"secondary": p.Surface, "secondary-foreground": p.Text,
 		"muted": p.Surface, "muted-foreground": p.TextMuted, "accent-foreground": p.Text,
 		"input": p.Border, "ring": p.Focus,
-		"sidebar-foreground": p.Text, "sidebar-primary": p.Accent, "sidebar-primary-foreground": p.AccentText,
-		"sidebar-accent": core.RGB(c.selected), "sidebar-accent-foreground": p.Text,
+		"sidebar-foreground": core.RGB(c.sidebarText), "sidebar-muted-foreground": core.RGB(c.sidebarSecondary), "sidebar-primary": p.Accent, "sidebar-primary-foreground": p.AccentText,
+		"sidebar-accent": core.RGB(c.selected), "sidebar-accent-foreground": core.RGB(c.readingText), "reading-foreground": core.RGB(c.readingText),
 		"sidebar-border": p.Border, "sidebar-ring": p.Focus,
 		"code": p.Text, "accentFill": p.Accent, "light": p.Text, "onLight": p.Background, "track": p.Border, "knob": p.Background, "info": p.Accent,
 	}
@@ -49,6 +62,16 @@ func schemePalette(c colorScheme, p core.Palette) core.Palette {
 	}
 
 	return p
+}
+
+// The sidebar and its inline title bar share navigation colors across layouts.
+func useSidebarTheme(cx *core.Scope) {
+	theme := *cx.Theme()
+	theme.Light.Text = theme.Light.Colors["sidebar-foreground"]
+	theme.Light.TextMuted = theme.Light.Colors["sidebar-muted-foreground"]
+	theme.Dark.Text = theme.Dark.Colors["sidebar-foreground"]
+	theme.Dark.TextMuted = theme.Dark.Colors["sidebar-muted-foreground"]
+	cx.SetTheme(&theme)
 }
 
 // NSGo uses the editor's palette accent for its field caret and for macOS
@@ -74,6 +97,39 @@ func (in editorInput) Render(cx *core.Scope) core.Node {
 	useEditorTheme(cx)
 	in.AutoCapitalize = core.AutoCapitalizeNone
 	return core.Input(in)
+}
+
+type searchField struct {
+	editorInput
+	iconInset core.Points
+}
+
+func (field searchField) Render(cx *core.Scope) core.Node {
+	const iconSize core.Points = 16
+	input := field.editorInput
+	if input.Ref == nil {
+		input.Ref = &core.Ref{}
+	}
+	height := choose(ui.Touch(cx), core.Points(44), 36)
+	input.Placeholder, input.NoAutoCorrect = input.Label, true
+	input.Style = core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Height: core.Pt(height), FontSize: 14,
+		Padding: core.Edges{Left: field.iconInset + iconSize + 8, Right: 8}, CornerRadius: 8}
+	input.StyleFunc = func() core.Style { return textInputStyle(cx) }
+	icon := core.Icon{TestID: input.TestID + "-icon", SVG: lucide.Search(), Style: core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize)},
+		StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }}
+	return core.View{TestID: input.TestID + "-surface", Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, CornerRadius: 8}), StyleFunc: func() core.Style {
+		return core.Style{Hover: &core.Style{Background: palette(cx).muted}}
+	}, Children: []core.Node{input,
+		core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Left: core.Pt(field.iconInset), Top: core.Pt(0), Bottom: core.Pt(0), JustifyContent: core.JustifyCenter}, Children: []core.Node{icon}},
+		core.Show{When: func() bool { return input.Value() != "" }, Then: func(cx *core.Scope) core.Node {
+			clear := contextualIconButton(cx, input.TestID+"-clear", locales.For(cx).ClearSearch(), lucide.X, func() {
+				input.OnChange("")
+				input.Ref.Focus()
+			})
+			clear.Style.Width, clear.Style.Height = core.Pt(height), core.Pt(height)
+			return clear
+		}},
+	}}
 }
 
 func textInputStyle(cx *core.Scope) core.Style {

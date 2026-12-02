@@ -1,20 +1,74 @@
 package workspace
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
-// Metadata reads are bounded and cached only for the current request. Never run
-// Git or inspect a controller's filesystem to describe a remote checkout.
+type gitRead struct {
+	done     chan struct{}
+	deadline time.Time
+	data     []byte
+	err      error
+}
+
+type gitReads struct {
+	mu      sync.Mutex
+	pending map[string]*gitRead
+}
+
+var metadataReads = gitReads{pending: make(map[string]*gitRead)}
+
 func readGitFile(path string, limit int64) ([]byte, error) {
+	return metadataReads.read(path, 150*time.Millisecond, func() ([]byte, error) {
+		return readGitFileContents(path, limit)
+	})
+}
+
+// Even opening a regular file can wait indefinitely for a protected or offline
+// directory. Concurrent catalogues share the outstanding OS read and deadline.
+func (r *gitReads) read(path string, budget time.Duration, load func() ([]byte, error)) ([]byte, error) {
+	r.mu.Lock()
+	call := r.pending[path]
+	if call == nil {
+		if len(r.pending) >= 8 {
+			r.mu.Unlock()
+			return nil, context.DeadlineExceeded
+		}
+		call = &gitRead{done: make(chan struct{}), deadline: time.Now().Add(budget)}
+		r.pending[path] = call
+		go func() {
+			call.data, call.err = load()
+			r.mu.Lock()
+			delete(r.pending, path)
+			close(call.done)
+			r.mu.Unlock()
+		}()
+	}
+	r.mu.Unlock()
+	wait := time.Until(call.deadline)
+	if wait <= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	select {
+	case <-call.done:
+		return call.data, call.err
+	case <-time.After(wait):
+		return nil, context.DeadlineExceeded
+	}
+}
+
+func readGitFileContents(path string, limit int64) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err

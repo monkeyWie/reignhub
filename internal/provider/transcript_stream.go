@@ -49,11 +49,13 @@ func ObserveTranscript(ctx context.Context, fragment Transcript) error {
 
 // EmitTranscriptTurn sends each message separately, retaining empty turn status.
 func EmitTranscriptTurn(ctx context.Context, metadata Transcript, turn Turn) error {
-	metadata.Turns = []Turn{{ID: turn.ID, Status: turn.Status, DurationMS: turn.DurationMS, RecencyAt: turn.RecencyAt, Items: []Item{}}}
-	if len(turn.Items) == 0 {
+	items := turn.Items
+	turn.Items = []Item{}
+	metadata.Turns = []Turn{turn}
+	if len(items) == 0 {
 		return ObserveTranscript(ctx, metadata)
 	}
-	for _, item := range turn.Items {
+	for _, item := range items {
 		if !utf8.ValidString(item.Text) {
 			item.Text = strings.ToValidUTF8(item.Text, "\uFFFD")
 		}
@@ -67,7 +69,8 @@ func EmitTranscriptTurn(ctx context.Context, metadata Transcript, turn Turn) err
 				part.Text, part.TextOffset = item.Text[offset:end], new(offset)
 				offset = end
 			}
-			metadata.Turns = []Turn{{ID: turn.ID, Status: turn.Status, DurationMS: turn.DurationMS, RecencyAt: turn.RecencyAt, Items: []Item{part}}}
+			turn.Items = []Item{part}
+			metadata.Turns = []Turn{turn}
 			if err := ObserveTranscript(ctx, metadata); err != nil {
 				return err
 			}
@@ -112,6 +115,7 @@ func (b *TranscriptBuffer) Add(fragment Transcript) error {
 		}
 		target := &b.Turns[index]
 		target.Status = turn.Status
+		target.FailureCode = turn.FailureCode
 		target.DurationMS = turn.DurationMS
 		target.RecencyAt = max(target.RecencyAt, turn.RecencyAt)
 		for _, item := range turn.Items {

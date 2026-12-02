@@ -246,8 +246,12 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 		}
 	}
 	publishFixture()
-	app.WaitFor("id:image-second", 3*time.Second)
-	app.Press("id:image-second")
+	app.WaitFor("id:attachment-second", 3*time.Second)
+	if app.Exists("id:image-second") {
+		app.Press("id:image-second")
+	} else {
+		app.Press("id:attachment-second")
+	}
 	app.Find("id:image-preview")
 	app.Find("text:2 / 2")
 	app.WaitFor("id:preview-retry", 3*time.Second)
@@ -435,4 +439,9 @@ func TestUploadRemovalCancelsActiveAndSkipsQueuedFile(t *testing.T) {
 	if f.starts.Load() != 4 {
 		t.Fatal("cancelled queued upload reached host", f.starts.Load())
 	}
+}
+
+func downloadTestCache(t *testing.T) func() API {
+	dir := t.TempDir()
+	return func() API { return &nativeAPI{dir: dir} }
 }

@@ -4,7 +4,7 @@ package hubui
 // consumed it. Do not resurrect that value without a new editing action. Keep
 // the exact text (including whitespace) and route; never suppress a new draft.
 func (s *State) changeDraft(text string) {
-	if !s.draftReady() {
+	if !s.draftReady() || s.bindingProject() {
 		return
 	}
 	if s.submittedDraftSession == s.key() && s.submittedDraft != "" && text == s.submittedDraft && s.draft.GetUntracked() == "" {
@@ -12,6 +12,9 @@ func (s *State) changeDraft(text string) {
 	}
 	if text != "" {
 		s.beginDraftEdit()
+		if text != s.draft.GetUntracked() && s.sessionWriteAccess() == writeUnconfirmed {
+			s.checkDeviceConnection(s.target)
+		}
 	}
 	s.draft.Set(text)
 	s.persistDraft()

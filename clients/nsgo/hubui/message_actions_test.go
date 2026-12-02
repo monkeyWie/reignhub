@@ -81,7 +81,7 @@ type retryMessageAPI struct {
 }
 
 func (f *retryMessageAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
-	if method == "client.call" && (str(r, "method") == "send" || str(r, "method") == "steer") {
+	if method == "client.call" && (str(r, "method") == "send" || str(r, "method") == "steer" || str(r, "method") == "interrupt") {
 		request := retryRequest{params: copyObject(r), result: make(chan error, 1)}
 		select {
 		case f.requests <- request:
@@ -133,6 +133,8 @@ func TestFailedMessageRetryKeepsOriginalPayloadAndNewDraft(t *testing.T) {
 		t.Fatal("retry action is not to the left of copy")
 	}
 	app.Screenshot("failed-message-retry")
+	app.Press("id:dismiss-error")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:error-banner") })
 	app.Post(func() {
 		s.cx.Post(func() {
 			s.devices[0]["connected"] = false
@@ -158,7 +160,9 @@ func TestFailedMessageRetryKeepsOriginalPayloadAndNewDraft(t *testing.T) {
 	app.WaitFor("text:next-draft-model", time.Second)
 	app.Press(retry)
 	app.WaitFor("id:send-loading", time.Second)
-	app.Find("id:delivery-" + id)
+	if app.Exists("id:delivery-" + id) {
+		t.Fatal("pending retry displayed redundant delivery feedback in the message row")
+	}
 	retried := nextRequest()
 	if str(retried.params, "text") != str(original.params, "text") || str(retried.params, "model") != "test-model" || !reflect.DeepEqual(retried.params["attachments"], original.params["attachments"]) {
 		t.Fatalf("retry changed original payload: %#v", retried.params)
@@ -174,6 +178,9 @@ func TestFailedMessageRetryKeepsOriginalPayloadAndNewDraft(t *testing.T) {
 	retried.result <- nil
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:send-loading") })
 	app.Find(copy)
+	if app.Exists("id:delivery-"+id) || app.Exists("text:已发送") {
+		t.Fatal("successful send retained a delivery label while awaiting its history echo")
+	}
 	if app.Exists(retry) {
 		t.Fatal("successful retry still offers another retry")
 	}

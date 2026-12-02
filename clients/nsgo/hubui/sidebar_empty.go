@@ -9,7 +9,7 @@ import (
 
 func (s *State) emptyCatalogue(cx *core.Scope) core.Node {
 	count := core.NewMemo(cx, func() int { s.read(); return len(s.sessionsMatching(sessionFilters{})) })
-	return core.Show{When: func() bool { s.read(); return count.Get() == 0 }, Then: func(cx *core.Scope) core.Node {
+	return core.Show{When: func() bool { s.read(); return s.sessionSearch == "" && count.Get() == 0 }, Then: func(cx *core.Scope) core.Node {
 		mode := core.NewMemo(cx, func() string {
 			s.read()
 			for _, d := range s.devices {

@@ -1,0 +1,39 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://esm.sh https://persistent.oaistatic.com/plugins/visualize/; style-src 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.bunny.net; img-src data: blob: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; font-src data: https://fonts.gstatic.com https://fonts.bunny.net; frame-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+html,body { width:100%; height:100%; margin:0; overflow:hidden }
+iframe { display:block; position:absolute; border:0; transform-origin:0 0 }
+</style>
+<iframe title="Interactive preview" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="__FRAME__"></iframe>
+<script>
+const frame = document.querySelector('iframe')
+let width = 360
+const height = 640
+function fit() {
+  const scale = Math.min(innerWidth / width, innerHeight / height)
+  frame.style.width = width + 'px'
+  frame.style.height = height + 'px'
+  frame.style.left = (innerWidth - scale * width) / 2 + 'px'
+  frame.style.top = (innerHeight - scale * height) / 2 + 'px'
+  frame.style.transform = 'scale(' + scale + ')'
+}
+addEventListener('message', event => {
+  const data = event.data
+  if (event.source === frame.contentWindow) {
+    if (typeof data?.widget === 'string' && data.widget.length <= 16384) {
+      window.nsgo?.postMessage('widget:' + data.widget)
+    }
+    return
+  }
+  if (data === 'viewport:desktop' || data === 'viewport:phone') {
+    width = data === 'viewport:desktop' ? 1024 : 360
+    fit()
+  } else if (typeof data === 'string' && data.startsWith('restore:')) {
+    frame.contentWindow.postMessage({restore: data.slice(8)}, '*')
+  }
+})
+new ResizeObserver(fit).observe(document.documentElement)
+fit()
+</script>

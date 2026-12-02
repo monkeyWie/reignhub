@@ -24,7 +24,7 @@ Linux 和 macOS 分别运行两个 Go module 的 `go vet`、`go test -race` 与�
 | iOS Simulator                                  | 编译验证，不作为设备安装包发布                                                               |
 | Go 服务 Linux / macOS / Windows，amd64 / arm64 | `reignhub-server-<version>-<os>-<arch>.tar.gz`（Windows 为 ZIP），含 Web、SQLite、中继和探测 |
 
-PR 和 main 构建的产物在对应 Actions run 的 Artifacts 中，保留 14 天；覆盖率保留 7 天。每次完整构建都会把公开产物合并到 `release-bundle` artifact，验证 12 个客户端安装包和 6 个服务端归档及其 SHA-256。发布任务按验证清单上传这 18 个文件，GitHub 为每个附件提供 SHA-256。缺失、额外文件或校验和错误都会阻止发布。
+PR 和 main 构建的产物在对应 Actions run 的 Artifacts 中，保留 14 天；覆盖率保留 7 天。每次完整构建都会把公开产物合并到 `release-bundle` artifact，验证 12 个客户端安装包、6 个服务端归档和 1 个包含 Web 控制台与 D1 初始化 SQL 的自部署 Worker 归档及其 SHA-256。发布任务按验证清单上传这 19 个文件，GitHub 为每个附件提供 SHA-256。缺失、额外文件或校验和错误都会阻止发布。
 
 Go server job 复用 Web job 上传的控制台静态资源，交叉编译六个平台，并通过随机端口验证打包二进制的 Web 分片、SQLite、TCP/UDP，以及 TypeScript 控制端到隔离 Go Agent 的加密中继互通。另构建并启动非 root、根文件系统只读的 Docker 服务，验证同样的加密客户端互通。
 

@@ -43,6 +43,10 @@ func (s *State) workspaceBack() bool {
 		s.closeMobileSidebar()
 		return true
 	}
+	if s.mobilePreview.GetUntracked() != nil && s.previewFraction.GetUntracked() > 0 {
+		s.previewFraction.Set(0)
+		return true
+	}
 	if s.narrowLayout() {
 		return s.rootBack()
 	}

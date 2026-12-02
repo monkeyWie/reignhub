@@ -37,6 +37,8 @@ const MaxFileSize int64 = 50 << 20
 const ChunkSize = 48 << 10
 const MaxStoreSize int64 = 1 << 30
 
+var errStoreFull = errors.New("被控端附件存储已满（1 GB）")
+
 type Store struct {
 	Root     string
 	Database string
@@ -84,6 +86,7 @@ type record struct {
 	Meta          provider.Attachment `json:"meta"`
 	ThumbnailHash string              `json:"thumbnailHash,omitempty"`
 	ThumbnailSize int64               `json:"thumbnailSize,omitempty"`
+	File          *exportFile         `json:"file,omitempty"`
 }
 type upload struct {
 	Scope, Name, SHA256 string
@@ -197,19 +200,19 @@ func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Read
 		return r, e
 	}
 	hash := hex.EncodeToString(h.Sum(nil))
+	r.Meta.SHA256, r.Meta.Size = hash, n
 	if len(expected) > 0 && hash != expected[0] {
 		return r, fmt.Errorf("附件校验失败，请重新上传")
 	}
 	dest := s.object(hash)
 	if _, e = os.Stat(dest); os.IsNotExist(e) {
 		if s.usage()+n > MaxStoreSize {
-			return r, fmt.Errorf("被控端附件存储已满（1 GB）")
+			return r, errStoreFull
 		}
 		if e = os.Rename(f.Name(), dest); e != nil {
 			return r, e
 		}
 	}
-	r.Meta.SHA256, r.Meta.Size = hash, n
 	file, e := os.Open(dest)
 	if e != nil {
 		return r, e
@@ -260,6 +263,16 @@ func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Read
 // ref is stable per item; subsequent polls use the preserved copy even when the
 // source was a clipboard temporary file that no longer exists.
 func (s *Store) Import(ctx context.Context, scope, ref, source string, inline bool) provider.Attachment {
+	return s.importSource(ctx, scope, ref, source, "", inline)
+}
+
+// ImportFile opens a Markdown artifact relative to its authorized owner directory.
+// OpenInRoot also enforces containment if a path is replaced during import.
+func (s *Store) ImportFile(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
+	return s.importSource(ctx, scope, ref, source, root, inline)
+}
+
+func (s *Store) importSource(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := digest(scope + "\x00" + ref)
@@ -292,7 +305,17 @@ func (s *Store) Import(ctx context.Context, scope, ref, source string, inline bo
 		in = io.NopCloser(base64.NewDecoder(base64.StdEncoding, strings.NewReader(parts[1])))
 		missing.Source = ""
 	} else {
-		f, e := os.Open(source)
+		var f *os.File
+		var e error
+		if root == "" {
+			f, e = os.Open(source)
+		} else {
+			var rel string
+			rel, e = filepath.Rel(root, source)
+			if e == nil {
+				f, e = os.OpenInRoot(root, rel)
+			}
+		}
 		if e != nil {
 			return missing
 		}
@@ -310,8 +333,15 @@ func (s *Store) Import(ctx context.Context, scope, ref, source string, inline bo
 	}
 	defer in.Close()
 	r, e := s.preserve(ctx, scope, id, missing.Name, in)
+	if errors.Is(e, errStoreFull) && root != "" {
+		// Only a Provider-authorized workspace file can be reopened on demand.
+		e = s.indexExport(ctx, &r, root, source)
+	}
 	if e != nil {
 		missing.State = "unavailable"
+		if errors.Is(e, errStoreFull) {
+			missing.State = "storageFull"
+		}
 		return missing
 	}
 	r.Meta.Source, r.Meta.Inline = missing.Source, inline
@@ -433,9 +463,9 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 		if p.Offset < 0 || p.Offset > size || !validID(hash) {
 			return nil, fmt.Errorf("无效附件偏移")
 		}
-		f, e := os.Open(s.object(hash))
+		f, e := s.openContent(r, hash)
 		if e != nil {
-			return nil, fmt.Errorf("源文件已失效")
+			return nil, e
 		}
 		defer f.Close()
 		b := make([]byte, min(int64(ChunkSize), size-p.Offset))
@@ -541,28 +571,33 @@ func (s *Store) Input(scope, id string) (provider.Attachment, string, error) {
 		return r.Meta, "", e
 	}
 	path := filepath.Join(dir, safeName(r.Meta.Name))
-	if _, e = os.Stat(path); os.IsNotExist(e) {
-		if s.usage()+r.Meta.Size > MaxStoreSize {
-			return r.Meta, "", fmt.Errorf("被控端附件存储已满（1 GB）")
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return r.Meta, "", errors.New("附件位置不是文件")
 		}
-		in, err := os.Open(s.object(r.Meta.SHA256))
-		if err != nil {
-			return r.Meta, "", err
-		}
-		defer in.Close()
-		out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return r.Meta, "", err
-		}
-		_, e = io.Copy(out, in)
-		ce := out.Close()
-		if e != nil {
-			_ = os.Remove(path)
-			return r.Meta, "", e
-		}
-		if ce != nil {
-			return r.Meta, "", ce
-		}
+		return r.Meta, path, nil
+	}
+	if !os.IsNotExist(err) {
+		return r.Meta, "", err
+	}
+	if s.usage()+r.Meta.Size > MaxStoreSize {
+		return r.Meta, "", fmt.Errorf("被控端附件存储已满（1 GB）")
+	}
+	in, err := s.openContent(r, r.Meta.SHA256)
+	if err != nil {
+		return r.Meta, "", err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return r.Meta, "", err
+	}
+	_, e = io.CopyN(out, io.NewSectionReader(in, 0, r.Meta.Size), r.Meta.Size)
+	ce := out.Close()
+	if e != nil || ce != nil {
+		_ = os.Remove(path)
+		return r.Meta, "", errors.Join(e, ce)
 	}
 	return r.Meta, path, nil
 }

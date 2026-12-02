@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestProjectsResolveWorktreesAndRespectExplicitAssignment(t *testing.T) {
@@ -104,5 +105,19 @@ func TestDesktopAssignmentWinsOverWorktreeUntilServerMigration(t *testing.T) {
 	session = p.session(thread{ID: "thread", Cwd: "/worktrees/gopeed", ProjectID: "server-assignment"})
 	if session.Project.ID != "server-assignment" {
 		t.Fatal("local metadata overrode server membership")
+	}
+}
+
+func TestProjectListIncludesRegisteredRootsWithoutSessions(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".codex-global-state.json"), []byte(`{"local-projects":{"a":{"name":"No sessions","rootPaths":["/fixture/a","/fixture/b"]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	index := newProjectIndex(nil)
+	index.loadDesktopAssignments(home)
+	p := &Provider{projects: index, projectsAt: time.Now()}
+	items, err := p.Projects(t.Context())
+	if err != nil || len(items) != 1 || items[0].Name != "No sessions" || !slices.Equal(items[0].Roots, []string{"/fixture/a", "/fixture/b"}) {
+		t.Fatal(items, err)
 	}
 }

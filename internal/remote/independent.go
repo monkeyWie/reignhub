@@ -247,7 +247,7 @@ func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant s
 		c.Close()
 		return nil, err
 	}
-	c.hostPlatform = info.Platform
+	c.hostFeatures = info.HostFeatures
 	if opts.RememberAddresses != nil {
 		addresses := w.advertised
 		if node == nil {

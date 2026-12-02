@@ -23,6 +23,7 @@ type Config struct {
 	Listen                string           `json:"listen"`
 	RemoteListen          string           `json:"remoteListen"`
 	RemoteEnabled         bool             `json:"remoteEnabled"`
+	RemotePreviewEnabled  *bool            `json:"remotePreviewEnabled,omitempty"`
 	RemoteTerminalEnabled bool             `json:"remoteTerminalEnabled"`
 	DesktopListen         string           `json:"desktopListen"`
 	CodexCLI              string           `json:"codexCli"`
@@ -33,6 +34,15 @@ type Config struct {
 	RelayToken            string           `json:"relayToken,omitempty"`
 	HostID                string           `json:"hostId,omitempty"`
 	STUN                  []string         `json:"stun,omitempty"`
+}
+
+// Existing installations inherit the scope of their paired desktop access
+// until the owner explicitly chooses a separate web preview preference.
+func (c Config) AllowsRemotePreview() bool {
+	if c.RemotePreviewEnabled != nil {
+		return *c.RemotePreviewEnabled
+	}
+	return c.RemoteTerminalEnabled
 }
 
 func (c Config) AgentIsEnabled(id string) bool {

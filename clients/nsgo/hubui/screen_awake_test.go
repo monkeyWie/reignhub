@@ -30,7 +30,7 @@ func TestAndroidConversationKeepsScreenOnOnlyWhileVisibleAndActive(t *testing.T)
 	env := core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(env), nsgotest.Host(host))
 	showSessionDirectory(t, app)
-	app.WaitFor("id:device-demo-device", time.Second)
+
 	if awake.Load() {
 		t.Fatal("device page kept screen awake")
 	}

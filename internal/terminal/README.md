@@ -1,4 +1,4 @@
-# Conversation terminals
+# Device terminals
 
 `terminal.go` owns terminal processes; `conn.go` adapts the endpoint contract to
 an `io.ReadWriteCloser`. Neither depends on NSGo. Desktop composition injects
@@ -9,16 +9,28 @@ paired desktop. Android requires upstream terminal renderer support.
 
 ## Ownership and lifetime
 
-A terminal belongs to an authenticated controller identity, Provider, conversation
-and random 256-bit terminal ID. Local calls use the same manager with a local
-owner. Remote identity is supplied by the verified transport, never request JSON.
-Different controllers receive independent shells; a new attachment to the same
-terminal invalidates the older attachment's input/read token.
+A terminal belongs to the authenticated controller that opened it and has a
+random 256-bit ID. Local calls have a separate local owner. Reattaching rotates
+the receiver token. The encrypted `network` handshake advertises the host's
+terminal and profile capabilities independently of its installed Agents.
 
-The host resolves the initial absolute directory from its Provider's conversation
-metadata and checks that it exists. Each tab starts an independent interactive
-shell in that directory. The host owns executable paths, arguments and
-environment. On Windows the default looks for `pwsh.exe`, `powershell.exe`,
+The controller supplies an absolute directory when opening a shell. The host
+checks that the directory exists. The chat panel gets this path from the selected
+project or conversation. Opening, attaching and operating the terminal work
+without a transcript or an enabled Agent. For compatibility, a legacy request
+keeps its Provider and conversation or draft scope for the lifetime of the tab.
+Each tab starts an independent interactive shell in that directory. The host owns executable paths, arguments and
+environment. Commands inherit the host environment and the variables exported
+by the interactive shell. On macOS, both the default shell and selected standard
+shells load their login profiles in the requested project directory. Custom
+executables receive no additional arguments.
+
+When the host inherits indexed Git configuration with an explicitly
+empty value, the terminal passes the affected suffix through Git's quoted
+command parameters. This preserves empty values and their order when a GUI
+launcher such as VS Code forwards the shell environment to another process.
+
+On Windows the default looks for `pwsh.exe`, `powershell.exe`,
 `%COMSPEC%` and `cmd.exe` in order. A controller can also request an installed
 profile by ID. The Windows host discovers cmd and Windows PowerShell in the
 system directory and uses PowerShell installation records, conventional
@@ -87,12 +99,12 @@ and cancellable. Unattended shells count toward the retained-terminal limit.
 ## Permission and recovery
 
 Local use is available without an account or remote permission. Remote use
-requires the existing pairing/grant/Provider authorization plus the desktop's
+requires a valid pairing and grant plus the desktop's
 persisted `RemoteTerminalEnabled` setting, which defaults to true when absent. An explicit false persists across restarts. Only local
 `host.terminal.enabled` changes it. Permission is checked before dispatch and
 again before a successful response, including an in-flight read. Revocation
 blocks further access but does not kill a running command; application shutdown
-still cleans it up. Provider disablement also rejects new terminal operations.
+still cleans it up. Legacy requests additionally check the selected Provider on every operation.
 
 The UI retries transient attachment failures up to five connection attempts with
 bounded backoff; it does not automatically repeat creation or input. Definite

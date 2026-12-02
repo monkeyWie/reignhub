@@ -11,19 +11,9 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/control"
-	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/terminal"
 )
-
-type terminalAgent struct {
-	*testProvider
-	dir string
-}
-
-func (p terminalAgent) Transcript(_ context.Context, id, _ string) (provider.Transcript, error) {
-	return provider.Transcript{Session: provider.Session{ID: id, CWD: p.dir}}, nil
-}
 
 type wireTerminal struct {
 	mu    sync.Mutex
@@ -78,14 +68,18 @@ func TestTerminalRemoteRecoveryAndRevocation(t *testing.T) {
 			pair := Pairing{Relay: "ws" + strings.TrimPrefix(server.URL, "http"), Host: relay.ID(), Key: strings.Repeat("ab", 32), RelayToken: token}
 			engine := &wireTerminal{done: make(chan struct{}), text: "remote prompt", dirty: true, read: make(chan struct{}, 1)}
 			var creates atomic.Int32
-			manager := terminal.New(ctx, func(context.Context, string, terminal.Size, string) (terminal.Engine, error) {
+			dir := t.TempDir()
+			manager := terminal.New(ctx, func(_ context.Context, cwd string, _ terminal.Size, _ string) (terminal.Engine, error) {
+				if cwd != dir {
+					t.Errorf("shell directory = %q, want %q", cwd, dir)
+				}
 				creates.Add(1)
 				return engine, nil
 			})
 			defer manager.Close()
 			var allowed atomic.Bool
 			allowed.Store(true)
-			d := &control.Dispatcher{Terminals: manager, RemoteTerminalAllowed: allowed.Load, Providers: map[string]provider.Provider{"test": terminalAgent{&testProvider{}, t.TempDir()}}}
+			d := &control.Dispatcher{Terminals: manager, RemoteTerminalAllowed: allowed.Load}
 			monitor := NewHostStatus(pair.Relay)
 			go serveHostObserved(ctx, pair, opts, d, monitor)
 			waitFor(t, func() bool { return monitor.Snapshot().State == "connected" })
@@ -93,6 +87,9 @@ func TestTerminalRemoteRecoveryAndRevocation(t *testing.T) {
 				c, err := Connect(ctx, pair, opts)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if got := c.HostFeatures(); !got.Terminal || got.TerminalProfiles != terminal.SupportsProfiles {
+					t.Fatal("missing verified terminal support", got)
 				}
 				return c
 			}
@@ -104,14 +101,15 @@ func TestTerminalRemoteRecoveryAndRevocation(t *testing.T) {
 			call := func(ctx context.Context, c *Client, method string, p terminal.Params) (terminal.Snapshot, error) {
 				raw, _ := json.Marshal(p)
 				var out terminal.Snapshot
-				err := c.Call(ctx, control.Request{Method: method, Provider: "test", Session: "fixture", Params: raw}, &out)
+				err := c.Call(ctx, control.Request{Method: method, Params: raw}, &out)
 				return out, err
 			}
-			p := terminal.Params{ID: strings.Repeat("cd", 32), Size: terminal.Size{Cols: 80, Rows: 24}}
+			p := terminal.Params{ID: strings.Repeat("cd", 32), CWD: dir, Size: terminal.Size{Cols: 80, Rows: 24}}
 			first, err := call(ctx, c, "terminal.open", p)
 			if err != nil {
 				t.Fatal(err)
 			}
+			p.CWD = ""
 			p.Attachment, p.After = first.Attachment, first.Sequence
 			readCtx, cancelRead := context.WithCancel(ctx)
 			readDone := make(chan error, 1)
@@ -176,6 +174,9 @@ func TestTerminalRemoteRecoveryAndRevocation(t *testing.T) {
 			}
 			if _, err := call(ctx, next, "terminal.closeStatus", p); err == nil {
 				t.Fatal("revoked controller could check terminal close status")
+			}
+			if _, err := call(ctx, next, "terminal.close", p); err == nil {
+				t.Fatal("revoked controller could terminate the shell")
 			}
 			allowed.Store(true)
 			if _, err := call(ctx, next, "terminal.attach", p); err != nil {

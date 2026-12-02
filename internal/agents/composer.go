@@ -10,6 +10,40 @@ import (
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
+func (p *Provider) ProjectModels(ctx context.Context, _ string) ([]provider.Model, error) {
+	p.mu.Lock()
+	rt := p.probe
+	p.mu.Unlock()
+	if rt == nil {
+		return nil, provider.ErrUnavailable
+	}
+	models := rt.Models()
+	controls, err := rt.controls(ctx, "")
+	if err != nil {
+		return models, nil
+	}
+	var selected string
+	var effort *provider.ComposerControl
+	for i := range controls {
+		c := &controls[i]
+		if c.ID == "model" {
+			selected = c.Selected
+		}
+		if c.ID == "effort" || c.Kind == "effort" {
+			effort = c
+		}
+	}
+	for i := range models {
+		if selected != "" {
+			models[i].Default = models[i].ID == selected
+		}
+		if models[i].Default {
+			models[i].Effort = effort
+		}
+	}
+	return models, nil
+}
+
 func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]provider.ComposerControl, error) {
 	rt, err := p.ensureRuntime(ctx, id)
 	if err != nil {

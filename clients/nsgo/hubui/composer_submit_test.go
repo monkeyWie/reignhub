@@ -2,6 +2,8 @@ package hubui
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ func TestComposerShiftReturnInsertsNewlineWithoutSending(t *testing.T) {
 		s.target = "demo-device"
 		s.providers = demoProviders()
 		s.selected = Object{"id": "demo-chat", "providerId": "codex-app"}
+		s.applyCataloguePage("codex-app", []Object{s.selected}, false)
 		return s.conversation(cx, true)
 	}, nsgotest.Size(1000, 844), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	editor := app.Find("id:chat-input").ID
@@ -53,6 +56,7 @@ func TestComposerReturnClearsWithoutReplacingEditor(t *testing.T) {
 		s.target = "demo-device"
 		s.providers = demoProviders()
 		s.selected = Object{"id": "demo-chat", "providerId": "codex-app"}
+		s.applyCataloguePage("codex-app", []Object{s.selected}, false)
 		return s.conversation(cx, true)
 	}, nsgotest.Size(1000, 844), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	editor := app.Find("id:chat-input").ID
@@ -71,6 +75,69 @@ func TestComposerReturnClearsWithoutReplacingEditor(t *testing.T) {
 	}
 }
 
+func TestComposerSwitchesOneButtonBetweenSendAndStop(t *testing.T) {
+	f := &retryMessageAPI{demoAPI: newDemoAPI(), requests: make(chan retryRequest, 4)}
+	active := Object{"turns": []Object{{"id": "active", "status": "inProgress"}}}
+	app, s := conversationFixture(t, f, 390, active, true)
+	app.Post(func() {
+		s.providers = []Object{{"id": "codex-app", "capabilities": Object{"interrupt": true, "steer": true}}}
+		s.changed()
+	})
+	const button = "id:send-message"
+	id := app.Find(button).ID
+	check := func(label string, disabled, busy bool) {
+		t.Helper()
+		app.WaitUntil(time.Second, func() bool {
+			v := app.Find(button)
+			return v.ID == id && v.Props.Label == label && v.Props.Disabled == disabled && v.Props.Busy == busy
+		})
+	}
+	request := func(method string) retryRequest {
+		t.Helper()
+		select {
+		case r := <-f.requests:
+			if str(r.params, "method") != method || str(r.params, "turn") != "active" {
+				t.Fatalf("expected %s on the active turn, got %v", method, r.params)
+			}
+			return r
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s request", method)
+			return retryRequest{}
+		}
+	}
+	check("停止生成", false, false)
+	app.Submit("id:chat-input") // Return in an empty editor must not interrupt.
+	app.Type("id:chat-input", "continue here")
+	check("发送消息", false, false)
+	app.Press(button)
+	send := request("steer")
+	check("正在发送", true, true)
+	spinner := app.Find("id:send-loading").ID
+	app.Type("id:chat-input", "next draft")
+	check("正在发送", true, true)
+	app.Clear("id:chat-input")
+	if app.Find("id:send-loading").ID != spinner || app.Exists("text:发送中…") {
+		t.Fatal("editing replaced the spinner or the message showed a second sending indicator")
+	}
+	send.result <- nil
+	check("停止生成", false, false)
+	app.Post(func() { s.uploads = []*Upload{{Name: "notes.txt", Status: "uploading"}}; s.changed() })
+	check("发送消息", true, false)
+	app.Post(func() { s.uploads[0].Status = "ready"; s.changed() })
+	check("发送消息", false, false)
+	app.Post(func() { s.uploads = nil; s.changed() })
+	check("停止生成", false, false)
+	app.Press(button)
+	stop := request("interrupt")
+	check("正在停止生成", true, true)
+	app.Type("id:chat-input", "keep this draft")
+	stop.result <- nil
+	check("发送消息", false, false)
+	if app.Find("id:chat-input").Text != "keep this draft" || len(f.requests) != 0 {
+		t.Fatal("interrupt completion changed the draft or issued another request")
+	}
+}
+
 func TestUnreachableOwnerPreservesDraftUntilExplicitSendAfterRecovery(t *testing.T) {
 	f := &retryMessageAPI{demoAPI: newDemoAPI(), requests: make(chan retryRequest, 4)}
 	row := Object{"id": "demo-chat", "providerId": "codex-app"}
@@ -84,27 +151,28 @@ func TestUnreachableOwnerPreservesDraftUntilExplicitSendAfterRecovery(t *testing
 		s.selected, s.target = row, "demo-device"
 		s.devices = []Object{{"id": s.target, "connected": true}}
 		s.providers = []Object{{"id": "codex-app", "capabilities": Object{"steer": true, "interrupt": true}}}
-		s.applyCataloguePage("codex-app", []Object{unreachable}, true)
-		// Stale history must neither clear nor later revive the directory warning.
+		s.applyCataloguePage("codex-app", []Object{row}, true)
+		// Stale history must neither clear nor later revive the writer lock.
 		s.setTranscript(Object{"session": row, "turns": turns})
 		return s.conversation(cx, true)
 	}, nsgotest.Size(1000, 844), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
-	editorID := app.Find("id:chat-input").ID
 	const draft = "再检查一下这个问题"
 	app.Type("id:chat-input", draft)
-	app.Submit("id:chat-input")
-	if !app.Find("id:send-message").Props.Disabled || !app.Find("id:interrupt-generation").Props.Disabled {
-		t.Fatal("unreachable owner still offered a write")
-	}
-	if editor := app.Find("id:chat-input"); editor.Props.Disabled || editor.Text != draft || editor.ID != editorID {
-		t.Fatalf("ownership failure left editor %d (original %d), disabled=%v, text=%q", editor.ID, editorID, editor.Props.Disabled, editor.Text)
+	app.Post(func() {
+		s.applyCataloguePage("codex-app", []Object{unreachable}, true)
+		s.setTranscript(Object{"session": row, "turns": turns})
+	})
+	app.WaitFor("id:locked-composer", time.Second)
+	if app.Exists("id:chat-input") || app.Exists("id:send-message") || s.draft.GetUntracked() != draft {
+		t.Fatal("locked composer lost its draft or offered a write")
 	}
 	app.Post(func() {
 		s.applyCataloguePage("codex-app", []Object{row}, true)
 		s.setTranscript(Object{"session": unreachable, "turns": turns})
 	})
+	app.WaitFor("id:send-message", time.Second)
 	app.WaitUntil(time.Second, func() bool { return !app.Find("id:send-message").Props.Disabled })
-	if len(f.requests) != 0 || app.Find("id:chat-input").Text != draft || app.Find("id:interrupt-generation").Props.Disabled {
+	if len(f.requests) != 0 || app.Find("id:chat-input").Text != draft || app.Find("id:send-message").Props.Label != "发送消息" {
 		t.Fatal("recovery consumed the draft or kept the session blocked")
 	}
 	app.Press("id:send-message")
@@ -152,5 +220,48 @@ func TestSubmittedDraftEchoDoesNotRestoreOrEraseNewInput(t *testing.T) {
 	app.Settle()
 	if app.Find("id:chat-input").Text != "离线草稿" || f.sends.Load() != 2 {
 		t.Fatal("offline submit replaced/replayed draft")
+	}
+}
+
+// Drive AppKit's marked-text and commit operations through a visual wrap.
+func TestComposerPinyinAcrossSoftWrap(t *testing.T) {
+	if nsgotest.Target() != "macos" {
+		t.Skip("requires the AppKit text input client")
+	}
+	const field = "id:chat-input"
+	f := &delayedSendAPI{demoAPI: newDemoAPI(), release: make(chan struct{})}
+	close(f.release)
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.api = f
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1100, 800), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Focus(field)
+	setDraft := func(text string) {
+		app.Post(func() { s.changeDraft(text) })
+		app.Settle()
+	}
+	// Measure the second-line boundary with the actual font and viewport.
+	setDraft("行\n行")
+	height := app.Find(field).Frame.Size.Height
+	count := sort.Search(200, func(n int) bool {
+		setDraft(strings.Repeat("字", n))
+		return app.Find(field).Frame.Size.Height > height
+	})
+	if count < 2 || count == 200 {
+		t.Fatal("could not locate the wrap boundary", height, count)
+	}
+	prefix := strings.Repeat("字", count-1)
+	setDraft(prefix)
+	app.Key("mod+end")
+	app.Compose(field, "h")
+	app.Compose(field, "hou")
+	app.Commit(field, "后")
+	if got := app.Find(field).Text; got != prefix+"后" {
+		t.Fatalf("candidate did not replace the marked pinyin: suffix %q", strings.TrimPrefix(got, prefix))
+	}
+	if app.Find(field).Frame.Size.Height <= height || s.draft.GetUntracked() != prefix+"后" || f.sends.Load() != 0 {
+		t.Fatal("wrapped candidate did not remain in the expanded draft")
 	}
 }

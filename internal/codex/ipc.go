@@ -104,12 +104,6 @@ func newAppIPC(p *Provider) *appIPC {
 }
 func (b *appIPC) client() *codexipc.Client { b.mu.Lock(); defer b.mu.Unlock(); return b.conn }
 func (b *appIPC) connectionError() error   { b.mu.Lock(); defer b.mu.Unlock(); return b.connectErr }
-func (b *appIPC) needsSharedDesktop() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.unreachableOwners) > 0
-}
-
 func (b *appIPC) connect(ctx context.Context) error {
 	c, err := codexipc.Dial(ctx, codexipc.Endpoint(b.home), b)
 	b.mu.Lock()
@@ -504,6 +498,9 @@ func (p *Provider) appBridge() *appIPC { p.mu.Lock(); defer p.mu.Unlock(); retur
 // lock, including discovery failure. Read/subscribe paths never call this.
 func (p *Provider) writeRoute(ctx context.Context, id string) (*rpc.Client, string, error) {
 	b := p.appBridge()
+	if c, err := p.rejoinLoaded(ctx, id); c != nil || err != nil {
+		return c, "", err
+	}
 	if b == nil {
 		c, err := p.threadClient(ctx, id)
 		return c, "", err
@@ -518,13 +515,15 @@ func (p *Provider) writeRoute(ctx context.Context, id string) (*rpc.Client, stri
 		return nil, "", errors.New("无效 Codex 会话 ID")
 	}
 	started, conn := time.Now(), b.client()
-	owner, err := b.follow(ctx, id)
 	var discovery *ownerDiscoveryError
-	if err != nil && !errors.As(err, &discovery) {
-		return nil, "", err
-	}
-	if owner != "" {
-		return nil, owner, nil
+	if conn != nil && conn.Alive() {
+		owner, err := b.follow(ctx, id)
+		if err != nil && !errors.As(err, &discovery) {
+			return nil, "", err
+		}
+		if owner != "" {
+			return nil, owner, nil
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
@@ -538,7 +537,7 @@ func (p *Provider) writeRoute(ctx context.Context, id string) (*rpc.Client, stri
 		if discovery != nil {
 			return nil, "", discovery
 		}
-		return nil, "", errors.New("会话仍由其他 Codex 窗口持有，但 IPC 暂不可达；不会强行接管，请在原 App 打开后重试")
+		return nil, "", errors.New("此会话正由其他 Codex 窗口使用。请在原窗口继续，或在它释放会话后重试。")
 	}
 	// Resume must acquire the official server's writer lock. If another
 	// client acquired it after the probe, the resume fails before submission.
@@ -550,7 +549,7 @@ func (p *Provider) writeRoute(ctx context.Context, id string) (*rpc.Client, stri
 type ownerDiscoveryError struct{ cause error }
 
 func (e *ownerDiscoveryError) Error() string {
-	return "操作尚未提交。暂时无法联系持有此会话的 Codex，请在原 Codex App 中继续，或在被控设备的 ReignHub 中重新接入 Codex 后重试。"
+	return "操作尚未提交。暂时无法联系持有此会话的 Codex，请在原窗口中继续，或在它释放此会话后重试。"
 }
 
 func (e *ownerDiscoveryError) Unwrap() error { return e.cause }
@@ -598,12 +597,7 @@ func (p *Provider) sendInput(ctx context.Context, id string, input []any, model 
 	if model != "" {
 		params["model"] = model
 	}
-	err = p.threadWrite(ctx, c, "turn/start", params, nil)
-	if err == nil && p.sharedBackend() != nil && !p.isCreatedThread(id) {
-		// Wake the watch so it can subscribe once the first turn materializes.
-		p.stream().log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: id})
-	}
-	return err
+	return p.threadWrite(ctx, c, "turn/start", params, nil)
 }
 func (p *Provider) steerInput(ctx context.Context, id, turn string, input []any) error {
 	input = ipcInput(input)

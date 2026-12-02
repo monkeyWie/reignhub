@@ -66,19 +66,20 @@ func TestSidebarTogglePreservesWorkspace(t *testing.T) {
 	if app.Find("id:conversation").Style.CornerRadius != app.Find("id:session-sidebar").Style.CornerRadius || app.Find("id:conversation").Style.BorderWidth != 0 {
 		t.Fatal("conversation has an extra rounded frame beside the flat sidebar")
 	}
-	add := globalBounds(app.Find("id:connect-device"))
-	checkHeading := func(toggle, add core.Bounds) {
+	checkHeading := func(toggle core.Bounds) {
 		t.Helper()
+		devices := globalBounds(app.Find("id:remote-devices"))
+		if math.Abs(float64(toggle.Origin.X+toggle.Size.Width/2-devices.Origin.X-devices.Size.Width/2)) > 1 {
+			t.Fatal("title-bar toggle and devices entry are off axis", toggle, devices)
+		}
 		if isWeb() {
 			brand := globalBounds(app.Find("id:brand-home"))
-			if math.Abs(float64(toggle.Origin.Y+toggle.Size.Height/2-add.Origin.Y-add.Size.Height/2)) > 1 || math.Abs(float64(toggle.Origin.Y+toggle.Size.Height/2-brand.Origin.Y-brand.Size.Height/2)) > 1 || add.Origin.X+add.Size.Width > toggle.Origin.X {
-				t.Fatal("Web sidebar heading must share one row without overlapping actions", brand, add, toggle)
+			if math.Abs(float64(toggle.Origin.Y+toggle.Size.Height/2-brand.Origin.Y-brand.Size.Height/2)) > 1 || brand.Origin.X+brand.Size.Width > toggle.Origin.X {
+				t.Fatal("Web sidebar heading must share one row", brand, toggle)
 			}
-		} else if math.Abs(float64(toggle.Origin.X+toggle.Size.Width/2-add.Origin.X-add.Size.Width/2)) > 1 {
-			t.Fatal("native macOS title-bar and sidebar actions do not share an alignment axis", toggle, add)
 		}
 	}
-	checkHeading(toggle, add)
+	checkHeading(toggle)
 	if app.Exists("id:window-toolbar") {
 		bar := globalBounds(app.Find("id:window-toolbar"))
 		if math.Abs(float64(toggle.Origin.Y+toggle.Size.Height/2-bar.Origin.Y-bar.Size.Height/2)) > 1 || app.Find("id:toggle-sidebar").Props.WindowDrag != core.WindowDragOff {
@@ -93,8 +94,7 @@ func TestSidebarTogglePreservesWorkspace(t *testing.T) {
 	app.Post(func() { s.cx.Post(func() { s.sessionWidth.Set(360) }) })
 	app.Settle()
 	resizedToggle := globalBounds(app.Find("id:toggle-sidebar"))
-	resizedAdd := globalBounds(app.Find("id:connect-device"))
-	checkHeading(resizedToggle, resizedAdd)
+	checkHeading(resizedToggle)
 	app.Post(func() { s.cx.Post(func() { s.sessionWidth.Set(300) }) })
 	app.Settle()
 	app.Screenshot("sidebar-toggle-expanded-light")
@@ -133,11 +133,14 @@ func TestLocalManagementFlatSurface(t *testing.T) {
 		s := workspaceLayoutFixture(cx)
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1100, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	app.Press("id:remote-devices")
 	app.Press("id:device-local")
 	app.WaitFor("id:device-code", time.Second)
 	app.Screenshot("local-management-flat-light")
 	app.Press("id:dialog-local-close")
+	app.Press("id:dialog-devices-close")
 	sidebarMenuAction(app, "theme-toggle")
+	app.Press("id:remote-devices")
 	app.Press("id:device-local")
 	app.Screenshot("local-management-flat-dark")
 	app.Resize(390, 844)

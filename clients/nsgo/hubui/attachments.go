@@ -7,16 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"io"
-	"mime"
+	"github.com/monkeyWie/reignhub/pkg/messagecontent"
 	"net/http"
-	"path"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/errgroup"
+	"github.com/monkeyWie/reignhub/internal/readretry"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/pkg/filelink"
@@ -36,40 +33,11 @@ type Upload struct {
 	cancelled                     atomic.Bool
 	cancel                        context.CancelFunc
 	active                        bool
+	finished                      func(error)
 }
 
 func hashBytes(b []byte) string { v := sha256.Sum256(b); return hex.EncodeToString(v[:]) }
 func base64URL(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
-func (s *State) chooseFiles(cx *core.Scope) {
-	owner := s.key()
-	cx.PickFiles(core.PickFilesOptions{Multiple: true, Limit: 16}, func(files []core.File, err error) {
-		if err != nil {
-			s.error = err.Error()
-			s.changed()
-			return
-		}
-		for _, f := range files {
-			go func() {
-				reader, err := f.Open()
-				var b []byte
-				if err == nil {
-					b, err = io.ReadAll(io.LimitReader(reader, (50<<20)+1))
-					reader.Close()
-				}
-				cx.Post(func() {
-					if err != nil {
-						s.error = err.Error()
-						s.changed()
-						return
-					}
-					if s.key() == owner {
-						s.addUpload(f.Name, f.MIME, b)
-					}
-				})
-			}()
-		}
-	})
-}
 func (s *State) paste(cx *core.Scope, e core.PasteEvent) {
 	for _, f := range e.Files {
 		name := f.Name
@@ -78,51 +46,35 @@ func (s *State) paste(cx *core.Scope, e core.PasteEvent) {
 		}
 		s.addUpload(name, f.MIME, f.Data)
 	}
-	s.drop(cx, e.URIs)
+	s.drop(e.URIs)
 }
-func (s *State) drop(cx *core.Scope, uris []string) {
-	owner := s.key()
-	for _, uri := range uris {
-		uri := uri
-		go func() {
-			name, data, err := readDroppedFile(uri)
-			cx.Post(func() {
-				if err != nil {
-					s.error = err.Error()
-					s.changed()
-					return
-				}
-				if s.key() == owner {
-					s.addUpload(name, mime.TypeByExtension(path.Ext(name)), data)
-				}
-			})
-		}()
-	}
-}
-func (s *State) addUpload(name, mime string, data []byte) {
-	if s.selected == nil || !s.connected() || !s.draftReady() {
-		return
-	}
-	capabilities := s.agentCapabilities()
+func attachmentLimitError(capabilities Object, mime string, data []byte) string {
 	if capabilities != nil {
 		image := strings.HasPrefix(mime, "image/") || strings.HasPrefix(http.DetectContentType(data), "image/")
 		if image && !flag(capabilities, "imageInput") || !image && !flag(capabilities, "fileInput") {
-			s.error = "此 Agent 不支持这种附件类型"
-			s.changed()
-			return
+			return "此 Agent 不支持这种附件类型"
 		}
 		if limit := number(capabilities, "maxAttachmentBytes"); limit > 0 && int64(len(data)) > limit {
-			s.error = fmt.Sprintf("此 Agent 的单个附件上限为 %d MiB", limit/(1<<20))
-			s.changed()
-			return
+			return fmt.Sprintf("此 Agent 的单个附件上限为 %d MiB", limit/(1<<20))
 		}
+	}
+	return ""
+}
+func (s *State) addUpload(name, mime string, data []byte) {
+	if s.selected == nil || !s.connected() || !s.draftReady() || s.bindingProject() {
+		return
+	}
+	if reason := attachmentLimitError(s.agentCapabilities(), mime, data); reason != "" {
+		s.error = reason
+		s.changed()
+		return
 	}
 	total := 0
 	for _, u := range s.uploads {
 		total += len(u.Data)
 	}
 	if len(data) > 50<<20 || total+len(data) > 100<<20 || len(s.uploads) >= 16 {
-		s.error = "每条消息最多 16 个附件，单个不超过 50 MB，总量不超过 100 MB"
+		s.error = attachmentSizeNotice
 		s.changed()
 		return
 	}
@@ -140,6 +92,11 @@ func (s *State) upload(u *Upload) {
 	}
 	if bitmapInput(u.Data) {
 		s.prepareBitmapUpload(u)
+		return
+	}
+	if u.Provider == projectDraftProvider {
+		u.Status = "ready"
+		s.changed()
 		return
 	}
 	for _, queued := range s.uploadQueue {
@@ -163,6 +120,9 @@ func (s *State) pumpUploads() {
 			var id [32]byte
 			if _, err := rand.Read(id[:]); err != nil {
 				u.Status, u.Error = "failed", err.Error()
+				if u.finished != nil {
+					u.finished(err)
+				}
 				continue
 			}
 			u.ID = hex.EncodeToString(id[:])
@@ -280,6 +240,10 @@ func (s *State) runUpload(ctx context.Context, u *Upload) {
 			}
 		}
 		s.pumpUploads()
+		if u.finished != nil {
+			u.finished(err)
+			u.finished = nil
+		}
 		s.changed()
 	})
 }
@@ -287,6 +251,9 @@ func (s *State) uploadPreviews(cx *core.Scope) core.Node {
 	rows := core.Each(func() []*Upload { s.read(); return s.uploads }, func(u *Upload) *Upload { return u }, func(cx *core.Scope, get func() *Upload, _ func() int) core.Node {
 		u := get()
 		remove := func() {
+			if s.bindingProject() {
+				return
+			}
 			u.cancelled.Store(true)
 			if u.cancel != nil {
 				u.cancel()
@@ -329,14 +296,20 @@ func (s *State) uploadPreviews(cx *core.Scope) core.Node {
 				Style:     core.Style{Position: core.Absolute, Top: core.Pt(-6), Right: core.Pt(-6)},
 				StyleFunc: func() core.Style { return contextualAffordance(cx, "draft-image", false) },
 				Children:  []core.Node{removeButton}}
+			var items []core.Node
+			if cx.Env().Desktop() && !s.mobileClient {
+				copyError := core.NewSignal(cx, "")
+				preview.Children = append(preview.Children, imageCopyErrorIndicator(cx, copyError))
+				items = append(items, copyImageMenuItem(func() { s.copyImage(nil, u.Data, copyError) }))
+			}
 			tile = ui.ContextMenu{TestID: "upload-menu-" + u.Name,
 				Trigger: core.View{Style: core.Style{Group: "draft-image", Width: core.Pt(64), Height: core.Pt(64)}, Children: []core.Node{preview, actions}},
-				Children: []core.Node{
+				Children: append(items,
 					core.Show{When: func() bool { s.read(); return u.Status == "failed" }, Then: func(cx *core.Scope) core.Node {
 						return ui.MenuItem{TestID: "upload-retry-action", Text: locales.For(cx).RetryUpload(), Icon: lucide.RotateCcw, OnSelect: func() { s.upload(u) }}
 					}},
 					ui.MenuItem{TestID: "upload-remove-action", Text: locales.For(cx).RemoveAttachment(), Icon: lucide.X, OnSelect: remove},
-				}}
+				)}
 		}
 		state := core.NewMemo(cx, func() string { s.read(); return u.Status })
 		status := core.View{TestID: "upload-status-" + u.Name, Style: core.Style{Height: core.Pt(30), Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: 0}, Children: []core.Node{
@@ -360,7 +333,26 @@ func (s *State) uploadPreviews(cx *core.Scope) core.Node {
 		}}
 		return core.View{TestID: "upload-" + u.Name, Style: core.Style{FlexShrink: 0, MaxWidth: core.Pct(100)}, Children: []core.Node{tile, status}}
 	})
-	return core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: []core.Node{rows}}
+	return attachmentStrip(cx, "upload-previews", rows, false)
+}
+
+// Short sent strips align with the user bubble. On narrow screens the scroll
+// content grows to its intrinsic width so the first and last image are reachable.
+func attachmentStrip(cx *core.Scope, id string, tiles core.Node, sent bool) core.Node {
+	compact := core.NewMemo(cx, func() bool { return cx.Env().Window().Width < compactBreakpoint })
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		alignment := choose(sent, core.JustifyEnd, core.JustifyStart)
+		row := core.View{Style: core.Style{Direction: core.Row, Gap: 8, JustifyContent: alignment}, Children: []core.Node{tiles}}
+		if sent {
+			row.Style.Padding.Bottom = 8
+		}
+		if compact.Get() {
+			row.Style.MinWidth = core.Pct(100)
+			return core.Scroll{TestID: id, Horizontal: true, Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0)}, Children: []core.Node{row}}
+		}
+		row.TestID, row.Style.Width, row.Style.Wrap = id, core.Pct(100), core.Wrap
+		return row
+	})
 }
 
 func originalImageKey(provider, session, digest string) string {
@@ -418,16 +410,20 @@ func (s *State) attachmentBytesProgress(ctx context.Context, target, p, session 
 		}
 		return b, nil
 	}
-	if str(a, "state") != "ready" {
-		return nil, fmt.Errorf("源文件已失效")
+	if detail := attachmentUnavailable(a); detail != "" {
+		return nil, fmt.Errorf("%s", detail)
 	}
-	const chunkSize = 48 << 10
 	read := func(ctx context.Context, offset int64) (Object, []byte, error) {
 		var v any
 		var err error
 		for attempt := 0; attempt < 3; attempt++ {
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
+			}
+			if attempt > 0 && transportError(err) {
+				if e := readretry.Wait(ctx, time.Duration(attempt)*500*time.Millisecond); e != nil {
+					return nil, nil, e
+				}
 			}
 			v, err = rpc(ctx, s.api, target, p, session, "attachment.read", Object{"params": Object{"id": a["id"], "offset": offset, "thumbnail": thumbnail}})
 			if err == nil {
@@ -444,73 +440,78 @@ func (s *State) attachmentBytesProgress(ctx context.Context, target, p, session 
 		}
 		return r, chunk, nil
 	}
-	first, chunk, err := read(ctx, 0)
-	if err != nil {
-		return nil, err
+	size, expected := number(a, "size"), digest
+	var parts downloadParts
+	var first Object
+	var firstChunk []byte
+	_, hasSize := a["size"]
+	if !thumbnail && progress != nil && hasSize && len(digest) == sha256.Size*2 && size > 0 {
+		parts = newDownloadParts(s, target, p, session, a)
+	} else {
+		var err error
+		first, firstChunk, err = read(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
+		size, expected = number(first, "size"), str(first, "sha256")
 	}
-	size, expected := number(first, "size"), str(first, "sha256")
+	if str(a, "kind") == "visualization" && (size != number(a, "size") || size > messagecontent.MaxVisualizationBytes) {
+		return nil, fmt.Errorf("预览大小无效")
+	}
 	if size < 0 || size > 50<<20 {
 		return nil, fmt.Errorf("附件大小无效")
 	}
-	if !thumbnail && expected != str(a, "sha256") {
+	if !thumbnail && expected != digest {
 		return nil, fmt.Errorf("附件完整性校验失败")
 	}
 	out := make([]byte, int(size))
-	accept := func(r Object, chunk []byte, offset int64) error {
-		if number(r, "offset") != offset || number(r, "size") != size || str(r, "sha256") != expected {
-			return fmt.Errorf("附件传输发生变化")
+	fetch := func(ctx context.Context, offset int64, dest []byte) error {
+		if offset == 0 && first != nil {
+			return acceptDownloadChunk(first, firstChunk, 0, size, expected, dest)
 		}
-		end := offset + int64(len(chunk))
-		if int64(len(chunk)) != min(int64(chunkSize), size-offset) || end > size || flag(r, "eof") != (end == size) {
-			return fmt.Errorf("附件分片无效")
+		r, chunk, err := read(ctx, offset)
+		if err != nil {
+			return err
 		}
-		copy(out[offset:end], chunk)
-		return nil
+		return acceptDownloadChunk(r, chunk, offset, size, expected, dest)
 	}
-	if err = accept(first, chunk, 0); err != nil {
+	if size == 0 {
+		if err := fetch(ctx, 0, out); err != nil {
+			return nil, err
+		}
+	}
+	if progress == nil {
+		progress = func(int64, int64) {}
+	}
+	if err := parts.read(ctx, out, fetch, progress); err != nil {
 		return nil, err
-	}
-	var progressMu sync.Mutex
-	received := int64(len(chunk))
-	if progress != nil {
-		progress(received, size)
-	}
-	group, downloadCtx := errgroup.WithContext(ctx)
-	// One metadata chunk, then at most four in-flight reads. Keep capacity for
-	// session watch and foreground commands on the host's eight RPC slots.
-	group.SetLimit(4)
-	for offset := int64(len(chunk)); offset < size; offset += chunkSize {
-		if downloadCtx.Err() != nil {
-			break
-		}
-		group.Go(func() error {
-			r, b, err := read(downloadCtx, offset)
-			if err != nil {
-				return err
-			}
-			if err = accept(r, b, offset); err != nil {
-				return err
-			}
-			progressMu.Lock()
-			received += int64(len(b))
-			if progress != nil {
-				progress(received, size)
-			}
-			progressMu.Unlock()
-			return nil
-		})
-	}
-	if err = group.Wait(); err != nil {
-		return nil, err
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
 	}
 	if hashBytes(out) != expected {
+		if parts.state != nil {
+			parts.discard(ctx)
+		}
 		return nil, fmt.Errorf("附件完整性校验失败")
 	}
-	_, _ = s.api.Call(ctx, "client.assetCache.put", Object{"key": key, "data": base64.StdEncoding.EncodeToString(out)}, target, nil)
+	_, err := s.api.Call(ctx, "client.assetCache.put", Object{"key": key, "data": base64.StdEncoding.EncodeToString(out)}, target, nil)
+	if err == nil && parts.state != nil {
+		parts.discard(ctx)
+	}
 	return out, nil
+}
+
+func attachmentUnavailable(a Object) string {
+	switch str(a, "state") {
+	case "ready":
+		return ""
+	case "storageFull":
+		return "被控端附件存储空间不足"
+	case "tooLarge":
+		return "附件超过 50 MB"
+	case "missing":
+		return "被控端找不到附件源文件"
+	default:
+		return "被控端暂时无法提供此附件"
+	}
 }
 func (s *State) loadImage(a Object, thumbnail bool) {
 	key := s.imageKey(a, thumbnail)
@@ -546,53 +547,104 @@ func (s *State) imageTile(cx *core.Scope, message func() Message, get func() Obj
 	thumb := flag(a, "thumbnail")
 	s.loadImage(a, thumb)
 	key := s.imageKey(a, thumb)
-	image := core.Image{Label: str(a, "name"), SourceFunc: func() core.ImageSource { s.read(); return core.ImageSource{Data: s.images[key]} }, ResizeMode: core.Cover, Style: core.Style{Width: core.Pct(100), Height: core.Pt(128)}}
-	return s.attachmentCard(cx, a, func() { s.previewAttachment(message(), a) }, image)
-}
-func (s *State) fileTile(cx *core.Scope, a Object) core.Node {
-	// Unsupported previews are read-only content, not a misleading button.
-	return s.attachmentCard(cx, a, nil)
+	source := func() core.ImageSource {
+		s.read()
+		return core.ImageSource{Data: s.images[key]}
+	}
+	return s.messagePhoto(cx, message, get, source, false)
 }
 
-func (s *State) attachmentCard(cx *core.Scope, a Object, preview func(), content ...core.Node) core.Node {
+func (s *State) messagePhoto(cx *core.Scope, message func() Message, get func() Object, source func() core.ImageSource, compact bool) core.Node {
+	image := core.Image{
+		LabelFunc: func() string { return str(get(), "name") }, SourceFunc: source,
+		ResizeMode: core.Contain, Style: core.Style{Width: core.Pct(100), AspectRatio: 1},
+	}
+	card := messageAttachmentCard(cx, str(core.Untracked(cx, get), "id"), image)
+	if compact {
+		card.Style.Width, card.Style.MaxWidth = core.Pt(88), core.Pct(100)
+	}
+	return s.attachmentActions(cx, get, card, func() { s.previewAttachment(message(), get()) }, true)
+}
+
+func messageAttachmentCard(cx *core.Scope, id string, content core.Node) core.View {
+	return core.View{TestID: "attachment-" + id, Style: core.Style{MinWidth: core.Pt(0), Width: core.Pct(100), AlignSelf: core.AlignStart, CornerRadius: 10, Overflow: core.Hidden, BorderWidth: 1}, StyleFunc: func() core.Style {
+		return core.Style{BorderColor: palette(cx).border, Background: palette(cx).muted}
+	}, Children: []core.Node{content}}
+}
+
+func (s *State) fileTile(cx *core.Scope, get func() Object) core.Node {
+	a := core.Untracked(cx, get)
 	name := str(a, "name")
 	if name == "" {
 		name = "附件"
 	}
 	caption := singleLine(cx, func() string { return name }, 12, false)
-	captionView := core.View{TestID: "attachment-name-" + str(a, "id"), Tooltip: tooltipCard(cx, label(cx, name, 12, false)), Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{caption}}
-	footer := []core.Node{}
-	if str(a, "kind") != "image" {
-		footer = append(footer, glyph(cx, lucide.FileText, 18))
-	}
-	footer = append(footer, captionView)
-	content = append(content, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, MinWidth: core.Pt(0), MinHeight: core.Pt(48), Padding: core.Edges{Top: 6, Bottom: 6, Left: 10, Right: 52}, Gap: 6}, Children: footer})
-	body := core.View{Style: core.Style{MinWidth: core.Pt(0)}, Children: content}
-	if preview != nil {
-		body.TestID, body.Role, body.Label = "image-"+str(a, "id"), core.RoleButton, "预览图片 "+name
-		body.OnPress = func(core.PressEvent) { preview() }
-		body.StyleFunc = func() core.Style { return pressStyle(cx) }
-	}
-	card := core.View{TestID: "attachment-" + str(a, "id"), Style: core.Style{MinWidth: core.Pt(0), Width: core.Pct(100), AlignSelf: core.AlignStart, CornerRadius: 10, Overflow: core.Hidden, BorderWidth: 1}, StyleFunc: func() core.Style {
-		return core.Style{BorderColor: palette(cx).border, Background: palette(cx).muted}
-	}, Children: []core.Node{body}}
-	return s.attachmentActions(cx, func() Object { return a }, card, false)
+	captionView := core.View{TestID: "attachment-name-" + str(a, "id"), Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{caption}}
+	row := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, MinWidth: core.Pt(0), MinHeight: core.Pt(44), Gap: 8}, StyleFunc: func() core.Style {
+		right := choose(cx.Env().Desktop() && !s.mobileClient, core.Points(42), 10)
+		if s.canRevealAttachment(cx, get()) {
+			right += 32
+		}
+		return core.Style{Padding: core.Edges{Top: 6, Bottom: 6, Left: 10, Right: right}}
+	}, Children: []core.Node{attachmentFileIcon(cx, name, 18), captionView}}
+	card := messageAttachmentCard(cx, str(a, "id"), row)
+	return s.attachmentActions(cx, get, card, nil, false)
 }
 
-// Download and preview have independent hit targets. Touch uses the same
-// context menu as desktop secondary-click instead of relying on hidden icons.
-func (s *State) attachmentActions(cx *core.Scope, get func() Object, card core.View, thumbnail bool) core.Node {
+func (s *State) attachmentActions(cx *core.Scope, get func() Object, card core.View, preview func(), thumbnail bool) core.Node {
 	id := str(core.Untracked(cx, get), "id")
-	downloadTitle := func() string {
-		name := str(get(), "name")
-		if name == "" {
-			name = "附件"
+	name := func() string {
+		if n := str(get(), "name"); n != "" {
+			return n
 		}
-		return "下载 " + name
+		return "附件"
 	}
-	download := func() { s.download(cx, get()) }
+	card.Ref = new(core.Ref)
+	download := func() { s.download(get(), downloadOrigin(card.Ref)) }
+	wrapper := core.Style{Width: card.Style.Width, Height: card.Style.Height, MaxWidth: core.Pct(100), MinWidth: core.Pt(0), AlignSelf: core.AlignStart}
+	fullName := dynamicText(cx, name, 13, false)
+	fullName.TestID = "attachment-full-name"
+	fullName.Style.WhiteSpace = core.WhiteSpaceNormal
+	if s.mobileClient || !cx.Env().Desktop() {
+		if preview != nil {
+			card.Role = core.RoleButton
+			card.LabelFunc = func() string { return "预览图片 " + name() }
+			card.OnPress = func(core.PressEvent) { preview() }
+			return card
+		}
+		return attachmentFileSheet(cx, card, name, get, download)
+	}
+	fullName.StyleFunc = func() core.Style {
+		return core.Style{MaxWidth: core.Pt(tooltipMaxWidth(cx) - 2*tooltipInset), Color: palette(cx).foreground}
+	}
+	card.Tooltip = tooltipCard(cx, fullName)
+	if preview != nil {
+		previewStyle := core.Style{MinWidth: core.Pt(0)}
+		if thumbnail {
+			previewStyle.Width = core.Pct(100)
+		}
+		card.Children = []core.Node{core.View{TestID: "image-" + id, Role: core.RoleButton, LabelFunc: func() string { return "预览图片 " + name() }, Style: previewStyle,
+			StyleFunc: func() core.Style { return pressStyle(cx) }, OnPress: func(core.PressEvent) { preview() }, Children: card.Children}}
+	}
+	downloadTitle := func() string { return "下载 " + name() }
+	owner := s.key()
+	canReveal := func() bool { return owner == s.key() && s.canRevealAttachment(cx, get()) }
+	reveal := func() {
+		if canReveal() {
+			s.revealAttachment(get())
+		}
+	}
+	revealButton := core.Show{When: canReveal, Then: func(cx *core.Scope) core.Node {
+		v := contextualIconButton(cx, "reveal-"+id, "打开所在文件夹", lucide.FolderOpen, reveal)
+		if thumbnail {
+			v.Style.Width, v.Style.Padding = core.Pt(27), core.Symmetric(7, 5)
+		}
+		return v
+	}}
+	downloadButton := contextualIconButtonWithLabel(cx, "download-"+id, dynamicText(cx, downloadTitle, 12, false), lucide.Download, download)
 	card.Style.Group = "attachment"
 	if thumbnail {
+		downloadButton.Style.Width, downloadButton.Style.Padding = core.Pt(27), core.Symmetric(7, 5)
 		// Contrast belongs to the image surface, not a filled tile on the icon.
 		card.Children = append(card.Children, core.View{PointerEvents: core.PointerEventsNone,
 			Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Height: core.Pt(42)},
@@ -608,12 +660,36 @@ func (s *State) attachmentActions(cx *core.Scope, get func() Object, card core.V
 			}})
 	}
 	card.Children = append(card.Children, core.View{TestID: "attachment-actions-" + id,
-		Style:     core.Style{Position: core.Absolute, Right: core.Pt(choose(thumbnail, core.Points(2), core.Points(6))), Bottom: core.Pt(choose(thumbnail, core.Points(2), core.Points(9)))},
+		Style:     core.Style{Direction: core.Row, Gap: 2, Position: core.Absolute, Right: core.Pt(choose(thumbnail, core.Points(2), core.Points(6))), Bottom: core.Pt(choose(thumbnail, core.Points(2), core.Points(9)))},
 		StyleFunc: func() core.Style { return contextualAffordance(cx, "attachment", false) },
-		Children:  []core.Node{contextualIconButtonWithLabel(cx, "download-"+id, dynamicText(cx, downloadTitle, 12, false), lucide.Download, download)}})
-	return ui.ContextMenu{TestID: "attachment-menu-" + id,
-		Style:   core.Style{Width: card.Style.Width, Height: card.Style.Height, MinWidth: core.Pt(0), AlignSelf: core.AlignStart},
-		Trigger: card, Children: []core.Node{ui.MenuItem{TestID: "attachment-download-action", Text: "下载", Icon: lucide.Download, OnSelect: download}}}
+		Children:  []core.Node{revealButton, downloadButton}})
+	items := []core.Node{core.View{Style: core.Style{Padding: core.Symmetric(5, 8)}, Children: []core.Node{fullName}}, ui.MenuSeparator{}}
+	var copyItem core.Node
+	if preview != nil {
+		copyError := core.NewSignal(cx, "")
+		card.Children = append(card.Children, imageCopyErrorIndicator(cx, copyError))
+		copyItem = copyImageMenuItem(func() {
+			if s.key() == owner {
+				s.copyImage(get(), nil, copyError)
+			}
+		})
+	}
+	return ui.ContextMenu{TestID: "attachment-menu-" + id, Style: wrapper, Trigger: card,
+		Children: append(items, attachmentMenuActions(copyItem, canReveal, reveal, download)...)}
+}
+
+func copyImageMenuItem(copyImage func()) ui.MenuItem {
+	return ui.MenuItem{TestID: "attachment-copy-image", Text: "复制图片", Icon: lucide.Copy, OnSelect: copyImage}
+}
+
+func attachmentMenuActions(copyItem core.Node, canReveal func() bool, reveal, download func()) []core.Node {
+	var items []core.Node
+	if copyItem != nil {
+		items = append(items, copyItem)
+	}
+	return append(items, core.Show{When: canReveal, Then: func(*core.Scope) core.Node {
+		return ui.MenuItem{TestID: "attachment-reveal-action", Text: "打开所在文件夹", Icon: lucide.FolderOpen, OnSelect: reveal}
+	}}, ui.MenuItem{TestID: "attachment-download-action", Text: "下载", Icon: lucide.Download, OnSelect: download})
 }
 
 func (s *State) previewAttachment(message Message, a Object) {
@@ -635,39 +711,42 @@ func (s *State) previewAttachment(message Message, a Object) {
 	s.dialog.Set("preview")
 }
 
-const attachmentCardMinimum core.Points = 180
-const attachmentCardGap core.Points = 12
-
 func (s *State) attachmentGallery(cx *core.Scope, get func() Message) core.Node {
-	attachments := core.NewMemoFunc(cx, func() []Object {
-		out := []Object{}
-		for _, a := range get().Attachments {
-			if _, location := filelink.Path(str(a, "source")); location && flag(a, "inline") {
+	type groups struct{ images, files []Object }
+	attachments := core.NewMemoFunc(cx, func() groups {
+		m := get()
+		var out groups
+		for _, a := range m.Attachments {
+			inline := flag(a, "inline")
+			if _, location := filelink.Path(str(a, "source")); inline && (location || str(a, "kind") == "visualization") {
 				continue
 			}
-			// Inline images render at their Markdown location. Inline file
-			// links still need an explicit download action in this collection.
-			if (get().Role != "user" || str(a, "kind") != "image") && (!flag(a, "inline") || str(a, "kind") != "image") {
-				out = append(out, a)
+			if str(a, "kind") == "image" {
+				if !inline && m.Role != "user" {
+					out.images = append(out.images, a)
+				}
+			} else {
+				out.files = append(out.files, a)
 			}
 		}
 		return out
 	}, nil)
-	return core.Show{When: func() bool { return len(attachments.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
-		grid := cardGrid(cx, "attachments-"+get().ID, attachmentCardMinimum, attachmentCardGap,
-			core.Each(attachments.Get, func(a Object) string { return str(a, "id") }, func(cx *core.Scope, a func() Object, _ func() int) core.Node {
-				if str(a(), "kind") == "image" {
-					return s.imageTile(cx, get, a)
-				}
-				return s.fileTile(cx, a())
-			}))
-		return core.View{Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0), Padding: core.Edges{Top: 12}}, StyleFunc: func() core.Style {
-			// Keep sparse galleries compact while dense collections fill the
-			// same message column.
-			count := len(attachments.Get())
-			limit := choose(get().Role == "user", core.Points(680), core.Points(820))
-			return core.Style{MaxWidth: core.Pt(min(limit, core.Points(count)*attachmentCardMinimum+core.Points(max(0, count-1))*attachmentCardGap))}
-		}, Children: []core.Node{grid}}
+	images := func() []Object { return attachments.Get().images }
+	files := func() []Object { return attachments.Get().files }
+	key := func(a Object) string { return str(a, "id") }
+	return core.Show{When: func() bool { return len(images())+len(files()) > 0 }, Then: func(cx *core.Scope) core.Node {
+		return core.View{TestID: "attachments-" + get().ID, Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0), Gap: 8, Padding: core.Edges{Top: 10}}, Children: []core.Node{
+			core.Show{When: func() bool { return len(images()) > 0 }, Then: func(cx *core.Scope) core.Node {
+				return cardGrid(cx, "attachment-photos-"+get().ID, 260, 8,
+					core.Each(images, key, func(cx *core.Scope, a func() Object, _ func() int) core.Node { return s.imageTile(cx, get, a) }),
+				)
+			}},
+			core.Show{When: func() bool { return len(files()) > 0 }, Then: func(cx *core.Scope) core.Node {
+				return cardGrid(cx, "attachment-files-"+get().ID, 260, 8,
+					core.Each(files, key, func(cx *core.Scope, a func() Object, _ func() int) core.Node { return s.fileTile(cx, a) }),
+				)
+			}},
+		}}
 	}}
 }
 
@@ -702,18 +781,15 @@ func (s *State) userImageGallery(cx *core.Scope, get func() Message) core.Node {
 		return out
 	}, nil)
 	return core.Show{When: func() bool { return len(images.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
-		return core.View{TestID: "user-images-" + get().ID, Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0), Direction: core.Row, Wrap: core.Wrap, JustifyContent: core.JustifyEnd, Gap: 8, Padding: core.Edges{Bottom: 8}}, Children: []core.Node{
-			core.Each(images.Get, func(e entry) imageKey { return e.key }, func(cx *core.Scope, current func() entry, _ func() int) core.Node {
-				return s.userImageTile(cx, get, func() Object { return current().meta })
-			}),
-		}}
+		tiles := core.Each(images.Get, func(e entry) imageKey { return e.key }, func(cx *core.Scope, current func() entry, _ func() int) core.Node {
+			return s.userImageTile(cx, get, func() Object { return current().meta })
+		})
+		return attachmentStrip(cx, "user-images-"+get().ID, tiles, true)
 	}}
 }
 
 func (s *State) userImageTile(cx *core.Scope, message func() Message, attachment func() Object) core.Node {
 	meta := core.Untracked(cx, attachment)
-	id := str(meta, "id")
-	name := func() string { return str(attachment(), "name") }
 	original := s.imageKey(meta, false)
 
 	// Keep using the same cached source across updates to the host's resource.
@@ -739,14 +815,7 @@ func (s *State) userImageTile(cx *core.Scope, message func() Message, attachment
 		}
 		return core.ImageSource{Data: s.images[displayedKey]}
 	}
-	preview := core.View{
-		TestID: "image-" + id, Role: core.RoleButton, LabelFunc: func() string { return "预览图片 " + name() },
-		Tooltip: tooltipCard(cx, dynamicText(cx, name, 12, false)), OnPress: func(core.PressEvent) { s.previewAttachment(message(), attachment()) },
-		Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}, StyleFunc: func() core.Style { return pressStyle(cx) },
-		Children: []core.Node{core.Image{LabelFunc: name, SourceFunc: source, ResizeMode: core.Cover, Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}}},
-	}
-	card := core.View{TestID: "attachment-" + id, Style: core.Style{Width: core.Pt(88), MaxWidth: core.Pct(100), Height: core.Pt(88), CornerRadius: 10, Overflow: core.Hidden, BorderWidth: 1}, StyleFunc: func() core.Style { return core.Style{BorderColor: palette(cx).border, Background: palette(cx).muted} }, Children: []core.Node{preview}}
-	return s.attachmentActions(cx, attachment, card, true)
+	return s.messagePhoto(cx, message, attachment, source, true)
 }
 
 func (s *State) previewDraftImage(selected *Upload) {

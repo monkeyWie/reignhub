@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -57,13 +56,18 @@ type Hub struct {
 	connections map[string]*remote.Client
 	busy        map[string]bool
 	generation  map[string]uint64
-	local       control.Caller
+	local       localHost
 	localName   string
+}
+
+type localHost interface {
+	control.Caller
+	HostFeatures() control.HostFeatures
 }
 
 // SetLocal attaches an application-owned runtime. Closing a controller or
 // disconnecting a remote peer must not stop local Agent execution.
-func (h *Hub) SetLocal(c control.Caller, name string) {
+func (h *Hub) SetLocal(c localHost, name string) {
 	h.mu.Lock()
 	h.local, h.localName = c, name
 	h.mu.Unlock()
@@ -145,7 +149,8 @@ func (h *Hub) List() ([]map[string]any, error) {
 	local, name := h.local, h.localName
 	h.mu.Unlock()
 	if local != nil {
-		r = append(r, map[string]any{"id": control.LocalTarget, "name": name, "local": true, "platform": runtime.GOOS, "connected": true, "path": "In-process"})
+		features := local.HostFeatures()
+		r = append(r, map[string]any{"id": control.LocalTarget, "name": name, "local": true, "platform": features.Platform, "webPreview": features.WebPreview, "terminal": features.Terminal, "terminalProfiles": features.TerminalProfiles, "connected": true, "path": "In-process"})
 	}
 	for _, k := range keys {
 		var s Saved
@@ -156,18 +161,29 @@ func (h *Hub) List() ([]map[string]any, error) {
 		h.mu.Lock()
 		c := h.connections[s.ID]
 		h.mu.Unlock()
+		var features control.HostFeatures
 		if c != nil {
+			features = c.HostFeatures()
 			path = c.Path()
 		}
 		connected := c != nil && path != "Disconnected"
-		r = append(r, map[string]any{"id": s.ID, "service": s.Service, "connectionId": s.ConnectionID, "name": s.Name, "platform": s.Platform, "host": s.Host, "public": s.Public, "path": path, "connected": connected, "network": func() any {
+		r = append(r, map[string]any{"id": s.ID, "service": s.Service, "connectionId": s.ConnectionID, "name": s.Name, "platform": s.Platform, "webPreview": features.WebPreview, "terminal": features.Terminal, "terminalProfiles": features.TerminalProfiles, "host": s.Host, "public": s.Public, "path": path, "connected": connected, "network": func() any {
 			if c != nil {
 				return c.Metrics()
 			}
 			return nil
-		}(), "independentRoutes": s.Routes.Grant != "" && (s.Routes.Node != nil || !s.RelayOnly && (len(s.Direct) > 0 || len(s.Networks) > 0)), "autoReconnect": s.HasConnected && !s.ReconnectDisabled && s.Key != "" && (s.Expires == 0 || s.Expires > time.Now().Unix())})
+		}(), "independentRoutes": s.Routes.Grant != "" && (s.Routes.Node != nil || !s.RelayOnly && (len(s.Direct) > 0 || len(s.Networks) > 0)), "accountLinked": s.AccountBinding != "", "reconnectDisabled": s.ReconnectDisabled, "autoReconnect": s.HasConnected && !s.ReconnectDisabled && s.Key != "" && (s.Expires == 0 || s.Expires > time.Now().Unix())})
 	}
 	return r, nil
+}
+
+func (h *Hub) CheckPaths(id string) {
+	h.mu.Lock()
+	c := h.connections[id]
+	h.mu.Unlock()
+	if c != nil {
+		c.CheckPaths()
+	}
 }
 
 // Presence reads saved hosts without initiating any peer connection.
@@ -204,10 +220,10 @@ func (h *Hub) Connect(ctx context.Context, service, code, public, password, name
 			return Saved{}, err
 		}
 		if saved.Service == origin && saved.ConnectionID == code && saved.AccountBinding == "" && saved.Key != "" && (saved.Expires == 0 || saved.Expires > time.Now().Unix()) {
-			return h.connect(ctx, origin, code, public, password, name, relayOnly, false, &saved)
+			return h.connect(ctx, origin, code, public, password, name, relayOnly, manualConnect, &saved)
 		}
 	}
-	return h.connect(ctx, origin, code, public, password, name, relayOnly, false, nil)
+	return h.connect(ctx, origin, code, public, password, name, relayOnly, manualConnect, nil)
 }
 
 // Reconnect only reuses an existing valid grant. It never requests new approval
@@ -240,15 +256,31 @@ func (h *Hub) Reconnect(ctx context.Context, id string) (Saved, error) {
 		_ = old.Close()
 	}
 	connectivity.Report(ctx, "resume", "正在复用设备配对与连接配置", connectivity.StageTimeout)
-	result, err := h.connect(ctx, s.Service, s.ConnectionID, s.Public, "", "", s.RelayOnly, true, &s)
+	result, err := h.connect(ctx, s.Service, s.ConnectionID, s.Public, "", "", s.RelayOnly, resumeConnect, &s)
 	if err == nil || ctx.Err() != nil {
 		return result, err
 	}
 	connectivity.Note(ctx, "resume-fallback", "retry", "快速恢复未成功，重新查找设备", err.Error(), "warning")
-	return h.connect(ctx, s.Service, s.ConnectionID, s.Public, "", "", s.RelayOnly, true, nil)
+	return h.connect(ctx, s.Service, s.ConnectionID, s.Public, "", "", s.RelayOnly, resumeConnect, nil)
 }
 
-func (h *Hub) connect(ctx context.Context, service, code, public, password, name string, relayOnly, reconnectOnly bool, cached *Saved) (Saved, error) {
+type connectMode int
+
+const (
+	manualConnect connectMode = iota
+	resumeConnect
+	accountConnect
+	automaticAccountConnect
+)
+
+func (h *Hub) ConnectAccount(ctx context.Context, service, code, public, name string, automatic bool) (Saved, error) {
+	mode := accountConnect
+	if automatic {
+		mode = automaticAccountConnect
+	}
+	return h.connect(ctx, service, code, public, "", name, false, mode, nil)
+}
+func (h *Hub) connect(ctx context.Context, service, code, public, password, name string, relayOnly bool, mode connectMode, cached *Saved) (Saved, error) {
 	ctx, cancelAttempt := context.WithCancel(ctx)
 	defer cancelAttempt()
 	service, e := device.ServiceURL(service)
@@ -296,8 +328,11 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 	defer func() { h.mu.Lock(); delete(h.busy, id); h.mu.Unlock() }()
 	var s Saved
 	_ = h.DB.LoadEnvironment(id, &s)
-	if reconnectOnly && (s.ReconnectDisabled || s.Key == "" || (s.Expires > 0 && s.Expires <= time.Now().Unix())) {
+	if mode == resumeConnect && (s.ReconnectDisabled || s.Key == "" || (s.Expires > 0 && s.Expires <= time.Now().Unix())) {
 		return s, fmt.Errorf("自动重连已停止或授权已过期，请手动连接")
+	}
+	if (mode == accountConnect || mode == automaticAccountConnect) && r.AccountBinding == "" || mode == automaticAccountConnect && s.ReconnectDisabled {
+		return s, fmt.Errorf("账号设备授权不可用或已停止自动连接")
 	}
 	if s.Public != "" && s.Public != d.Public {
 		return Saved{}, fmt.Errorf("设备身份已变化，需要删除旧配对再确认")
@@ -317,7 +352,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 			}
 		}
 	} else if cached == nil && s.AccountBinding != "" {
-		if reconnectOnly {
+		if mode == resumeConnect {
 			return s, fmt.Errorf("账号设备关联已移除")
 		}
 		s.Key = ""
@@ -461,7 +496,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		_ = c.Close()
 		return s, fmt.Errorf("连接已取消")
 	}
-	if platform := device.NormalizePlatform(c.HostPlatform()); platform != "" {
+	if platform := device.NormalizePlatform(c.HostFeatures().Platform); platform != "" {
 		s.Platform = platform
 	}
 	var stored Saved
@@ -524,9 +559,10 @@ func (h *Hub) Forget(id string) error {
 func (h *Hub) Call(ctx context.Context, id string, r control.Request) (any, error) {
 	scope := persistence.Session{Env: id, Provider: r.Provider, ID: r.Session}
 	kind := persistence.ReadKind(r.Method)
+	projectModels := kind == persistence.ModelList && r.Session == "" && r.Options.CWD != ""
 	c := h.caller(id)
 	if c == nil || c.Path() == "Disconnected" {
-		if !r.Fresh && control.ReadOnly(r.Method) {
+		if !projectModels && !r.Fresh && control.ReadOnly(r.Method) {
 			if r.Method == "transcript" && r.Cursor == "" {
 				page, e := h.DB.ReadPage(ctx, persistence.Session{Env: id, Provider: r.Provider, ID: r.Session}, persistence.PageQuery{})
 				v := page.View()
@@ -557,13 +593,14 @@ func (h *Hub) Call(ctx context.Context, id string, r control.Request) (any, erro
 	if e := c.Call(ctx, r, &out); e != nil {
 		return nil, e
 	}
+	persistence.CacheCreatedSession(ctx, h.DB, persistence.DirectoryKey{Env: id, Provider: r.Provider}, r.Method, out)
 	if r.Method == "sessions" {
 		k := persistence.DirectoryKey{Env: id, Provider: r.Provider}
 		page, _ := out.(map[string]any)
 		if err := h.DB.WriteDirectory(ctx, k, persistence.DirectoryHead{}, persistence.DirectoryBatch{Preview: true, Upserts: persistence.Objects(page["sessions"])}); err != nil {
 			return nil, err
 		}
-	} else if kind.Table() != "" {
+	} else if !projectModels && kind.Table() != "" {
 		if e := h.DB.SaveList(ctx, scope, kind, persistence.Objects(out)); e != nil {
 			return nil, e
 		}

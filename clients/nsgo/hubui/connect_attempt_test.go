@@ -50,6 +50,7 @@ func startPairing(t *testing.T) (*nsgotest.App, *pairingFixture) {
 	f := &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 2), finish: make(chan error, 1)}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
+	app.Press("id:remote-devices")
 	app.WaitFor("id:connect-device", time.Second)
 	app.Press("id:connect-device")
 	app.Type(pairingInput, "123456")
@@ -205,7 +206,7 @@ func TestCanceledRetryStopsTimerAndAllowsAnotherRetry(t *testing.T) {
 	app.Press("id:connection-retry")
 	app.WaitFor("text:正在建立信令连接", time.Second)
 	app.Press("id:connect-cancel")
-	app.WaitFor("role:button 未连接", time.Second)
+	waitCompactConnection(app, "未连接")
 	app.Press("id:connection-status-demo-device")
 	elapsed := app.Find("id:connect-elapsed").Text
 	app.WaitUntil(2*time.Second, func() bool { return f.calls.Load() == 1 })
@@ -271,7 +272,7 @@ func TestManualRetryReplacesStuckAttemptAndIgnoresOldCompletion(t *testing.T) {
 		}
 	})
 	f.finish <- nil
-	app.WaitFor("role:button 连接正常", time.Second)
+	waitCompactConnection(app, "连接正常")
 	// Reproduce the exact stale flags from the diagnostic report. Retry must
 	// start a fresh task rather than silently returning on reconnecting=true.
 	app.Post(func() {
@@ -283,5 +284,5 @@ func TestManualRetryReplacesStuckAttemptAndIgnoresOldCompletion(t *testing.T) {
 	})
 	app.WaitUntil(time.Second, func() bool { return f.calls.Load() == 3 })
 	f.finish <- nil
-	app.WaitFor("role:button 连接正常", time.Second)
+	waitCompactConnection(app, "连接正常")
 }

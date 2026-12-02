@@ -14,7 +14,6 @@ import (
 
 	"github.com/liyue201/goqr"
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
-	"github.com/monkeyWie/reignhub/internal/system"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -23,14 +22,17 @@ import (
 )
 
 func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
+	if kind == "ports" {
+		return s.portsDialog(cx)
+	}
+	if kind == "web-preview" {
+		return s.previewDialog(cx)
+	}
 	if strings.HasPrefix(kind, "agent-help:") {
 		return s.agentHelp(cx, strings.TrimPrefix(kind, "agent-help:"))
 	}
 	if kind == "remove-session" {
 		return s.removeSessionDialog(cx)
-	}
-	if kind == "attachment-download" {
-		return s.downloadView(cx)
 	}
 	if kind == "settings" || strings.HasPrefix(kind, "settings:") {
 		return s.preferences(cx, strings.TrimPrefix(kind, "settings:"))
@@ -82,10 +84,6 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 			return s.actionPending("account-start") || s.actionPending("account-refresh") || s.actionPending("account-verify")
 		case kind == "password" || kind == "service-settings":
 			key = "dialog-save"
-		case strings.HasPrefix(kind, "activate:"):
-			key = "confirm-activate"
-		case kind == "create":
-			key = "create-session-confirm:" + dialogTarget
 		case kind == "clear-cache":
 			key = "confirm-clear-cache:" + dialogTarget
 		case kind == "forget":
@@ -153,19 +151,12 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 		if !s.api.CanHost() {
 			children = append(children, field("account-service", "服务地址", service, false))
 		}
-		children = append(children, label(cx, "同一账号的控制端可以直接访问已关联的被控端。", 13, true))
+		children = append(children, label(cx, "同一账号的电脑会自动连接，会话会出现在侧边栏。", 13, true))
 		if isWeb() && s.accountLogin != nil {
 			children = append(children, label(cx, "授权码："+str(s.accountLogin, "code"), 17, false), s.copyButton(cx, "copy-login-code", "复制授权码", "outline", func() string { return str(s.accountLogin, "code") }), button(cx, "open-login-page", "在浏览器中打开登录页面", nil, "outline", func() { cx.OpenURL(str(s.accountLogin, "url"), nil) }))
 		}
 		if s.accountStatus != nil {
 			children = append(children, label(cx, choose(flag(s.accountStatus, "linked"), "账号已绑定 · "+str(s.accountStatus, "plan"), "尚未绑定账号"), 13, false))
-		}
-		for _, entry := range s.accountDevices {
-			d := entry
-			children = append(children, button(cx, "account-device-"+str(d, "id"), str(d, "name")+" · "+str(d, "connectionId"), nil, "outline", func() {
-				close()
-				s.connect(Object{"service": service.Get(), "code": str(d, "connectionId"), "public": str(d, "public"), "name": s.clientName})
-			}))
 		}
 		if isWeb() && !flag(s.accountStatus, "linked") {
 			footer = append(footer, s.actionButton(cx, "account-start", "登录与绑定", nil, "primary", func() {
@@ -195,11 +186,11 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 					return nil, err
 				}
 				devices, err := s.api.Call(ctx, prefix+"devices", params, "", nil)
-				return Object{"status": status, "devices": object(devices)["devices"]}, err
+				return Object{"status": status, "devices": object(devices)["devices"], "service": object(devices)["service"]}, err
 			}, func(v any) {
 				result := object(v)
 				s.accountStatus = object(result["status"])
-				s.accountDevices = objects(result["devices"])
+				s.applyAccountDirectory(str(result, "service"), objects(result["devices"]))
 			})
 		}))
 	case kind == "session-access-help":
@@ -237,7 +228,6 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 				p["public"] = s.scanned["public"]
 			}
 			s.scanned = nil
-			close()
 			s.connect(p)
 		}).(core.View)
 		submit.Disabled = func() bool { return !completeCode(code.Get()) }
@@ -267,39 +257,9 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 		}))
 	case kind == "qr":
 		title = "扫描连接这台电脑"
-		code := pairingCode(object(s.host["qr"]))
-		png, e := qrcode.Encode(code, qrcode.Medium, 250)
-		if e != nil {
-			children = append(children, label(cx, e.Error(), 12, true))
-		} else {
-			children = append(children, core.Image{Source: core.ImageSource{Data: png}, ResizeMode: core.Contain, Style: core.Style{Width: core.Pt(250), Height: core.Pt(250), AlignSelf: core.AlignCenter, Background: core.RGB(0xffffff)}})
-		}
-		children = append(children, label(cx, "扫码后仍需主机确认或密码授权。", 12, true), s.copyButton(cx, "copy-pairing", "复制连接信息", "outline", func() string { return code }))
+		code := s.pairingPayload(cx)
+		children = append(children, pairingQRImage(cx, code, 250), label(cx, "扫码后仍需主机确认或密码授权。", 12, true), s.copyButton(cx, "copy-pairing", "复制连接信息", "outline", code, s.deviceQRUnavailable))
 		footer = []core.Node{button(cx, "dialog-done", "完成", nil, "primary", close)}
-	case strings.HasPrefix(kind, "activate:") || strings.HasPrefix(kind, "restart-session-codex:"):
-		sessionID, sessionRestart := strings.CutPrefix(kind, "restart-session-codex:")
-		var p Object
-		for _, v := range s.localProviders {
-			if str(v, "id") == "codex-app" {
-				p = v
-				break
-			}
-		}
-		l := locales.For(cx)
-		title = l.RestartCodex()
-		confirm := l.RestartCodexConfirm()
-		if system.CodexRestartForceStops {
-			confirm = l.RestartCodexWindowsConfirm()
-		}
-		children = append(children, label(cx, confirm, 13, false))
-		footer = append(footer, s.actionButton(cx, "confirm-activate", title, nil, "primary", func() {
-			if sessionRestart {
-				close()
-				s.confirmSessionCodexRestart(sessionID, p)
-				return
-			}
-			s.activateCodex("confirm-activate", p, true, close)
-		}))
 	case kind == "local-access":
 		title = locales.For(cx).AccessManagement()
 		children = append(children, s.localAccess(cx))
@@ -311,89 +271,12 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 			return core.Style{Height: core.Pt(min(600, max(160, cx.Env().Window().Height-160)))}
 		}, Children: []core.Node{s.local(cx)}})
 		footer = nil
+	case kind == "devices":
+		return s.devicesDialog(cx, d, close)
 	case kind == "device":
 		return s.deviceDialog(cx, dialogTarget, d, close)
 	case kind == "create":
-		title = "新建会话"
-		locations := s.createProject
-		cwd := core.NewSignal(cx, "")
-		target := core.NewSignal(cx, dialogTarget)
-		agent := core.NewSignal(cx, "")
-		environments := []ui.Option[string]{}
-		for _, device := range s.devices {
-			id := str(device, "id")
-			if s.connectionReady(id) && (locations == nil || projectLocationFor(locations, id).Target != "") {
-				environments = append(environments, ui.Option[string]{Value: id, Label: s.environmentName(id)})
-			}
-		}
-		valid := false
-		for _, option := range environments {
-			if option.Value == target.GetUntracked() {
-				valid = true
-			}
-		}
-		if !valid && len(environments) > 0 {
-			target.Set(environments[0].Value)
-		} else if !valid {
-			target.Set("")
-		}
-		seed := func(id string) {
-			location := projectLocationFor(locations, id)
-			cwd.Set(location.Path)
-			agent.Set(location.Provider)
-		}
-		seed(target.GetUntracked())
-		children = append(children, ui.Select[string]{TestID: "new-session-device", Disabled: pending, Label: locales.For(s.cx).ExecutionDevice(), Options: environments, Value: target.Get, OnChange: func(id string) { target.Set(id); seed(id) }},
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				id := target.Get()
-				s.read()
-				options := []ui.Option[string]{}
-				for _, p := range s.workspaces[id].providers {
-					if providerReady(p) && flag(object(p["capabilities"]), "create") {
-						options = append(options, ui.Option[string]{Value: str(p, "id"), Label: str(p, "name")})
-					}
-				}
-				selected := agent.GetUntracked()
-				found := false
-				for _, p := range options {
-					if p.Value == selected {
-						found = true
-					}
-				}
-				if !found {
-					selected = ""
-					if len(options) > 0 {
-						selected = options[0].Value
-					}
-					agent.Set(selected)
-				}
-				if len(options) == 0 {
-					return label(cx, locales.For(s.cx).NoCreateAgent(), 13, true)
-				}
-				return ui.Select[string]{TestID: "new-session-provider", Disabled: pending, Label: "Agent", Options: options, Value: agent.Get, OnChange: agent.Set}
-			}), field("new-session-cwd", locales.For(s.cx).ExecutionDirectory(), cwd, false),
-		)
-		footer = append(footer, busyButton(cx, "create-session-confirm", "创建", nil, "primary", pending, func() {
-			id, p, directory := target.Get(), agent.Get(), cwd.Get()
-			if p == "" || id == "" || !s.connectionReady(id) {
-				s.error = locales.For(s.cx).ConnectAndSelectAgent()
-				s.changed()
-				return
-			}
-			s.runAction("create-session-confirm:"+dialogTarget, func(ctx context.Context) (any, error) {
-				return rpc(ctx, s.api, id, p, "", "create", Object{"options": Object{"cwd": directory}})
-			}, func(v any) {
-				session := copyObject(object(v))
-				session["deviceId"] = id
-				s.cancelTargetCatalogue(id)
-				s.applyEnvironmentPage(id, p, []Object{session}, false)
-				if mounted {
-					close()
-					s.selectSession(session)
-				}
-				s.poll()
-			})
-		}))
+		return core.Untracked(cx, func() core.Node { return s.creationDialog(cx, d, close) })
 
 	case kind == "clear-cache":
 		title = "清除这台设备的附件缓存？"
@@ -432,7 +315,19 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 					s.selectDevice("")
 				}
 				s.forgetDeviceTerminals(id)
+				s.forgetPreviews(id)
 				s.forgetDevicePermissions(id)
+				for key, phase := range s.pendingSends {
+					if phase == "prepare" && strings.HasPrefix(key, id+"|") {
+						delete(s.pendingSends, key)
+					}
+				}
+				for key, d := range s.projectDrafts {
+					if d.Target == id {
+						delete(s.projectDrafts, key)
+					}
+				}
+				s.saveProjectDrafts()
 				for key, d := range s.drafts {
 					if strings.HasPrefix(key, id+"|") {
 						for _, u := range d.Uploads {
@@ -457,6 +352,9 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 				s.poll()
 			})
 		}))
+	case kind == "downloads":
+		title, footer = locales.For(cx).Downloads(), nil
+		children = []core.Node{s.downloadList(cx, func() core.Length { return core.Pct(100) })}
 	case kind == "scan":
 		return s.scanView(cx, close)
 	case kind == "preview":
@@ -473,6 +371,30 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 	d.Children = children
 	d.Footer = footer
 	return modalDialog(cx, d, close)
+}
+
+// Only rebuild the image when the host publishes a different pairing payload.
+func (s *State) pairingPayload(cx *core.Scope) func() string {
+	return core.NewMemo(cx, func() string {
+		if s.deviceQRUnavailable() {
+			return ""
+		}
+		return pairingCode(object(s.host["qr"]))
+	}).Get
+}
+
+func pairingQRImage(cx *core.Scope, payload func() string, size core.Points) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		code := payload()
+		if code != "" {
+			png, err := qrcode.Encode(code, qrcode.Medium, -5)
+			if err == nil {
+				return core.Image{TestID: "pairing-qr", Label: locales.For(cx).DeviceQRCode(), Source: core.ImageSource{Data: png}, ResizeMode: core.Contain, Sampling: core.ImageSamplingNearest,
+					Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), AlignSelf: core.AlignCenter, FlexShrink: 0, Background: core.RGB(0xffffff)}}
+			}
+		}
+		return label(cx, locales.For(cx).PairingQRUnavailable(), 12, true)
+	})
 }
 
 // Keep dismissal in the header; the footer belongs to the dialog's decisions.
@@ -492,7 +414,18 @@ func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) ui.Dialog {
 	if ui.Touch(cx) {
 		// The sheet's max height alone clips a long form's footer. Let only
 		// its body shrink/scroll, keeping the close and decision actions visible.
-		d.Children = []core.Node{header, core.Scroll{TestID: d.TestID + "-body", Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, Children: []core.Node{
+		body := new(core.Ref)
+		if cx.Env().OS() == core.OSAndroid {
+			// Android can reveal the focused field before the sheet moves above
+			// the IME. Drop any extra offset left beyond the actual form.
+			cx.WatchScroll(func() *core.Ref { return body }, func(e core.ScrollEvent) {
+				end := max(0, e.ContentSize.Height-e.Size.Height)
+				if e.Size.Height > 0 && e.Offset.Y > end+1 {
+					body.ScrollTo(core.Point{Y: end}, false)
+				}
+			})
+		}
+		d.Children = []core.Node{header, core.Scroll{Ref: body, TestID: d.TestID + "-body", Behavior: core.ScrollBehavior{KeyboardShouldPersistTaps: core.KeyboardTapsHandled}, Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, Children: []core.Node{
 			core.View{Style: core.Style{Gap: 12}, Children: append(children[1:], d.Children...)},
 		}}}
 		for i, node := range d.Footer {
@@ -517,10 +450,10 @@ func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) ui.Dialog {
 	return d
 }
 
-func dialogHeader(cx *core.Scope, id, title string, close func()) core.Node {
+func dialogHeader(cx *core.Scope, id, title string, close func(), actions ...core.Node) core.Node {
 	x := dialogCloseButton(cx, id, close)
 	t := core.Text{Content: title, Role: core.RoleHeader, Style: ui.TypeTitle.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)})}
-	return core.View{TestID: id + "-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Margin: core.Edges{Top: -8, Right: -8}}, Children: []core.Node{t, x}}
+	return core.View{TestID: id + "-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Margin: core.Edges{Top: -8, Right: -8}}, Children: append(append([]core.Node{t}, actions...), x)}
 }
 
 func dialogCloseButton(cx *core.Scope, id string, close func()) core.View {
@@ -611,19 +544,53 @@ func (s *State) hostAuthorizationDialog(cx *core.Scope, id string, close func())
 	})
 }
 func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
+	count := len(s.preview)
 	index := core.NewMemo(cx, func() int { return s.previewIndex.Get() })
 	move := func(delta int) {
-		if len(s.preview) > 0 {
-			s.previewIndex.Set((index.Get() + delta + len(s.preview)) % len(s.preview))
-		}
+		s.previewIndex.Set((index.Get() + delta + count) % count)
 	}
-	cx.OnKey("left", func() { move(-1) })
-	cx.OnKey("right", func() { move(1) })
-	toolbar := row(dynamicText(cx, func() string { return fmt.Sprintf("%d / %d", index.Get()+1, len(s.preview)) }, 12, true), spacer(), contextualIconButton(cx, "preview-download", "下载图片", lucide.Download, func() {
+	if count > 1 {
+		cx.OnKey("left", func() { move(-1) })
+		cx.OnKey("right", func() { move(1) })
+	}
+	ref := new(core.Ref)
+	download := contextualIconButton(cx, "preview-download", "下载图片", lucide.Download, func() {
 		if len(s.preview) > 0 {
-			s.download(cx, s.preview[index.Get()])
+			s.download(s.preview[index.Get()], downloadOrigin(ref))
 		}
-	}), contextualIconButton(cx, "preview-close", "关闭图片预览", lucide.X, close))
+	})
+	download.Ref = ref
+	owner := s.key()
+	canReveal := func() bool {
+		return owner == s.key() && index.Get() < len(s.preview) && s.canRevealAttachment(cx, s.preview[index.Get()])
+	}
+	reveal := core.Show{When: canReveal, Then: func(cx *core.Scope) core.Node {
+		return contextualIconButton(cx, "preview-reveal", "打开所在文件夹", lucide.FolderOpen, func() {
+			if canReveal() {
+				s.revealAttachment(s.preview[index.Get()])
+			}
+		})
+	}}
+	actionWidth := core.NewSignal(cx, core.Points(0))
+	actions := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0},
+		OnLayout: func(b core.Bounds) { actionWidth.Set(b.Size.Width) },
+		Children: []core.Node{reveal, download, contextualIconButton(cx, "preview-close", "关闭图片预览", lucide.X, close)}}
+	leading := core.View{StyleFunc: func() core.Style { return core.Style{MinWidth: core.Pt(actionWidth.Get())} }}
+	if count > 1 {
+		leading.Children = []core.Node{dynamicText(cx, func() string { return fmt.Sprintf("%d / %d", index.Get()+1, count) }, 12, true)}
+	}
+	filename := dynamicText(cx, func() string {
+		if len(s.preview) == 0 {
+			return ""
+		}
+		return str(s.preview[index.Get()], "name")
+	}, 13, false)
+	filename.TestID = "preview-filename"
+	filename.Style.WhiteSpace, filename.Style.TextAlign = core.WhiteSpaceNormal, core.TextAlignCenter
+	filename.Style.Width = core.Pct(100)
+	nameArea := core.Scroll{Style: core.Style{FlexGrow: 1, FlexShrink: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
+		StyleFunc: func() core.Style { return core.Style{MaxHeight: core.Pt(cx.Env().Window().Height * .2)} }, Children: []core.Node{filename}}
+	toolbar := row(leading, nameArea, actions)
 	content := core.Dynamic(func(cx *core.Scope) core.Node {
 		if len(s.preview) == 0 {
 			return nil
@@ -676,7 +643,19 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 			}
 			return nil
 		})
-		center := core.View{Style: fill.Merge(core.Style{AlignSelf: core.AlignStretch}), Children: []core.Node{img, status}}
+		imageStyle := fill.Merge(core.Style{AlignSelf: core.AlignStretch})
+		var imageView core.Node = img
+		if cx.Env().Desktop() && !s.mobileClient {
+			copyError := core.NewSignal(cx, "")
+			copyItem := copyImageMenuItem(func() { s.copyImage(a, original.GetUntracked(), copyError) })
+			items := attachmentMenuActions(copyItem, canReveal, func() { s.revealAttachment(a) }, func() { s.download(a, downloadOrigin(ref)) })
+			imageView = ui.ContextMenu{TestID: "preview-image-menu", Style: imageStyle,
+				Trigger: core.View{Style: imageStyle, Children: []core.Node{img, imageCopyErrorIndicator(cx, copyError)}}, Children: items}
+		}
+		center := core.View{Style: imageStyle, Children: []core.Node{imageView, status}}
+		if count < 2 {
+			return center
+		}
 		return core.View{Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter}), Children: []core.Node{button(cx, "preview-previous", "", lucide.ChevronLeft, "ghost", func() { move(-1) }), center, button(cx, "preview-next", "", lucide.ChevronRight, "ghost", func() { move(1) })}}
 	})
 	return base.Dialog{TestID: "image-preview", Label: "图片预览", Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {

@@ -58,6 +58,7 @@ type Intent struct {
 	Password string            `json:"password"`
 }
 type Manager struct {
+	directory       *hostDirectory
 	accountRevision uint64
 	accountKeys     map[string]accountPeer
 	mu              sync.Mutex
@@ -80,6 +81,7 @@ type Manager struct {
 func New(c config.Config, d *control.Dispatcher, ice func(config.Config) remote.Options) *Manager {
 	m := &Manager{cfg: c, d: d, ice: ice, pending: map[string]deviceservice.Pair{}, intents: map[string]Intent{}, attempts: map[string][]time.Time{}, agentAttempts: map[string]context.CancelFunc{}, agentWake: map[string]chan struct{}{}, status: "尚未配置设备服务"}
 	d.ProviderEnabled = m.agentEnabled
+	d.RemotePreviewAllowed = func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cfg.AllowsRemotePreview() }
 	d.RemoteTerminalAllowed = func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cfg.RemoteTerminalEnabled }
 	for id := range d.Providers {
 		m.agentWake[id] = make(chan struct{}, 1)
@@ -263,6 +265,13 @@ func (m *Manager) Run(ctx context.Context) {
 				opts.TCPSTUN = policy.TCPSTUN
 				opts.DirectAddresses = func() []nativepath.Endpoint { return m.directAddresses(i) }
 				opts.ResolveKey = m.key
+				directory := newHostDirectory()
+				m.mu.Lock()
+				m.directory = directory
+				m.mu.Unlock()
+				directory.start(life, m, &background)
+				opts.HostSignal = directory.signal
+				opts.DirectoryChanged = directory.refresh
 				opts.AccountRemoved = m.removeAccountPeer
 				opts.OnClientInfo = m.updateClientInfo
 				m.startRoutes(life, i, opts, n, &background)
@@ -270,9 +279,6 @@ func (m *Manager) Run(ctx context.Context) {
 					remote.RunHostObserved(life, remote.Pairing{Relay: "ws" + strings.TrimPrefix(i.Service, "http"), Host: i.ID, Key: device.Random(), RelayToken: i.Token}, opts, m.d, n)
 				})
 			}
-		}
-		if current != "" {
-			m.poll(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -359,23 +365,20 @@ func (m *Manager) key(id string) (string, bool) {
 	g, ok := m.state.Grants[id]
 	return g.Key, ok && !g.Revoked && (g.Expires == 0 || g.Expires > time.Now().Unix())
 }
-func (m *Manager) poll(ctx context.Context) {
+func (m *Manager) syncPresence(ctx context.Context) error {
 	m.mu.Lock()
-	rev := m.accountRevision
-	i := m.state.Identity
+	rev, i := m.accountRevision, m.state.Identity
 	m.mu.Unlock()
-	if i.ID == "" {
-		return
-	}
 	var presence struct{ AccountPeers []accountPeer }
-	if e := device.Post(ctx, i.Service, i.Token, "/p2p/devices/presence", map[string]any{"name": i.Name, "accountAccess": true}, &presence); e != nil {
-		m.mu.Lock()
-		m.status = e.Error()
-		m.mu.Unlock()
-		return
+	if err := device.Post(ctx, i.Service, i.Token, "/p2p/devices/presence", map[string]any{"name": i.Name, "accountAccess": true}, &presence); err != nil {
+		return err
 	}
-	m.syncAccountPeers(ctx, i, rev, presence.AccountPeers)
+	return m.syncAccountPeers(ctx, i, rev, presence.AccountPeers)
+}
+
+func (m *Manager) syncRevocations(ctx context.Context) error {
 	m.mu.Lock()
+	i := m.state.Identity
 	var revoked []Grant
 	for _, g := range m.state.Grants {
 		if g.Revoked && g.Pairing != "" {
@@ -384,13 +387,20 @@ func (m *Manager) poll(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	for _, g := range revoked {
-		if m.notifyRevocation(ctx, i, g) != nil {
-			break
+		if err := m.notifyRevocation(ctx, i, g); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func (m *Manager) syncPairings(ctx context.Context) error {
+	m.mu.Lock()
+	i := m.state.Identity
+	m.mu.Unlock()
 	var pairs []deviceservice.Pair
-	if device.Post(ctx, i.Service, i.Token, "/p2p/pairings/pending", map[string]any{}, &pairs) != nil {
-		return
+	if err := device.Post(ctx, i.Service, i.Token, "/p2p/pairings/pending", map[string]any{}, &pairs); err != nil {
+		return err
 	}
 	active := map[string]bool{}
 	for _, p := range pairs {
@@ -443,6 +453,7 @@ func (m *Manager) poll(ctx context.Context) {
 		}
 	}
 	m.mu.Unlock()
+	return nil
 }
 func (m *Manager) respond(ctx context.Context, id string, allow bool) error {
 	respondedAt := time.Now()
@@ -451,7 +462,7 @@ func (m *Manager) respond(ctx context.Context, id string, allow bool) error {
 	intent := m.intents[id]
 	i := m.state.Identity
 	m.mu.Unlock()
-	if !ok || p.Expires < respondedAt.Unix() {
+	if !ok || p.Expires <= respondedAt.Unix() {
 		return fmt.Errorf("授权请求已过期")
 	}
 	var reply string
@@ -508,22 +519,32 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		}
 	}
 	switch r.Method {
-	case "host.terminal.enabled":
+	case "host.terminal.enabled", "host.preview.enabled":
 		if in.Enabled == nil {
-			return nil, fmt.Errorf("缺少远程终端开关状态")
+			return nil, fmt.Errorf("缺少开关状态")
 		}
 		m.configMu.Lock()
 		defer m.configMu.Unlock()
 		m.mu.Lock()
 		cfg := m.cfg
 		m.mu.Unlock()
-		cfg.RemoteTerminalEnabled = *in.Enabled
+		if r.Method == "host.preview.enabled" {
+			cfg.RemotePreviewEnabled = in.Enabled
+		} else {
+			prior := cfg.AllowsRemotePreview()
+			cfg.RemotePreviewEnabled = &prior
+			cfg.RemoteTerminalEnabled = *in.Enabled
+		}
 		if err := cfg.Save(); err != nil {
 			return nil, err
 		}
 		m.mu.Lock()
-		m.cfg.RemoteTerminalEnabled = *in.Enabled
+		m.cfg.RemoteTerminalEnabled = cfg.RemoteTerminalEnabled
+		m.cfg.RemotePreviewEnabled = cfg.RemotePreviewEnabled
 		m.mu.Unlock()
+		if r.Method == "host.preview.enabled" && !*in.Enabled && m.d.Preview != nil {
+			m.d.Preview.CloseStreams()
+		}
 		return nil, nil
 	case "host.agent.enabled":
 		if in.Enabled == nil {
@@ -567,13 +588,22 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		if params.ControllerToken != "" && i.Service != in.ServiceURL {
 			return nil, fmt.Errorf("设备服务地址已变更，请重新登录")
 		}
-		return device.AccountAction(ctx, i.Service, i.Token, strings.TrimPrefix(r.Method, "host.account."), params)
+		out, err := device.AccountAction(ctx, i.Service, i.Token, strings.TrimPrefix(r.Method, "host.account."), params)
+		if err == nil && r.Method == "host.account.devices" {
+			out["self"], out["service"] = i.ID, i.Service
+		}
+		return out, err
 	case "host.info":
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		i := m.state.Identity
 		pending := []map[string]any{}
-		for _, p := range m.pending {
+		for id, p := range m.pending {
+			if p.Expires <= time.Now().Unix() {
+				delete(m.pending, id)
+				delete(m.intents, id)
+				continue
+			}
 			info := m.intents[p.ID].Info.Normalize()
 			if info.Name == "" {
 				info.Name = p.Name
@@ -609,7 +639,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 				status = "离线"
 			}
 		}
-		return map[string]any{"deviceId": i.ID, "connectionId": i.ConnectionID, "public": i.Public, "name": i.Name, "serviceUrl": m.cfg.ServiceURL, "status": status, "network": network, "passwordEnabled": m.state.PasswordHash != "", "remoteTerminalEnabled": m.cfg.RemoteTerminalEnabled, "pending": pending, "grants": grants, "qr": map[string]any{"version": 2, "service": i.Service, "connectionId": i.ConnectionID, "public": i.Public}}, nil
+		return map[string]any{"deviceId": i.ID, "connectionId": i.ConnectionID, "public": i.Public, "name": i.Name, "serviceUrl": m.cfg.ServiceURL, "status": status, "network": network, "passwordEnabled": m.state.PasswordHash != "", "remotePreviewEnabled": m.cfg.AllowsRemotePreview(), "remoteTerminalEnabled": m.cfg.RemoteTerminalEnabled, "pending": pending, "grants": grants, "qr": map[string]any{"version": 2, "service": i.Service, "connectionId": i.ConnectionID, "public": i.Public}}, nil
 	case "host.configure":
 		url, e := device.ServiceURL(in.ServiceURL)
 		if e != nil {
@@ -621,10 +651,13 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		defer m.mu.Unlock()
 		m.cfg.ServiceURL = url
 		m.cfg.DeviceName = in.Name
-		if m.path != "" && m.state.Identity.Service == url && in.Name != "" {
+		if m.path != "" && m.state.Identity.Service == url && in.Name != "" && m.state.Identity.Name != in.Name {
 			m.state.Identity.Name = in.Name
 			if e := m.save(); e != nil {
 				return nil, e
+			}
+			if m.directory != nil {
+				wakeDirectory(m.directory.presence)
 			}
 		}
 		return nil, m.cfg.Save()
@@ -668,9 +701,14 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 			return nil, e
 		}
 		network.DisconnectDevice(in.Client)
-		// The local deletion is authoritative. Retry the generation-bound notification
-		// while polling if the control is currently unreachable.
-		_ = m.notifyRevocation(ctx, i, revoked)
+		// Retries carry the original pairing generation, even across restarts.
+		if err := m.notifyRevocation(ctx, i, revoked); err != nil {
+			m.mu.Lock()
+			if m.directory != nil {
+				wakeDirectory(m.directory.revocations)
+			}
+			m.mu.Unlock()
+		}
 		return nil, nil
 	case "host.enable", "host.activate":
 		p := m.d.Providers[in.Provider]

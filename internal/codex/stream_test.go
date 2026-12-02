@@ -15,7 +15,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
 
-func TestWatchRejoinsSameThreadWithoutStartingTurn(t *testing.T) {
+func TestPrivateWatchReceivesEventsWithoutResumingThread(t *testing.T) {
 	connected := make(chan *websocket.Conn, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := websocket.Accept(w, r, nil)
@@ -33,18 +33,13 @@ func TestWatchRejoinsSameThreadWithoutStartingTurn(t *testing.T) {
 			if m.Method == "initialized" {
 				continue
 			}
-			if m.Method != "initialize" && m.Method != "thread/resume" {
-				t.Errorf("unexpected RPC method %s", m.Method)
+			if m.Method != "initialize" {
+				t.Errorf("watch attempted an RPC: %s", m.Method)
 				return
-			}
-			if m.Method == "thread/resume" && string(m.Params) != `{"excludeTurns":true,"threadId":"session"}` {
-				t.Error("watch changed thread identity or runtime settings")
 			}
 			response, _ := json.Marshal(map[string]any{"id": m.ID, "result": map[string]any{}})
 			_ = ws.Write(r.Context(), websocket.MessageText, response)
-			if m.Method == "thread/resume" {
-				connected <- ws
-			}
+			connected <- ws
 		}
 	}))
 	defer server.Close()
@@ -61,7 +56,12 @@ func TestWatchRejoinsSameThreadWithoutStartingTurn(t *testing.T) {
 	if err != nil || !base.Reset {
 		t.Fatal("watch bootstrap", err)
 	}
-	ws := <-connected
+	var ws *websocket.Conn
+	select {
+	case ws = <-connected:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	for _, message := range []string{
 		`{"method":"item/started","params":{"threadId":"session","turnId":"turn","item":{"id":"message","type":"agentMessage","text":""}}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"session","turnId":"turn","itemId":"message","delta":"partial"}}`,

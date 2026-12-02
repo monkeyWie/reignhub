@@ -11,6 +11,26 @@ import (
 	"syscall/js"
 )
 
+func (s *Store) RememberCreatedSession(ctx context.Context, k persistence.DirectoryKey, row Object) error {
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	key := []any{k.Env, k.Provider, row["id"]}
+	return s.envWrite(ctx, k.Env, []any{"sessions"}, func(tx js.Value) func() {
+		rows := tx.Call("objectStore", "sessions")
+		get := rows.Call("getKey", key)
+		onGet := js.FuncOf(func(js.Value, []js.Value) any {
+			if get.Get("result").IsUndefined() {
+				rows.Call("put", string(raw), key)
+			}
+			return nil
+		})
+		get.Set("onsuccess", onGet)
+		return onGet.Release
+	})
+}
+
 func dirHead(v js.Value) persistence.DirectoryHead {
 	if !v.Truthy() {
 		return persistence.DirectoryHead{}

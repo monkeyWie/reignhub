@@ -152,6 +152,10 @@ func NewWithDB(db *gorm.DB, origins []string) (*Server, error) {
 			return "", false
 		}
 		if role == "host" {
+			now := time.Now().Unix()
+			if id == host && now-target.Seen >= 300 {
+				s.DB.WithContext(ctx).Model(&Device{}).Where("id = ? AND seen <= ?", id, now-300).Update("seen", now)
+			}
 			return id, id == host
 		}
 		var grant DeviceGrant
@@ -271,6 +275,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apiError(w, "invalid request", 400)
 		return
 	}
+	// Send the advisory only after releasing the directory lock.
+	var changedHost string
+	defer func() {
+		if changedHost != "" {
+			s.relay.DirectoryChanged(changedHost)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -461,6 +472,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			apiError(w, "persistence failed", 503)
 			return
 		}
+		changedHost = host.ID
 		write(p)
 	case "/p2p/pairings/pending":
 		out := []Pair{}

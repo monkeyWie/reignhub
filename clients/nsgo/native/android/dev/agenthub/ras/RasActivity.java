@@ -4,6 +4,14 @@ import android.os.Bundle;
 import android.os.Build;
 import android.content.Intent;
 import android.provider.Settings;
+import android.provider.DocumentsContract;
+import android.net.Uri;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.OutputStream;
+import java.util.Map;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -15,6 +23,8 @@ import java.util.HashMap;
 
 /** The official NSGo host API keeps native features outside app/protocol code. */
 public final class RasActivity extends NsgoActivity {
+    private static final int DOWNLOAD_DIRECTORY = 0x5248;
+    private NsgoView.HostReply directoryReply;
     boolean resumed;
     boolean screenAwake;
     NsgoView rasView;
@@ -86,8 +96,69 @@ public final class RasActivity extends NsgoActivity {
             result.put("platform", "android");
             reply.resolve(result);
         });
+        view.handle("ras.download-directory", (data, reply) -> {
+            if (directoryReply != null) { reply.reject("已有目录选择窗口打开"); return; }
+            directoryReply = reply;
+            try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), DOWNLOAD_DIRECTORY); }
+            catch (RuntimeException e) { directoryReply = null; reply.reject(e.toString()); }
+        });
+        view.handle("ras.save-download", (data, reply) -> {
+            Map<?,?> args = (Map<?,?>)data;
+            new Thread(() -> writeDownload(args, reply), "attachment-save").start();
+        });
+        view.handle("ras.open-download", (data, reply) -> {
+            Map<?,?> args = (Map<?,?>)data;
+            try {
+                Uri uri = Uri.parse((String)args.get("uri"));
+                boolean folder = Boolean.TRUE.equals(args.get("folder"));
+                if (folder) uri = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
+                String type = folder ? DocumentsContract.Document.MIME_TYPE_DIR : getContentResolver().getType(uri);
+                Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(intent);
+                reply.resolve(null);
+            } catch (RuntimeException e) { reply.reject(e.toString()); }
+        });
         openSession(getIntent());
     }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request != DOWNLOAD_DIRECTORY) { super.onActivityResult(request, result, data); return; }
+        NsgoView.HostReply reply = directoryReply;
+        directoryReply = null;
+        if (reply != null) reply.resolve(result == RESULT_OK && data != null && data.getData() != null
+                ? data.getData().toString() : "");
+    }
+
+    private void writeDownload(Map<?,?> args, NsgoView.HostReply reply) {
+        Uri created = null;
+        try {
+            File file = new File((String) args.get("source")).getCanonicalFile();
+            if (!getCacheDir().getCanonicalFile().equals(file.getParentFile()) || !file.getName().startsWith("rh-download-"))
+                throw new IllegalArgumentException("无效的下载文件");
+            Uri tree = Uri.parse((String) args.get("directory"));
+            Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            String name = (String) args.get("name");
+            created = DocumentsContract.createDocument(getContentResolver(), parent, (String)args.get("mime"), name);
+            if (created == null) throw new java.io.IOException("无法创建文件");
+            try (FileInputStream in = new FileInputStream(file); OutputStream out = getContentResolver().openOutputStream(created)) {
+                if (out == null) throw new java.io.IOException("无法打开文件");
+                byte[] buf = new byte[65536];
+                for (int count; (count = in.read(buf)) != -1;) out.write(buf, 0, count);
+            }
+            // Providers can rename duplicates. The returned document URI always identifies this copy.
+            try (Cursor cursor = getContentResolver().query(created, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) name = cursor.getString(0);
+            } catch (RuntimeException ignored) { /* Display metadata is optional after a successful save. */ }
+            HashMap<String,Object> result = new HashMap<>();
+            result.put("name", name);
+            result.put("uri", created.toString());
+            reply.resolve(result);
+        } catch (Exception e) {
+            if (created != null) try { DocumentsContract.deleteDocument(getContentResolver(), created); } catch (Exception ignored) { }
+            reply.reject(e.toString());
+        }
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);

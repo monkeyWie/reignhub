@@ -256,6 +256,7 @@ func feedbackFixture(t *testing.T) (*nsgotest.App, *State, *feedbackAPI) {
 		s.devices = []Object{{"id": "demo-device", "connected": true}}
 		s.target, s.selected = "demo-device", Object{"id": "demo-chat", "providerId": "codex-app"}
 		s.providers = demoProviders()
+		s.applyCataloguePage("codex-app", []Object{s.selected}, false)
 		s.host = Object{"name": "Fixture computer", "serviceUrl": "https://example.com"}
 		return core.View{Style: fill, Children: []core.Node{
 			button(cx, "edit-fixture", "Edit", nil, "outline", func() { s.dialog.Set("service-settings") }),
@@ -367,6 +368,7 @@ func TestApprovalFeedbackPreventsConflictsWithoutBlockingOtherApprovals(t *testi
 func TestTouchRowsShowPressFeedbackAndIconNames(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
+	app.Press("id:remote-devices")
 	app.WaitFor("id:device-demo-device", time.Second)
 	for _, id := range []string{"device-demo-device", sessionRowID("all", Object{"deviceId": "demo-device", "providerId": "codex-app", "id": "demo-chat"})} {
 		app.WaitFor("id:"+id, time.Second)
@@ -379,12 +381,17 @@ func TestTouchRowsShowPressFeedbackAndIconNames(t *testing.T) {
 		app.Press("id:" + id)
 		if id == "device-demo-device" {
 			app.Press("id:dialog-device-close")
+			app.Press("id:dialog-devices-close")
 		}
 	}
-	for _, id := range []string{"mobile-menu", "attachment-cache", "attach-files"} {
+	for _, id := range []string{"mobile-menu", "conversation-more", "attach-files"} {
 		if app.Find("id:"+id).Props.Label == "" {
 			t.Fatalf("%s has no accessible name", id)
 		}
+	}
+	app.Press("id:conversation-more")
+	if app.Find("id:attachment-cache").Props.Label == "" {
+		t.Fatal("attachment cache action has no accessible name")
 	}
 	app.Screenshot("touch-action-feedback")
 }

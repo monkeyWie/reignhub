@@ -4,3 +4,11 @@ id: dev.agenthub.nsgo.tests
 version: 0.1.0
 build:
   installers: false
+android:
+  # Standalone NSGo test APKs cannot package the shipping *.localhost allowlist.
+  # Cleartext is needed for device-scoped loopback fixtures in this test host.
+  uses_cleartext_traffic: true
+apple:
+  info:
+    NSAppTransportSecurity:
+      NSAllowsLocalNetworking: true

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -20,18 +18,10 @@ import (
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
 
-func TestSharedBackendQuestionThroughDispatcher(t *testing.T) {
+func TestPrivateBackendQuestionThroughDispatcher(t *testing.T) {
 	for _, status := range []string{"inProgress", "completed"} {
 		t.Run(status, func(t *testing.T) {
 			p := New(config.Config{DataDir: t.TempDir()}, "", events.New())
-			desktop := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_ = json.NewEncoder(w).Encode(desktopState{Ready: true})
-			}))
-			t.Cleanup(desktop.Close)
-			p.shared = &sharedConnection{
-				sharedEndpoint: sharedEndpoint{Control: strings.TrimPrefix(desktop.URL, "https://")},
-				http:           desktop.Client(),
-			}
 			var expired, reject, unavailable atomic.Bool
 			var writes atomic.Int32
 			backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
@@ -76,6 +66,7 @@ func TestSharedBackendQuestionThroughDispatcher(t *testing.T) {
 					return nil, &rpc.Error{Code: -32601, Message: "unexpected method"}
 				}
 			})
+			p.created = map[string]*rpc.Client{"session": p.client}
 			dispatcher := control.Dispatcher{Providers: map[string]provider.Provider{"codex": p}}
 			read := func(session string) []provider.Approval {
 				t.Helper()
@@ -388,4 +379,42 @@ func fixtureStateTurns(t testing.TB, state map[string]any) []map[string]any {
 		t.Fatal(err)
 	}
 	return turns
+}
+
+func TestSkippedQuestionSurvivesRestartAndRouteChange(t *testing.T) {
+	cfg := config.Config{DataDir: t.TempDir()}
+	state := questionState()
+	turns := fixtureStateTurns(t, state)
+	turns[0]["status"] = "completed"
+	first := New(cfg, "", events.New())
+	first.syncIPCApprovals("session", "first-owner", state, turns)
+	form := first.Approvals()[0]
+	if err := first.Decide(t.Context(), form.ID, provider.Decision{Decision: "skip"}); err != nil {
+		t.Fatal(err)
+	}
+	reopened := New(cfg, "", events.New())
+	reopened.syncIPCApprovals("session", "new-owner", state, turns)
+	if got := reopened.Approvals(); len(got) != 0 {
+		t.Fatal("owner change revived skipped form")
+	}
+	private := New(cfg, "", events.New())
+	backendFixture(t, private, func(m rpc.Message) (any, *rpc.Error) {
+		if m.Method != "thread/turns/list" {
+			t.Errorf("unexpected write %s", m.Method)
+		}
+		return map[string]any{"data": turns}, nil
+	})
+	private.created = map[string]*rpc.Client{"session": private.client}
+	if got, err := private.SessionApprovals(t.Context(), "session"); err != nil || len(got) != 0 {
+		t.Fatalf("private route reopened skipped form: %v, %v", got, err)
+	}
+	reopened.syncIPCApprovals("other", "new-owner", state, turns)
+	if got := reopened.Approvals(); len(got) != 1 || got[0].SessionID != "other" {
+		t.Fatal("skip hid a different thread's question")
+	}
+	turns[0]["id"] = "new-turn"
+	reopened.syncIPCApprovals("session", "new-owner", state, turns)
+	if got, err := reopened.SessionApprovals(t.Context(), "session"); err != nil || len(got) != 1 || got[0].TurnID != "new-turn" {
+		t.Fatal("skip hid a new question", got, err)
+	}
 }

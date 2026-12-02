@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestRecentOrderChangesOnlyAtMessageBoundaries(t *testing.T) {
+func TestProjectActivityOrderChangesOnlyAtMessageBoundaries(t *testing.T) {
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.target = "local"
@@ -21,13 +21,13 @@ func TestRecentOrderChangesOnlyAtMessageBoundaries(t *testing.T) {
 		check := func(want ...string) {
 			t.Helper()
 			var got []string
-			for _, row := range s.directoryRows() {
-				if row.Section == "recent" && !row.Header {
+			for _, row := range s.directoryRows().browse {
+				if row.Section == "all" && !row.Header {
 					got = append(got, str(row.Session, "id"))
 				}
 			}
 			if !slices.Equal(got, want) {
-				t.Fatalf("Recent = %v, want %v", got, want)
+				t.Fatalf("Projects = %v, want %v", got, want)
 			}
 		}
 		check("stopped", "running")

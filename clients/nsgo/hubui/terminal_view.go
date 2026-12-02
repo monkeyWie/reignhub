@@ -3,6 +3,7 @@
 package hubui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,8 +35,46 @@ func (s *State) selectedTerminal() *terminalPanel {
 	}
 	return p
 }
+
+func (s *State) terminalDirectory() string {
+	return cmp.Or(str(s.selected, "cwd"), str(s.selected, "projectDir"))
+}
+
+func (s *State) currentTerminalRoute() terminalRoute {
+	if flag(s.device(), "terminal") {
+		return terminalRoute{target: s.target, cwd: s.terminalDirectory()}
+	}
+	if d := s.projectDraft(s.selected); d != nil {
+		return terminalRoute{target: d.Target, provider: d.Agent, draft: d.ID, cwd: d.Path}
+	}
+	return terminalRoute{target: s.target, provider: str(s.selected, "providerId"), session: str(s.selected, "id")}
+}
+
+func (s *State) terminalCapability(name string) bool {
+	s.read()
+	host := s.device()
+	if flag(host, "terminal") {
+		return flag(host, name) && s.terminalDirectory() != ""
+	}
+	return s.agentCapability(name)
+}
+
+func (s *State) canToggleTerminal() bool {
+	s.read()
+	if p := s.terminalPanels[s.key()]; p != nil && (p.visible || p.active != nil && p.active.route.target != "") {
+		return true
+	}
+	return s.selected != nil && s.terminalCapability("terminal")
+}
+
+func (s *State) tabTerminalCall(tab *terminalTab) model.Call {
+	if tab.route.target == "" {
+		tab.route = s.currentTerminalRoute()
+	}
+	return tab.route.call(s.api)
+}
 func (s *State) toggleTerminal() {
-	if s.selected == nil || !s.terminalVisible() && !s.agentCapability("terminal") {
+	if !s.canToggleTerminal() {
 		return
 	}
 	p := s.selectedTerminal()
@@ -48,9 +87,12 @@ func (s *State) toggleTerminal() {
 		s.composerRef.Focus()
 	}
 }
+func (s *State) terminalMenuItem(cx *core.Scope) core.Node {
+	return compactActionRow(cx, "terminal-toggle", locales.For(cx).ToggleTerminal(), lucide.SquareTerminal, s.toggleTerminal, func() bool { return !s.canToggleTerminal() })
+}
 func (s *State) terminalButton(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		supported := core.NewMemo(cx, func() bool { s.read(); return s.agentCapability("terminal") })
+		supported := core.NewMemo(cx, s.canToggleTerminal)
 		return core.Dynamic(func(cx *core.Scope) core.Node {
 			ok := supported.Get()
 			title := locales.For(cx).ToggleTerminal()
@@ -120,8 +162,8 @@ func (s *State) closeTerminal(p *terminalPanel, tab *terminalTab, reopen bool) {
 		return
 	}
 	tab.closing, tab.closeError = true, ""
-	key, id := s.key(), tab.id
-	call := terminalCall(s.api, s.target, str(s.selected, "providerId"), str(s.selected, "id"))
+	id := tab.id
+	call := s.tabTerminalCall(tab)
 	s.changed()
 	go func() {
 		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
@@ -148,6 +190,7 @@ func (s *State) closeTerminal(p *terminalPanel, tab *terminalTab, reopen bool) {
 				s.forgetTerminalReceiver(tab)
 				tab.inputUnconfirmed = false
 				tab.id, tab.title, tab.openDone = device.Random(), "", nil
+				tab.route = terminalRoute{}
 				tab.reportedPath, tab.reportedShell = "", ""
 				tab.revision++
 			default:
@@ -160,7 +203,7 @@ func (s *State) closeTerminal(p *terminalPanel, tab *terminalTab, reopen bool) {
 				if len(p.tabs) == 0 {
 					wasVisible := p.visible
 					p.active, p.visible = nil, false
-					if wasVisible && s.key() == key && s.composerRef != nil {
+					if wasVisible && s.terminalPanels[s.key()] == p && s.composerRef != nil {
 						s.composerRef.Focus()
 					}
 				} else if p.active == tab {
@@ -172,8 +215,25 @@ func (s *State) closeTerminal(p *terminalPanel, tab *terminalTab, reopen bool) {
 	}()
 }
 
-func terminalCall(api API, target, provider, session string) model.Call {
+func (route terminalRoute) request(ctx context.Context, api API, method string, params Object) (any, error) {
+	request := Object{"method": method, "params": params}
+	if route.provider != "" {
+		request["provider"] = route.provider
+	}
+	if route.session != "" {
+		request["session"] = route.session
+	}
+	if route.draft != "" {
+		params["draftId"] = route.draft
+	}
+	return api.Call(ctx, "client.call", nil, route.target, request)
+}
+
+func (route terminalRoute) call(api API) model.Call {
 	return func(ctx context.Context, method string, p model.Params) (model.Snapshot, error) {
+		if method == "terminal.open" || method == "terminal.openProfile" {
+			p.CWD = route.cwd
+		}
 		b, err := json.Marshal(p)
 		if err != nil {
 			return model.Snapshot{}, err
@@ -182,7 +242,7 @@ func terminalCall(api API, target, provider, session string) model.Call {
 		if err := json.Unmarshal(b, &params); err != nil {
 			return model.Snapshot{}, err
 		}
-		out, err := rpc(ctx, api, target, provider, session, method, Object{"params": params})
+		out, err := route.request(ctx, api, method, params)
 		if err != nil {
 			return model.Snapshot{}, err
 		}
@@ -262,7 +322,7 @@ func (s *State) startTerminalReceiver(tab *terminalTab) {
 		return
 	}
 	id := tab.id
-	call := terminalCall(s.api, s.target, str(s.selected, "providerId"), str(s.selected, "id"))
+	call := s.tabTerminalCall(tab)
 	post := func(f func()) {
 		s.cx.Post(func() {
 			if ctx.Err() == nil {
@@ -475,9 +535,8 @@ func retryTerminalConnection(err error) bool {
 }
 
 // NSGo binds every Ctrl character in scoped Show branches on focus and
-// after IME composition. Decorate those public render nodes so the application's
-// reserved shortcut is registered last in exactly the same lifetime, without
-// changing the framework or intercepting shell Ctrl+C/Ctrl+Space bytes.
+// after IME composition. Register the workspace and Mac editing shortcuts
+// in the same focused, non-composing scope as the terminal's key encoder.
 type reservedTerminalView struct {
 	terminal.View
 	toggle func()
@@ -491,6 +550,13 @@ func (v reservedTerminalView) Render(cx *core.Scope) core.Node {
 			show.Then = func(cx *core.Scope) core.Node {
 				n := then(cx)
 				cx.OnKeyWith("ctrl+`", core.KeyOptions{When: core.KeyAlways}, v.toggle)
+				if cx.Env().Desktop() && cx.Env().AppleKeys() {
+					// Terminal.app sends Meta-b/f for Option-arrows. The default
+					// modified cursor sequences are unbound in stock zsh.
+					opts := core.KeyOptions{When: core.KeyAlways, Repeat: true}
+					cx.OnKeyWith("alt+left", opts, func() { v.Terminal.Send([]byte("\x1bb")) })
+					cx.OnKeyWith("alt+right", opts, func() { v.Terminal.Send([]byte("\x1bf")) })
+				}
 				return n
 			}
 			root.Children[i] = show

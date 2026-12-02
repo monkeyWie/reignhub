@@ -5,6 +5,7 @@ package terminalengine
 
 import (
 	"context"
+	"os"
 	"sync"
 
 	model "github.com/monkeyWie/reignhub/internal/terminal"
@@ -19,9 +20,9 @@ type engine struct {
 }
 
 func New(ctx context.Context, dir string, size model.Size, shellPath string) (model.Engine, error) {
-	opts := terminal.Options{Dir: dir, Scrollback: 512 << 10}
+	opts := terminal.Options{Dir: dir, Scrollback: 512 << 10, Env: gitConfigEnvironment(os.LookupEnv)}
 	if shellPath != "" {
-		opts.Command = []string{shellPath}
+		opts.Command = profileCommand(shellPath)
 	}
 	return newEngine(ctx, opts, size)
 }

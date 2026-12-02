@@ -9,17 +9,17 @@ import (
 )
 
 func (s *State) openSettings(section string) {
-	s.settingsReturn = ""
+	s.dialogReturn = ""
 	if section == "general" && s.width.GetUntracked() < 760 {
 		section = ""
 	}
 	s.dialog.Set("settings:" + section)
 }
 func (s *State) openSettingsDialog(kind string) {
-	s.settingsReturn = "settings:" + s.settingsSection
+	s.dialogReturn = "settings:" + s.settingsSection
 	s.dialog.Set(kind)
 }
-func (s *State) closeDialog() { next := s.settingsReturn; s.settingsReturn = ""; s.dialog.Set(next) }
+func (s *State) closeDialog() { next := s.dialogReturn; s.dialogReturn = ""; s.dialog.Set(next) }
 
 type settingsSection struct {
 	id, title, detail string
@@ -42,7 +42,7 @@ func (s *State) preferences(cx *core.Scope, initial string) core.Node {
 	s.settingsSection = initial
 	search := core.NewSignal(cx, "")
 	narrow := core.NewMemo(cx, func() bool { return s.width.Get() < 760 })
-	close := func() { s.settingsReturn = ""; s.dialog.Set("") }
+	close := func() { s.dialogReturn = ""; s.dialog.Set("") }
 	sidebar := func(cx *core.Scope) core.Node {
 		children := []core.Node{row(heading(cx, "设置", "让工作区更适合你"), spacer(), core.Show{When: narrow.Get, Then: func(cx *core.Scope) core.Node {
 			return labelledIconButton(cx, "settings-close", "关闭设置", lucide.X, close)
@@ -148,7 +148,7 @@ func (s *State) connectionSettings(cx *core.Scope) core.Node {
 		}
 		return connection
 	}
-	return contentSection(cx, "", "", label(cx, "本机服务", 18, false), dynamicText(cx, func() string { s.read(); return str(s.host, "serviceUrl") }, 14, true), dynamicText(cx, func() string { s.read(); return str(s.host, "name") }, 14, false), label(cx, "优先直连，自动回退到加密中继。", 13, true), button(cx, "settings-service", "配置服务", lucide.Network, "outline", func() { s.openSettingsDialog("service-settings") }), button(cx, "settings-password", "访问密码", lucide.LockKeyhole, "ghost", func() { s.openSettingsDialog("password") }), sectionDivider(cx), s.terminalSettings(cx))
+	return contentSection(cx, "", "", label(cx, "本机服务", 18, false), dynamicText(cx, func() string { s.read(); return str(s.host, "serviceUrl") }, 14, true), dynamicText(cx, func() string { s.read(); return str(s.host, "name") }, 14, false), label(cx, "优先直连，自动回退到加密中继。", 13, true), button(cx, "settings-service", "配置服务", lucide.Network, "outline", func() { s.openSettingsDialog("service-settings") }), button(cx, "settings-password", "访问密码", lucide.LockKeyhole, "ghost", func() { s.openSettingsDialog("password") }), sectionDivider(cx), s.terminalSettings(cx), s.previewSettings(cx))
 }
 
 func (s *State) agentSettings(cx *core.Scope) core.Node {

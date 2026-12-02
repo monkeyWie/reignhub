@@ -349,3 +349,103 @@ func (f *historyStreamFixture) Call(ctx context.Context, method string, p Object
 	}
 	return f.independentStreamAPI.Call(ctx, method, p, target, r)
 }
+
+func TestReconnectBridgesWholeTurnsBeforeOfflineReopen(t *testing.T) {
+	for _, name := range []string{"disjoint", "previously misplaced"} {
+		t.Run(name, func(t *testing.T) { testReconnectWholeTurns(t, name == "previously misplaced") })
+	}
+}
+
+func testReconnectWholeTurns(t *testing.T, misplaced bool) {
+	ctx := context.Background()
+	dao := timelineTestDAO(t)
+	key := persistence.Session{Env: "order-" + persistence.Revision(), Provider: "codex-app", ID: "session"}
+	defer dao.ForgetHistory(ctx, key.Env)
+	api := &historyStreamFixture{independentStreamAPI: &independentStreamAPI{
+		demoAPI: newDemoAPI(), snapshots: make(chan snapshotRequest, 4),
+		events: make(chan Object, 8), approvalsStarted: make(chan struct{}),
+	}, HistoryDAO: dao}
+	page := func(first, last int) Object {
+		var turns []Object
+		for i := first; i <= last; i++ {
+			id := fmt.Sprintf("turn-%03d", i)
+			turns = append(turns, Object{"id": id, "status": "completed", "items": []Object{
+				{"id": "user", "role": "user", "text": id}, {"id": "answer", "role": "assistant", "text": id + " reply"},
+			}})
+		}
+		return Object{"turns": turns, "streamEpoch": "live", "streamCursor": 2, "nextCursor": fmt.Sprint(first)}
+	}
+	// Most of this history is on disk outside the controller's current page.
+	base := page(1, 100)
+	if misplaced {
+		rows := objects(base["turns"])
+		old := rows[75]
+		copy(rows[75:], rows[76:])
+		rows[99] = old
+		base["turns"] = rows
+	}
+	base["resume"] = Object{"epoch": "live", "cursor": 1}
+	if err := dao.ApplyHistory(ctx, key, persistence.Diff("", nil, base)); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := dao.ReadPage(ctx, key, openingPageQuery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, api)
+		s.devices = []Object{{"id": key.Env, "connected": true}}
+		s.target, s.selected = key.Env, Object{"id": key.ID, "providerId": key.Provider}
+		s.applyCachedTranscript(tail.View())
+		return core.View{}
+	})
+	app.Post(s.startSessionWatch)
+	fragments := []Object{page(105, 106), page(102, 104), page(99, 101)}
+	if misplaced {
+		fragments = []Object{page(99, 106), page(90, 98), page(76, 89)}
+	}
+	for _, fragment := range fragments {
+		app.WaitUntil(2*time.Second, func() bool { return len(api.snapshots) > 0 || s.stream != nil && s.stream.verified })
+		if len(api.snapshots) == 0 {
+			t.Fatal("verified the latest page before covering the gap")
+		}
+		(<-api.snapshots).reply <- fragment
+	}
+	app.WaitUntil(2*time.Second, func() bool { return s.stream.verified })
+	app.Post(s.persistSnapshot)
+	app.WaitUntil(3*time.Second, func() bool {
+		p, e := dao.ReadPage(ctx, key, persistence.PageQuery{Limit: 1})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return firstHistoryRow(p.Transcript).turn == "turn-106"
+	})
+	// Reopen exclusively from storage and walk back past the network gap and
+	// the writer's retained window. Every turn and both items must survive.
+	q := persistence.PageQuery{}
+	for expected := 106; expected > 0; {
+		p, err := dao.ReadPage(ctx, key, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.End.Turn != expected-1 {
+			t.Fatalf("offline turn %d has ordinal %d", expected, p.End.Turn)
+		}
+		turns := objects(p.Transcript["turns"])
+		for i := len(turns) - 1; i >= 0; i-- {
+			id := fmt.Sprintf("turn-%03d", expected)
+			if str(turns[i], "id") != id || len(objects(turns[i]["items"])) != 2 {
+				t.Fatalf("offline position %d contains %v", expected, turns[i]["id"])
+			}
+			expected--
+		}
+		if p.Before == nil {
+			if expected != 0 {
+				t.Fatalf("lost %d cached turns", expected)
+			}
+			break
+		}
+		q.Before = p.Before
+	}
+}

@@ -5,8 +5,57 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestSingleOpenButSilentPathIsWithdrawnAfterTwoPeerChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var silent atomic.Bool
+		var probes atomic.Int32
+		pool := NewPathPool(t.Context(), PathOps[int]{
+			Name: func(int) string { return "Relay · WebSocket" },
+			Probe: func(ctx context.Context, _ int) error {
+				probes.Add(1)
+				if silent.Load() {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return nil
+			},
+			Select: func(context.Context, int, uint64) error { return nil },
+			Close:  func(int) {},
+		})
+		defer pool.Close()
+		pool.Add(t.Context(), 1, time.Millisecond)
+		pool.Seal()
+		synctest.Wait()
+		initial := probes.Load()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if probes.Load() != initial {
+			t.Fatal("idle route was probed")
+		}
+		silent.Store(true)
+		pool.Use()
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if probes.Load() == initial || pool.Active() != 1 {
+			t.Fatal("expected a check on use and tolerance of one missed reply")
+		}
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		if pool.Active() != 0 {
+			t.Fatal("open socket stayed active after repeated peer timeouts")
+		}
+		silent.Store(false)
+		pool.Check()
+		synctest.Wait()
+		if pool.Active() != 1 {
+			t.Fatal("responsive peer could not be selected again")
+		}
+	})
+}
 
 func TestPathPoolRanksLatencyAndRecoversFromTimeouts(t *testing.T) {
 	type peer struct {
