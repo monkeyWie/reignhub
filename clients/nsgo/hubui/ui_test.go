@@ -30,7 +30,7 @@ func openDemoChat(t *testing.T, app *nsgotest.App) {
 	showSessionDirectory(t, app)
 
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), 5*time.Second)
-	app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
+	pressDemoSession(app, "codex-app", "demo-chat")
 	app.WaitFor("id:chat-input", 3*time.Second)
 	app.WaitFor("id:message-demo-turn|demo-assistant", 5*time.Second)
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:mobile-sidebar") })
@@ -51,9 +51,9 @@ func TestDesktopNavigationAndDrafts(t *testing.T) {
 	if app.Find("id:chat-input").ID != inputID {
 		t.Fatal("poll rebuilt editor")
 	}
-	app.Press(sessionSelector("demo-device", "pi", "demo-pi"))
+	pressDemoSession(app, "pi", "demo-pi")
 	app.WaitFor("id:chat-input", 3*time.Second)
-	app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
+	pressDemoSession(app, "codex-app", "demo-chat")
 	app.WaitUntil(3*time.Second, func() bool { return app.Find("id:chat-input").Text == "未发送的草稿" })
 	app.Screenshot("desktop-conversation")
 	sidebarMenuAction(app, "theme-toggle")
@@ -84,7 +84,7 @@ func TestPhoneNavigation(t *testing.T) {
 	app.Press("id:mobile-menu")
 	app.Find("id:session-sidebar")
 	app.Screenshot("phone-sessions")
-	app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
+	pressDemoSession(app, "codex-app", "demo-chat")
 	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "手机草稿" })
 	pressWorkspaceBack(t, app)
 	app.Find("id:chat-input")

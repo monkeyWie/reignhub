@@ -11,6 +11,16 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+// A recycled row can move between NSGo layout snapshots. Activate the
+// rendered browser control by its session identity after catalogue updates.
+func pressDemoSession(app *nsgotest.App, provider, session string) {
+	id := sessionRowID("all", Object{"deviceId": "demo-device", "providerId": provider, "id": session})
+	app.WaitFor("id:"+id, 3*time.Second)
+	node := js.Global().Get("document").Call("querySelector", "[data-testid='"+id+"']")
+	node.Call("focus")
+	app.Key("enter")
+}
+
 type browserNavigationAPI struct{ *demoAPI }
 
 func (*browserNavigationAPI) CanHost() bool { return false }
@@ -83,7 +93,7 @@ func testBrowserBackStaysInWideWorkspace(t *testing.T) {
 	if app.Exists("id:chat-input") {
 		t.Fatal("wide Back did not close the selected conversation")
 	}
-	app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
+	pressDemoSession(app, "codex-app", "demo-chat")
 	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "桌面草稿" })
 	pressBrowserBack(t, app)
 	pressBrowserBack(t, app)

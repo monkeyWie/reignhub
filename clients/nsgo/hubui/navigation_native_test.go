@@ -8,6 +8,10 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func pressDemoSession(app *nsgotest.App, provider, session string) {
+	app.Press(sessionSelector("demo-device", provider, session))
+}
+
 func pressWorkspaceBack(t *testing.T, app *nsgotest.App) {
 	t.Helper()
 	app.Back()
