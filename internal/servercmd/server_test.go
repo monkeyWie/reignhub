@@ -176,7 +176,7 @@ func TestAllFeaturesRestartAndGracefulSocketShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws, _, err := websocket.Dial(ctx, "ws://"+r.HTTPAddr.String()+"/p2p/v2/signal?id="+identity.ID+"&role=host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + identity.Token}}})
+	ws, _, err := websocket.Dial(ctx, "ws://"+r.HTTPAddr.String()+"/p2p/v3/signal?id="+identity.ID+"&role=host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + identity.Token}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestConfiguredListenersAndRoutes(t *testing.T) {
 			if r.HTTPAddr == nil {
 				return
 			}
-			for path, available := range map[string]bool{"/healthz": true, "/chat/": tc.control, "/api/account": tc.control, "/p2p/v2/config": tc.control, "/p2p/v2/signal": tc.control, "/p2p/v2/relay": tc.control && tc.websocket, "/p2p/v2/node": tc.websocket, "/p2p/node": false} {
+			for path, available := range map[string]bool{"/healthz": true, "/chat/": tc.control, "/api/account": tc.control, "/p2p/v3/config": tc.control, "/p2p/v3/signal": tc.control, "/p2p/v3/relay": tc.control && tc.websocket, "/p2p/v3/node": tc.websocket, "/p2p/node": false} {
 				res, err := http.Get("http://" + r.HTTPAddr.String() + path)
 				if err != nil {
 					t.Fatal(err)

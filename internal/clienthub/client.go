@@ -307,7 +307,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		r.Online = true // The new signal lease and encrypted handshake verify liveness and authorization.
 	} else {
 		connectivity.Report(ctx, "resolve", "正在查找设备并检查在线状态", connectivity.StageTimeout)
-		e = device.Post(ctx, service, i.Token, "/p2p/v2/devices/resolve", map[string]any{"connectionId": code, "accountAccess": true}, &r)
+		e = device.Post(ctx, service, i.Token, "/p2p/v3/devices/resolve", map[string]any{"connectionId": code, "accountAccess": true}, &r)
 		device.ReportLookup(ctx, e, r.Online)
 		if e != nil {
 			return Saved{}, e
@@ -371,7 +371,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		if e != nil {
 			return s, e
 		}
-		if e = device.Post(ctx, service, i.Token, "/p2p/v2/pairings/request", map[string]any{"host": d.ID, "id": reqID, "envelope": envelope}, nil); e != nil {
+		if e = device.Post(ctx, service, i.Token, "/p2p/v3/pairings/request", map[string]any{"host": d.ID, "id": reqID, "envelope": envelope}, nil); e != nil {
 			return s, e
 		}
 		message := "请在被控电脑的 ReignHub 中允许此次连接"
@@ -385,7 +385,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		defer tick.Stop()
 		for {
 			var result deviceservice.Pair
-			if e = device.Post(approvalCtx, service, i.Token, "/p2p/v2/pairings/result", map[string]string{"id": reqID}, &result); e != nil {
+			if e = device.Post(approvalCtx, service, i.Token, "/p2p/v3/pairings/result", map[string]string{"id": reqID}, &result); e != nil {
 				return s, e
 			}
 			if result.State == "denied" {
@@ -449,7 +449,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 	}
 	baseOptions.FetchRoutes = func(refresh context.Context) (relay.Routes, error) {
 		var routes relay.Routes
-		err := device.Post(refresh, service, i.Token, "/p2p/v2/routes", map[string]string{"host": d.ID}, &routes)
+		err := device.Post(refresh, service, i.Token, "/p2p/v3/routes", map[string]string{"host": d.ID}, &routes)
 		if err != nil {
 			return routes, err
 		}

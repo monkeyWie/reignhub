@@ -1,15 +1,15 @@
 ---
 title: Protocol and extension boundaries
-description: Connection endpoints use /p2p/v2/; providers retain native agent protocols.
+description: Connection endpoints use /p2p/v3/; providers retain native agent protocols.
 ---
 
 ## Public connection endpoints
 
 | Endpoint      | Responsibility                                     |
 | ------------- | -------------------------------------------------- |
-| `/p2p/v2/config` | Capabilities, signing identity and optional probes |
-| `/p2p/v2/signal` | Handshake and direct-connection signaling          |
-| `/p2p/v2/relay`  | End-to-end encrypted application frames            |
+| `/p2p/v3/config` | Capabilities, signing identity and optional probes |
+| `/p2p/v3/signal` | Handshake and direct-connection signaling          |
+| `/p2p/v3/relay`  | End-to-end encrypted application frames            |
 | `/healthz`    | Service health                                     |
 
 Use [`packages/protocol`](https://github.com/monkeyWie/reignhub/tree/main/packages/protocol) and [`docs/platform/protocol.md`](https://github.com/monkeyWie/reignhub/blob/main/docs/platform/protocol.md) as the source of truth for request types, device registration and pairing APIs.

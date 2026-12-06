@@ -19,31 +19,29 @@ import (
 )
 
 type Request struct {
-	ReceiptOwner   string                 `json:"-"`
-	Cancel         string                 `json:"cancel,omitempty"`
-	Progress       bool                   `json:"progress,omitempty"`
-	Probe          bool                   `json:"probe,omitempty"`
-	Fresh          bool                   `json:"fresh,omitempty"`
-	Params         json.RawMessage        `json:"params,omitempty"`
-	Epoch          string                 `json:"epoch,omitempty"`
-	After          int64                  `json:"after,omitempty"`
-	ID             string                 `json:"id"`
-	Revision       string                 `json:"revision,omitempty"`
-	Method         string                 `json:"method"`
-	Provider       string                 `json:"provider,omitempty"`
-	Session        string                 `json:"session,omitempty"`
-	Cursor         string                 `json:"cursor,omitempty"`
-	Text           string                 `json:"text,omitempty"`
-	Attachments    []string               `json:"attachments,omitempty"`
-	Model          string                 `json:"model,omitempty"`
-	HistoryItems   int                    `json:"historyItems,omitempty"`
-	RecentTurns    int                    `json:"recentTurns,omitempty"`
-	Turn           string                 `json:"turn,omitempty"`
-	Approval       string                 `json:"approval,omitempty"`
-	Options        provider.CreateOptions `json:"options,omitempty"`
-	Decision       provider.Decision      `json:"decision,omitempty"`
-	Expected       []provider.Instance    `json:"expected,omitempty"`
-	ConfirmRestart bool                   `json:"confirmRestart,omitempty"`
+	ReceiptOwner string                 `json:"-"`
+	Cancel       string                 `json:"cancel,omitempty"`
+	Progress     bool                   `json:"progress,omitempty"`
+	Probe        bool                   `json:"probe,omitempty"`
+	Fresh        bool                   `json:"fresh,omitempty"`
+	Params       json.RawMessage        `json:"params,omitempty"`
+	Epoch        string                 `json:"epoch,omitempty"`
+	After        int64                  `json:"after,omitempty"`
+	ID           string                 `json:"id"`
+	Revision     string                 `json:"revision,omitempty"`
+	Method       string                 `json:"method"`
+	Provider     string                 `json:"provider,omitempty"`
+	Session      string                 `json:"session,omitempty"`
+	Cursor       string                 `json:"cursor,omitempty"`
+	Text         string                 `json:"text,omitempty"`
+	Attachments  []string               `json:"attachments,omitempty"`
+	Model        string                 `json:"model,omitempty"`
+	HistoryItems int                    `json:"historyItems,omitempty"`
+	RecentTurns  int                    `json:"recentTurns,omitempty"`
+	Turn         string                 `json:"turn,omitempty"`
+	Approval     string                 `json:"approval,omitempty"`
+	Options      provider.CreateOptions `json:"options,omitempty"`
+	Decision     provider.Decision      `json:"decision,omitempty"`
 }
 
 type Response struct {
@@ -138,7 +136,7 @@ func (d *Dispatcher) HandleRemote(ctx context.Context, r Request) Response {
 	if _, ok := ctx.Value(remoteIdentityKey{}).(string); !ok {
 		ctx = WithRemoteIdentity(ctx, "")
 	}
-	if strings.HasPrefix(r.Method, "host.") || strings.HasPrefix(r.Method, "client.") || r.Method == "connectDesktop" {
+	if strings.HasPrefix(r.Method, "host.") || strings.HasPrefix(r.Method, "client.") {
 		return Response{ID: r.ID, Error: "此操作仅允许在本机执行"}
 	}
 	return d.HandleRequest(ctx, r)
@@ -232,10 +230,6 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		statuses := []provider.Status{}
 		for id, p := range d.Providers {
 			s := p.Status(ctx)
-			s.Capabilities.DirectoryBrowse = s.Capabilities.Create
-			s.Capabilities.Terminal = d.Terminals != nil
-			s.Capabilities.ProjectTerminal = d.Terminals != nil && s.Capabilities.Create
-			s.Capabilities.TerminalProfiles = d.Terminals != nil && terminal.SupportsProfiles
 			s.Enabled = d.ProviderEnabled == nil || d.ProviderEnabled(id)
 			if !s.Enabled && s.State != "unsupported" {
 				s.State, s.Detail = "disabled", "已关闭"
@@ -269,28 +263,25 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		}
 		return d.Assets.Handle(ctx, r.Provider+"\x00"+r.Session, r.Method, params)
 	}
-	var status provider.Status
-	if r.Method != "connectDesktop" {
-		status = p.Status(ctx)
-		waiter, canWait := p.(provider.ReadyWaiter)
-		switch r.Method {
-		case "create", "composer.configure", "send", "steer":
-			if canWait && status.State == "detected" {
-				wait, cancel := context.WithTimeout(ctx, 10*time.Second)
-				waiter.WaitReady(wait)
-				cancel()
-				if d.ProviderEnabled != nil && !d.ProviderEnabled(r.Provider) {
-					return nil, fmt.Errorf("此 Agent 已在本机关闭")
-				}
-				if ctx.Err() != nil {
-					return nil, fmt.Errorf("等待 Agent 连接已结束，操作尚未提交")
-				}
-				status = p.Status(ctx)
+	status := p.Status(ctx)
+	waiter, canWait := p.(provider.ReadyWaiter)
+	switch r.Method {
+	case "create", "composer.configure", "send", "steer":
+		if canWait && status.State == "detected" {
+			wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+			waiter.WaitReady(wait)
+			cancel()
+			if d.ProviderEnabled != nil && !d.ProviderEnabled(r.Provider) {
+				return nil, fmt.Errorf("此 Agent 已在本机关闭")
 			}
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("等待 Agent 连接已结束，操作尚未提交")
+			}
+			status = p.Status(ctx)
 		}
-		if !status.Ready() {
-			return nil, fmt.Errorf("Agent 尚未就绪: %s", status.Detail)
-		}
+	}
+	if !status.Ready() {
+		return nil, fmt.Errorf("Agent 尚未就绪: %s", status.Detail)
 	}
 	switch r.Method {
 	case "projects":
@@ -468,8 +459,6 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 			}
 		}
 		return nil, p.Decide(ctx, r.Approval, r.Decision)
-	case "connectDesktop":
-		return nil, p.ConnectDesktop(ctx, r.Expected, r.ConfirmRestart)
 	default:
 		return nil, fmt.Errorf("unknown method %q", r.Method)
 	}

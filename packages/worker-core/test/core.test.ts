@@ -74,7 +74,7 @@ describe("device authorization and separated ingress", () => {
     ).toBe(403);
     const ws = (await socket(h.id, h.token, "host")).webSocket!;
     ws.accept();
-    expect(await message(ws)).toMatchObject({ kind: "welcome", protocol: 2 });
+    expect(await message(ws)).toMatchObject({ kind: "welcome", protocol: 3 });
     await runInDurableObject(room(bindings, h.id), (_instance, state) => {
       const [host] = state.getWebSockets("host");
       const attachment = host.deserializeAttachment();
@@ -149,7 +149,10 @@ describe("device authorization and separated ingress", () => {
   it("publishes one namespace and never discloses the signing private key", async () => {
     const r = await post(routes.config, {});
     const c = (await r.json()) as Record<string, unknown>;
-    expect(c.protocol).toBe(2);
+    expect(c.protocol).toBe(3);
+    expect(
+      (await SELF.fetch("https://reignhub.test/p2p/v2/config")).status,
+    ).toBe(404);
     expect(c.selfStun).toEqual(["stun:probe.example:26331"]);
     expect(c.tcpStun).toEqual(["probe.example:26331"]);
     expect(c.grantPublicKey).toBeTruthy();
@@ -157,15 +160,11 @@ describe("device authorization and separated ingress", () => {
     expect((await post("/v2/register", {})).status).toBe(404);
   });
   it("publishes the configured STUN transports and honors explicit empty lists", async () => {
-    async function config(
-      value: CoreEnv["EXTERNAL_STUN"],
-      previous: Partial<CoreEnv> = {},
-    ) {
+    async function config(value: CoreEnv["EXTERNAL_STUN"]) {
       const response = await handleCore(
         new Request("https://reignhub.test" + routes.config),
         {
           ...bindings,
-          ...previous,
           EXTERNAL_STUN: value,
         },
       );
@@ -186,17 +185,6 @@ describe("device authorization and separated ingress", () => {
     expect(await config("[]")).toMatchObject({
       body: { publicStun, selfStun: [], tcpStun: [] },
     });
-    const previous = { PUBLIC_STUN: "", STUN_SERVERS: ["old.example:3478"] };
-    expect(await config(undefined, previous)).toMatchObject({
-      body: {
-        publicStun,
-        selfStun: ["stun:old.example:3478"],
-        tcpStun: ["old.example:3478"],
-      },
-    });
-    expect(await config([], previous)).toMatchObject({
-      body: { publicStun, selfStun: [], tcpStun: [] },
-    });
     expect(await config('["[::1]:3478","[::1]:3478"]')).toMatchObject({
       body: { selfStun: ["stun:[::1]:3478"], tcpStun: ["[::1]:3478"] },
     });
@@ -214,11 +202,6 @@ describe("device authorization and separated ingress", () => {
         selfStun: ["stun:probe.example:26331"],
         tcpStun: ["probe.example:26331"],
       },
-    });
-    expect(
-      await config(undefined, { PUBLIC_STUN: "stun:old.example:3478" }),
-    ).toMatchObject({
-      body: { publicStun: [...publicStun, "stun:old.example:3478"] },
     });
     for (const value of [
       "{",
@@ -260,7 +243,7 @@ describe("device authorization and separated ingress", () => {
       {
         address: "relay.example:26332",
         pin,
-        wss: "wss://relay.example/p2p/v2/node",
+        wss: "wss://relay.example/p2p/v3/node",
       },
     ]);
     for (const addresses of [
@@ -283,7 +266,7 @@ describe("device authorization and separated ingress", () => {
     ).toBe(401);
     expect(
       (
-        await SELF.fetch("https://reignhub.test/p2p/v2/config", {
+        await SELF.fetch("https://reignhub.test/p2p/v3/config", {
           headers: { Origin: "https://evil.test" },
         })
       ).status,

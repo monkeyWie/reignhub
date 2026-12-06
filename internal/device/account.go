@@ -44,26 +44,22 @@ func WaitAccountHost(ctx context.Context, service, token, binding string) error 
 
 // AccountRequest carries the inputs for a single authenticated account operation.
 type AccountRequest struct {
-	IncludeDirectory bool   `json:"includeDirectory,omitempty"`
-	Email            string `json:"email,omitempty"`
-	OTP              string `json:"otp,omitempty"`
-	Password         string `json:"password,omitempty"`
-	Provider         string `json:"provider,omitempty"`
-	ID               string `json:"id,omitempty"`
-	ControllerToken  string `json:"controllerToken,omitempty"`
+	Email           string `json:"email,omitempty"`
+	OTP             string `json:"otp,omitempty"`
+	Password        string `json:"password,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	ID              string `json:"id,omitempty"`
+	ControllerToken string `json:"controllerToken,omitempty"`
 }
 
 func AccountAction(ctx context.Context, service, token, action string, params AccountRequest) (map[string]any, error) {
 	if action == "watch" {
 		return nil, watchAccount(ctx, service, token)
 	}
-	if action == "status" {
-		params.IncludeDirectory = true
-	}
 	paths := map[string]string{
 		"send": "/api/account/device-email/send", "verify": "/api/account/device-email/verify",
 		"password": "/api/account/device-email/password", "start": "/api/account/device-login/start",
-		"poll": "/api/account/device-login/poll", "status": "/api/account/device-status", "devices": "/api/account/device-list",
+		"poll": "/api/account/device-login/poll", "status": "/api/account/device-snapshot",
 		"logout": "/api/account/device-logout",
 	}
 	path, ok := paths[action]
@@ -72,6 +68,14 @@ func AccountAction(ctx context.Context, service, token, action string, params Ac
 	}
 	var out map[string]any
 	err := Post(ctx, service, token, path, params, &out)
+	if err == nil && action == "status" {
+		if _, ok := out["linked"].(bool); !ok {
+			return nil, errors.New("无效的账号状态")
+		}
+		if _, ok := out["devices"].([]any); !ok {
+			return nil, errors.New("无效的账号设备目录")
+		}
+	}
 	return out, err
 }
 

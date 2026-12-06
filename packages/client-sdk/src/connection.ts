@@ -225,7 +225,7 @@ export class Connection extends EventTarget {
         CONNECTION_STAGE_TIMEOUT,
       );
       this.report("handshake", "handshake", "与被控设备建立加密握手");
-      await this.sendFrame("hello", { rpc: 4, clientNonce: this.nonce });
+      await this.sendFrame("hello", { rpc: 5, clientNonce: this.nonce });
       try {
         await ready;
         this.report(
@@ -361,7 +361,7 @@ export class Connection extends EventTarget {
         clientNonce: string;
         hostNonce: string;
       };
-      if (h.rpc !== 4)
+      if (h.rpc !== 5)
         throw Error("设备协议版本不一致，请同时更新控制端和被控端");
       if (h.clientNonce !== this.nonce || !/^[a-f0-9]{64}$/.test(h.hostNonce))
         throw Error("无效配对握手");

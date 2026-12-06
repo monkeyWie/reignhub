@@ -14,7 +14,6 @@ type Directory struct {
 	Key, Path, Title string
 }
 type Message struct {
-	Changes                 turnChanges
 	ID, Role, Text, Turn    string
 	FailureCode             string
 	Delivery, DeliveryError string
@@ -127,15 +126,10 @@ func presentationItems(turn Object) []Object {
 }
 
 func messages(t Object) []Message {
-	turns := objects(t["turns"])
-	latest := ""
-	if len(turns) > 0 {
-		latest = str(turns[len(turns)-1], "id")
-	}
-	return messagesWithQuestions(t, nil, latest)
+	return messagesWithQuestions(t, nil)
 }
 
-func messagesWithQuestions(t Object, questions map[historyRowID]string, composerTurn string) []Message {
+func messagesWithQuestions(t Object, questions map[historyRowID]string) []Message {
 	out := []Message{}
 	active := str(activeTurn(t), "id")
 	turns := objects(t["turns"])
@@ -214,11 +208,6 @@ func messagesWithQuestions(t Object, questions map[historyRowID]string, composer
 		flushDetails()
 		if str(turn, "status") == "failed" {
 			out = append(out, Message{ID: "turn-failure:" + id, Role: "turnFailure", Turn: id, FailureCode: str(turn, "failureCode")})
-		}
-		if id != composerTurn {
-			if c := changesForTurn(turn); len(c.files) > 0 {
-				out = append(out, Message{ID: "changes:" + id, Turn: id, Role: "changes", Changes: c})
-			}
 		}
 		if workRow >= 0 && workGroups == 1 && turn["durationMs"] != nil && number(turn, "durationMs") >= 0 {
 			out[workRow].DurationMS = new(number(turn, "durationMs"))

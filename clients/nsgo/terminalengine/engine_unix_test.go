@@ -102,7 +102,7 @@ func TestTerminalSelectedUnixShellRunsInHostDirectory(t *testing.T) {
 		return New(ctx, directory, size, shell)
 	})
 	defer m.Close()
-	owner := model.Scope{Owner: "fixture", Provider: "test", Session: "one"}
+	owner := model.Scope{Owner: "fixture"}
 	p := model.Params{ID: strings.Repeat("ab", 32), Profile: id, Size: model.Size{Cols: 200, Rows: 24}}
 	frame, err := m.Open(ctx, owner, p, func(context.Context) (string, error) { return dir, nil })
 	if err != nil {

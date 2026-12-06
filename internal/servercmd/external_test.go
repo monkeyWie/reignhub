@@ -65,13 +65,13 @@ func TestExternalNativeRelay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	post("/p2p/v2/pairings/request", client.Token, map[string]any{"host": host.ID, "id": id, "envelope": "fixture"})
-	post("/p2p/v2/pairings/respond", host.Token, map[string]any{"id": id, "allow": true, "reply": "fixture"})
+	post("/p2p/v3/pairings/request", client.Token, map[string]any{"host": host.ID, "id": id, "envelope": "fixture"})
+	post("/p2p/v3/pairings/respond", host.Token, map[string]any{"id": id, "allow": true, "reply": "fixture"})
 
 	enroll := func(identity device.Identity) *relay.Enrollment {
 		t.Helper()
 		var routes relay.Routes
-		err := device.Post(ctx, origin, identity.Token, "/p2p/v2/routes", map[string]string{"host": host.ID}, &routes)
+		err := device.Post(ctx, origin, identity.Token, "/p2p/v3/routes", map[string]string{"host": host.ID}, &routes)
 		if err != nil || routes.Node == nil || routes.Grant == "" {
 			t.Fatal("missing enrollment", err)
 		}
@@ -105,7 +105,7 @@ func TestExternalNativeRelay(t *testing.T) {
 				}
 				check, stop := context.WithTimeout(t.Context(), 3*time.Second)
 				defer stop()
-				link, err := nativepath.DialWebSocket(check, "ws://"+standalone.HTTPAddr.String()+"/p2p/v2/node")
+				link, err := nativepath.DialWebSocket(check, "ws://"+standalone.HTTPAddr.String()+"/p2p/v3/node")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -161,8 +161,8 @@ func TestExternalNativeRelay(t *testing.T) {
 			t.Fatal("controller revocation closed shared host registration", err)
 		}
 	}
-	post("/p2p/v2/pairings/revoke", host.Token, map[string]string{"client": client.ID})
-	if err := device.Post(ctx, origin, client.Token, "/p2p/v2/routes", map[string]string{"host": host.ID}, nil); err == nil {
+	post("/p2p/v3/pairings/revoke", host.Token, map[string]string{"client": client.ID})
+	if err := device.Post(ctx, origin, client.Token, "/p2p/v3/routes", map[string]string{"host": host.ID}, nil); err == nil {
 		t.Fatal("enrolled a revoked device")
 	}
 }

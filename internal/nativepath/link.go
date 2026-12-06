@@ -21,7 +21,7 @@ import (
 
 const GrantLane byte = 2
 
-const ALPN = "reign-native/3"
+const ALPN = "reign-native/4"
 
 type Endpoint struct {
 	Address    string `json:"address,omitempty"`

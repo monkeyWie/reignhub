@@ -89,7 +89,6 @@ type Provider struct {
 	mu              sync.Mutex
 	startMu         sync.Mutex
 	persistMu       sync.Mutex
-	piRepairs       sync.WaitGroup
 	piExtensionMu   sync.Mutex
 	removeMu        sync.Mutex
 	removed         map[string]bool
@@ -182,9 +181,6 @@ func (p *Provider) Start(ctx context.Context) error {
 	p.caps = rt.Capabilities()
 	p.caps.SessionRemoval = "detach"
 	p.enabled = true
-	if p.def.Protocol == "pi" && len(p.sessions) > 0 {
-		p.piRepairs.Go(p.restorePiTimestamps)
-	}
 	p.lastError = ""
 	return nil
 }
@@ -222,7 +218,6 @@ func (p *Provider) Close() error {
 		}
 	}
 	p.mu.Unlock()
-	p.piRepairs.Wait()
 	var err error
 	for _, rt := range runtimes {
 		err = errors.Join(err, rt.Close())
@@ -825,9 +820,6 @@ func (p *Provider) SessionWriteAccess(ctx context.Context, id string) (provider.
 		return access, err
 	}
 	return provider.WriteAllowed, nil
-}
-func (p *Provider) ConnectDesktop(context.Context, []provider.Instance, bool) error {
-	return errors.New("此 Agent 使用本机命令接入，无需重启桌面应用")
 }
 func ptr[T any](v T) *T { return &v }
 

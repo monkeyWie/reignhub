@@ -41,7 +41,7 @@ func TestRelayTransportAddresses(t *testing.T) {
 	}
 	for _, addresses := range [][]string{{"wss://Relay.Example:443/"}, {shared, "wss://relay.example"}} {
 		nodes, err := ResolveNodes([]NodeConfig{{Addresses: addresses, Credential: credential}})
-		if err != nil || nodes[0].WSS != "wss://relay.example/p2p/v2/node" {
+		if err != nil || nodes[0].WSS != "wss://relay.example/p2p/v3/node" {
 			t.Fatal("incorrect browser relay", err)
 		}
 	}

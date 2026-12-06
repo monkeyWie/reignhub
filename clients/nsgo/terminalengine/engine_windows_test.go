@@ -26,7 +26,7 @@ func TestTerminalInstalledCmdStartsInConversationDirectory(t *testing.T) {
 	dir := t.TempDir()
 	m := model.New(context.Background(), New)
 	defer m.Close()
-	scope := model.Scope{Owner: "fixture", Provider: "test", Session: "one"}
+	scope := model.Scope{Owner: "fixture"}
 	p := model.Params{ID: strings.Repeat("ab", 32), Profile: "cmd", Size: model.Size{Cols: 160, Rows: 24}}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

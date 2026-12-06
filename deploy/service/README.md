@@ -12,7 +12,7 @@ docker compose -f deploy/service/compose.yaml up -d --build
 
 Compose mounts `./config.json` at `/config.json` in the container. Edit the file beside `compose.yaml` and restart the service after changes. The default relative state path resolves to `/data/reignhub.db` in the persistent volume. The image also includes this config for standalone Docker runs.
 
-HTTP listens on 26330/TCP. Expose discovery on 26331/UDP and TCP and native relay on 26332/UDP and TCP. Compose's `REIGNHUB_HTTP_PORT`, `REIGNHUB_TCP_PORT`, `REIGNHUB_UDP_PORT` and `REIGNHUB_NATIVE_PORT` change the **published Docker ports**. Set `REIGNHUB_NATIVE_UDP_PORT` and `REIGNHUB_NATIVE_TCP_PORT` when the public relay ports differ. Behind NAT or an HTTP proxy, set `services.stun.publicAddress` and `services.relay.native.publicAddress` to directly reachable advertised endpoints. Paired native clients obtain the public pin and scoped node credentials from `POST /p2p/v2/routes`. To deny a device access to this node, add its 32-character device ID to `services.relay.revokedDevices` in config.json. The running node rereads this list every two seconds and closes matching connections. Use HTTPS/WSS for public signaling.
+HTTP listens on 26330/TCP. Expose discovery on 26331/UDP and TCP and native relay on 26332/UDP and TCP. Compose's `REIGNHUB_HTTP_PORT`, `REIGNHUB_TCP_PORT`, `REIGNHUB_UDP_PORT` and `REIGNHUB_NATIVE_PORT` change the **published Docker ports**. Set `REIGNHUB_NATIVE_UDP_PORT` and `REIGNHUB_NATIVE_TCP_PORT` when the public relay ports differ. Behind NAT or an HTTP proxy, set `services.stun.publicAddress` and `services.relay.native.publicAddress` to directly reachable advertised endpoints. Paired native clients obtain the public pin and scoped node credentials from `POST /p2p/v3/routes`. To deny a device access to this node, add its 32-character device ID to `services.relay.revokedDevices` in config.json. The running node rereads this list every two seconds and closes matching connections. Use HTTPS/WSS for public signaling.
 
 After the first start, use the same config to print the secret node credential while the server is running or stopped. It contains the public TLS pin and the key used to authorize connections. Store it privately. Keeping the SQLite database preserves it across restarts.
 
@@ -43,7 +43,7 @@ Extract a release archive for Linux, macOS or Windows (amd64/arm64), verify its 
 # Windows: .\reignhub-server.exe
 ```
 
-The release binary embeds the optimized, chunked WASM console. Visit `/chat/`; `/` redirects there. Both Go and Worker self-hosted packages include only the control console; the official website/docs are published separately. Native clients use the service origin, e.g. `http://192.168.1.10:26330` for LAN testing. Browser cryptography/WebRTC needs HTTPS or localhost; remote/LAN browsers need an HTTPS endpoint. Check `/healthz` and `/p2p/v2/config`.
+The release binary embeds the optimized, chunked WASM console. Visit `/chat/`; `/` redirects there. Both Go and Worker self-hosted packages include only the control console; the official website/docs are published separately. Native clients use the service origin, e.g. `http://192.168.1.10:26330` for LAN testing. Browser cryptography/WebRTC needs HTTPS or localhost; remote/LAN browsers need an HTTPS endpoint. Check `/healthz` and `/p2p/v3/config`.
 
 Unix installation with curl and Python 3:
 
@@ -74,7 +74,7 @@ The supplied config starts all three services. Edit the file and restart the pro
 | --- | --- |
 | `control` | Device API, pairing, signaling and Web console on `:26330`. Set `listen`, `database`, `allowedOrigins`, `webDir` or `tls` as needed. |
 | `stun` | UDP and TCP on `:26331`. Set `listen` or `publicAddress` once to share them. Each of `udp` and `tcp` can override the shared address or set `enable: false`. |
-| `relay` | With local control, an empty group enables WebSocket plus native QUIC and TLS/TCP on `:26332`. Set `websocket` to false or set `native.enable` to false to disable a transport. With control disabled, the shared HTTP listener still serves `/p2p/v2/node` and `/healthz`. Proxy WSS upgrades to that listener (default port 26330). A standalone relay accepts an optional `database` path for its persistent identity. |
+| `relay` | With local control, an empty group enables WebSocket plus native QUIC and TLS/TCP on `:26332`. Set `websocket` to false or set `native.enable` to false to disable a transport. With control disabled, the shared HTTP listener still serves `/p2p/v3/node` and `/healthz`. Proxy WSS upgrades to that listener (default port 26330). A standalone relay accepts an optional `database` path for its persistent identity. |
 
 For UDP discovery alone use `{"services":{"control":{"enable":false},"stun":{"listen":"0.0.0.0:3478","tcp":{"enable":false}},"relay":{"enable":false}}}`. Listener addresses can specify a network interface, for example `127.0.0.1:26330` or `[::1]:26330`.
 

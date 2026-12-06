@@ -119,8 +119,8 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 	if e != nil || u.User != nil || u.Host == "" || u.Scheme != "wss" && !(u.Scheme == "ws" && CleartextAllowed(u.Hostname())) || ke != nil || len(rawKey) != 32 || len(p.Host) < 16 || p.Token == "" {
 		return nil, errors.New("无效或不安全的配对信息")
 	}
-	u.Path = "/p2p/v2/signal"
-	u.RawQuery = url.Values{"id": {p.Host}, "role": {"client"}, "idleSignal": {"1"}}.Encode()
+	u.Path = "/p2p/v3/signal"
+	u.RawQuery = url.Values{"id": {p.Host}, "role": {"client"}}.Encode()
 	connectivity.Report(ctx, "signal", "正在建立信令连接", connectivity.StageTimeout)
 	connectivity.Note(ctx, "signal-endpoint", "signal", "信令服务地址", u.Scheme+"://"+u.Host+u.Path, "info")
 	signalCtx, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
@@ -136,7 +136,7 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 		return nil, e
 	}
 	if welcome.AllowRelay && !p.directOnly {
-		u.Path = "/p2p/v2/relay"
+		u.Path = "/p2p/v3/relay"
 		q := u.Query()
 		q.Set("peer", c.id)
 		u.RawQuery = q.Encode()
@@ -380,7 +380,7 @@ func openSocketOnce(ctx context.Context, endpoint, token string) (*websocket.Con
 	}
 	ws.SetReadLimit(2 << 20)
 	_, raw, err := ws.Read(ctx)
-	if err == nil && (json.Unmarshal(raw, &f) != nil || f.Kind != "welcome" || f.Protocol != 2 || len(f.Peer) != 32) {
+	if err == nil && (json.Unmarshal(raw, &f) != nil || f.Kind != "welcome" || f.Protocol != 3 || len(f.Peer) != 32) {
 		err = errors.New("无效服务握手")
 	}
 	if err != nil {
@@ -722,7 +722,12 @@ func (c *Client) response(b []byte) {
 	pending := c.pending[id]
 	c.mu.Unlock()
 	if pending != nil && pending.ctx.Err() == nil {
-		pending.responses.Push(v, len(b))
+		sequence, _ := v["sequence"].(float64)
+		var seq uint32
+		if sequence >= 1 && sequence <= 1<<32-1 && float64(uint32(sequence)) == sequence {
+			seq = uint32(sequence)
+		}
+		pending.responses.PushSequence(v, len(b), seq)
 	}
 
 }

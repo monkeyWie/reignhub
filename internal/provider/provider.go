@@ -15,14 +15,9 @@ import (
 var ErrUnavailable = errors.New("provider unavailable")
 
 type Capabilities struct {
-	DirectoryBrowse  bool `json:"directoryBrowse,omitempty"`
 	ProjectCreate    bool `json:"projectCreate,omitempty"`
 	ProjectList      bool `json:"projectList,omitempty"`
 	ComposerSettings bool `json:"composerSettings,omitempty"`
-	// Terminal is supplied by the desktop host, independently of the Agent.
-	Terminal         bool `json:"terminal,omitempty"`
-	ProjectTerminal  bool `json:"projectTerminal,omitempty"`
-	TerminalProfiles bool `json:"terminalProfiles,omitempty"`
 	// SessionRemoval describes the implemented outcome: archive, detach or delete.
 	// Empty means the Provider does not support removing a session.
 	SessionRemoval     string `json:"sessionRemoval,omitempty"`
@@ -343,7 +338,6 @@ type Provider interface {
 	Approvals() []Approval
 	Decide(context.Context, string, Decision) error
 	// Expected contains the exact instances the user saw when confirming.
-	ConnectDesktop(context.Context, []Instance, bool) error
 }
 
 // SessionApprovalProvider refreshes requests that the Agent exposes through

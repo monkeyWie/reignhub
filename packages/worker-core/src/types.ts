@@ -4,11 +4,7 @@ export interface CoreEnv {
   DB: D1Database;
   ROOMS: DurableObjectNamespace;
   ALLOWED_ORIGINS?: string;
-  PUBLIC_STUN?: string;
   EXTERNAL_STUN?: string | string[];
-  SELF_STUN?: string;
-  TCP_STUN?: string;
-  STUN_SERVERS?: string | string[];
   PUBLIC_URL?: string;
   EXTERNAL_RELAYS?: string | { addresses: string[]; credential: string }[];
 }

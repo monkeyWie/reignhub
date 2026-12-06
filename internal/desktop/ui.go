@@ -19,26 +19,25 @@ import (
 )
 
 type window struct {
-	win                                           *mygo.Window
-	cfg                                           config.Config
-	key                                           string
-	local                                         control.Caller
-	page                                          int
-	providers                                     []provider.Status
-	network                                       control.NetworkStatus
-	providerID                                    string
-	busy, refreshing, confirm, advanced, showCode bool
-	error, notice                                 string
-	relayURL, relayToken, stun, pairing           string
-	qr                                            *ui.Bitmap
-	qrSize                                        float32
+	win                                 *mygo.Window
+	cfg                                 config.Config
+	key                                 string
+	local                               control.Caller
+	page                                int
+	providers                           []provider.Status
+	network                             control.NetworkStatus
+	refreshing, advanced, showCode      bool
+	error, notice                       string
+	relayURL, relayToken, stun, pairing string
+	qr                                  *ui.Bitmap
+	qrSize                              float32
 }
 
 func Run(c config.Config, key string, local control.Caller) error {
 	if fresh, err := config.Load(c.DataDir); err == nil {
 		c = fresh
 	}
-	a := &window{cfg: c, key: key, local: local, providerID: "codex", relayURL: c.RelayURL, relayToken: c.RelayToken, stun: strings.Join(c.STUN, ",")}
+	a := &window{cfg: c, key: key, local: local, relayURL: c.RelayURL, relayToken: c.RelayToken, stun: strings.Join(c.STUN, ",")}
 	a.updatePairing()
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "ReignHub · 主机", Width: 1040, Height: 800, Content: ui.View(a.view)})
@@ -98,9 +97,6 @@ func (a *window) view(c *ui.Context) {
 			} else {
 				ui.Text(c, a.notice).TextColor(t.TextMuted).Grow(1)
 			}
-			if a.busy {
-				ui.Text(c, "正在处理…").TextColor(t.Accent)
-			}
 			ui.Text(c, "MyGo native").FontSize(11).TextColor(t.TextMuted)
 		})
 	})
@@ -130,23 +126,7 @@ func (a *window) agents(c *ui.Context) {
 			if p.LastError != "" {
 				ui.Text(c, p.LastError).TextColor(t.Danger).FontSize(12)
 			}
-			if p.Capabilities.Desktop && p.DesktopClients == 0 && p.State != "unsupported" {
-				if a.confirm && a.providerID == p.ID {
-					ui.Text(c, "接入会请求正在运行的 App 正常退出并重新打开。请先处理运行中的任务。").FontSize(13)
-					ui.Row(c).Gap(10).Children(func() {
-						if ui.PrimaryButton(c, "确认接入").Disabled(a.busy).Clicked() {
-							a.confirm = false
-							a.connectDesktop(p)
-						}
-						if ui.Button(c, "取消").Clicked() {
-							a.confirm = false
-						}
-					})
-				} else if ui.Button(c, "接入官方 App").Disabled(a.busy || !p.Installed || p.State == "unavailable").Clicked() {
-					a.providerID = p.ID
-					a.confirm = true
-				}
-			}
+
 		})
 	}
 	ui.Text(c, "已连接的客户端").Bold().FontSize(18)
@@ -319,7 +299,7 @@ func split(s string) []string {
 	return out
 }
 func (a *window) refresh() {
-	if a.refreshing || a.busy {
+	if a.refreshing {
 		return
 	}
 	a.refreshing = true
@@ -340,24 +320,6 @@ func (a *window) refresh() {
 			}
 			a.providers = statuses
 			a.network = network
-		})
-	}()
-}
-func (a *window) connectDesktop(p provider.Status) {
-	a.busy = true
-	a.error = ""
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		defer cancel()
-		err := a.local.Call(ctx, control.Request{Method: "connectDesktop", Provider: p.ID, Expected: p.Instances, ConfirmRestart: true}, nil)
-		a.win.Update(func() {
-			a.busy = false
-			if err != nil {
-				a.error = err.Error()
-				return
-			}
-			a.notice = "Agent 接入已完成"
-			a.refresh()
 		})
 	}()
 }

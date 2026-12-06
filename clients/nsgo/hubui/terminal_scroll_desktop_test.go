@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/control"
-	"github.com/monkeyWie/reignhub/internal/provider"
 	model "github.com/monkeyWie/reignhub/internal/terminal"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -155,10 +154,11 @@ func TestTerminalTabRestoresScrollPosition(t *testing.T) {
 		return terminalScrollFixture{&terminalUITestEngine{dirty: true, input: history.String(), done: make(chan struct{})}}, nil
 	})
 	t.Cleanup(func() { _ = manager.Close() })
-	dispatcher := &control.Dispatcher{Terminals: manager, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
+	dispatcher := &control.Dispatcher{Terminals: manager}
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
-		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
+		s.device()["terminal"] = true
+		s.selected["cwd"] = t.TempDir()
 		s.api = &terminalUITestAPI{s.api, dispatcher}
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1100, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))

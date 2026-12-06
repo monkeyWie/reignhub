@@ -128,7 +128,7 @@ func Start(c Config) (_ *Runtime, err error) {
 func handler(c Config, directory *deviceservice.Server, web http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.URL.Path == "/p2p/v2/node" {
+		if r.URL.Path == "/p2p/v3/node" {
 			if !c.WebSocket {
 				http.NotFound(w, r)
 				return
@@ -153,7 +153,7 @@ func handler(c Config, directory *deviceservice.Server, web http.Handler) http.H
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = io.WriteString(w, `{"deployment":"self-hosted","account":null,"providers":[],"plans":[]}`)
 		case strings.HasPrefix(r.URL.Path, "/p2p/"):
-			if r.URL.Path == "/p2p/v2/relay" && !c.WebSocket {
+			if r.URL.Path == "/p2p/v3/relay" && !c.WebSocket {
 				http.NotFound(w, r)
 				return
 			}

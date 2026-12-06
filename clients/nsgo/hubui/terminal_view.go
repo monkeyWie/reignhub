@@ -42,22 +42,12 @@ func (s *State) terminalDirectory() string {
 }
 
 func (s *State) currentTerminalRoute() terminalRoute {
-	if flag(s.device(), "terminal") {
-		return terminalRoute{target: s.target, cwd: s.terminalDirectory()}
-	}
-	if d := s.projectDraft(s.selected); d != nil {
-		return terminalRoute{target: d.Target, provider: d.Agent, draft: d.ID, cwd: d.Path}
-	}
-	return terminalRoute{target: s.target, provider: str(s.selected, "providerId"), session: str(s.selected, "id")}
+	return terminalRoute{target: s.target, cwd: s.terminalDirectory()}
 }
 
 func (s *State) terminalCapability(name string) bool {
 	s.read()
-	host := s.device()
-	if flag(host, "terminal") {
-		return flag(host, name) && s.terminalDirectory() != ""
-	}
-	return s.agentCapability(name)
+	return flag(s.device(), name) && s.terminalDirectory() != ""
 }
 
 func (s *State) canToggleTerminal() bool {
@@ -221,15 +211,6 @@ func (s *State) closeTerminal(p *terminalPanel, tab *terminalTab, reopen bool) {
 
 func (route terminalRoute) request(ctx context.Context, api API, method string, params Object) (any, error) {
 	request := Object{"method": method, "params": params}
-	if route.provider != "" {
-		request["provider"] = route.provider
-	}
-	if route.session != "" {
-		request["session"] = route.session
-	}
-	if route.draft != "" {
-		params["draftId"] = route.draft
-	}
 	return api.Call(ctx, "client.call", nil, route.target, request)
 }
 

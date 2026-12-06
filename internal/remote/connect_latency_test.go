@@ -37,7 +37,7 @@ func TestDirectConnectDoesNotWaitForRelayOrAgentDiscovery(t *testing.T) {
 			releaseRelay := make(chan struct{})
 			var relayRequests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/p2p/v2/relay" {
+				if r.URL.Path == "/p2p/v3/relay" {
 					relayRequests.Add(1)
 					select {
 					case <-releaseRelay:

@@ -279,7 +279,7 @@ func TestACPSubprocessLifecycle(t *testing.T) {
 	if err = p.Decide(ctx, a.ID, provider.Decision{Decision: "invented"}); err == nil {
 		t.Fatal("accepted an option the Agent did not offer")
 	}
-	if err = p.Decide(ctx, a.ID, provider.Decision{Decision: "accept"}); err != nil {
+	if err = p.Decide(ctx, a.ID, provider.Decision{Decision: "once"}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { tr, _ := p.Transcript(ctx, s.ID, ""); return tr.Session.Status == "completed" })

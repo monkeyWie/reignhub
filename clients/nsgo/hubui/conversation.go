@@ -295,7 +295,8 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 		}
 		return list
 	})
-	timelineChildren := []core.Node{messageList, s.emptyTranscript(cx), s.syncIndicator(cx), core.Show{When: func() bool { return !s.narrowLayout() }, Then: func(cx *core.Scope) core.Node { return s.messageNavigation(cx, rows, viewport, navigate) }}, core.Show{When: func() bool { s.read(); return !editingQuestion.Get() && (s.reading != nil || !anchor.atBottom.Get()) }, Then: func(cx *core.Scope) core.Node {
+	timelineChildren := []core.Node{messageList, s.emptyTranscript(cx), s.syncIndicator(cx), core.Show{When: func() bool { return !s.narrowLayout() }, Then: func(cx *core.Scope) core.Node { return s.messageNavigation(cx, rows, viewport, navigate) }}}
+	floatingActions := []core.Node{core.Show{When: func() bool { s.read(); return s.reading != nil || !anchor.atBottom.Get() }, Then: func(cx *core.Scope) core.Node {
 		v := button(cx, "jump-to-latest", "", lucide.ArrowDown, "outline", func() { s.latestPage(); anchor.jumpToLatest() }).(core.View)
 		outline := v.StyleFunc
 		v.StyleFunc = func() core.Style {
@@ -312,13 +313,21 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 		if !cx.Env().Desktop() {
 			v.Style.Width, v.Style.Height, v.Style.MinHeight, v.Style.CornerRadius = core.Pt(44), core.Pt(44), core.Pt(44), 22
 		}
-		return core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Bottom: core.Pt(12), Left: core.Pt(0), Right: core.Pt(0), AlignItems: core.AlignCenter}, Children: []core.Node{v}}
-	}}}
+		return v
+	}}, s.changeChip(cx)}
+	timelineChildren = append(timelineChildren, core.View{PointerEvents: core.PointerEventsBoxNone,
+		Style: core.Style{Position: core.Absolute, Bottom: core.Pt(8), Left: core.Pt(0), Right: core.Pt(0), AlignItems: core.AlignCenter, Gap: 6},
+		StyleFunc: func() core.Style {
+			if editingQuestion.Get() {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{}
+		}, Children: floatingActions})
 	if floatingHeader {
 		timelineChildren = append(timelineChildren, s.compactConversationHeader(cx, narrow))
 	}
 	children = append(children, core.View{TestID: "timeline", Style: fill, Children: timelineChildren})
-	var composer core.Node = core.View{Children: []core.Node{s.changeChip(cx, s.latestChanges), s.composer(cx)}}
+	composer := s.composer(cx)
 	if isMobile(cx) {
 		composer = core.View{StyleFunc: func() core.Style {
 			if editingQuestion.Get() {
@@ -337,23 +346,24 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 	}, Children: []core.Node{s.withTerminal(cx, s.attachmentDropArea(cx, children))}}
 }
 
+func floatingPillSurface(cx *core.Scope) core.Style {
+	if conversationGlass(cx) {
+		return core.Style{GlassEffect: core.GlassRegular}
+	}
+	c := palette(cx)
+	if cx.Env().IncreaseContrast() {
+		return core.Style{Background: c.elevated, BorderWidth: 1, BorderColor: c.mutedText}
+	}
+	return core.Style{Background: c.muted.Faded(.78), BackdropFilters: []core.Filter{core.Blur(10)},
+		BorderWidth: 1, BorderColor: c.border.Faded(.46), Shadows: []core.BoxShadow{{Offset: core.Point{Y: 1}, Blur: 5, Color: core.RGB(0).Faded(.06)}}}
+}
+
 // The narrow-layout toolbar floats over the recycled list. Only the beginning of the
 // history has an inset, so scrolled messages pass beneath the fading backdrop.
 func (s *State) compactConversationHeader(cx *core.Scope, menu bool) core.Node {
 	actionsOpen := core.NewSignal(cx, false)
-	pillSurface := func() core.Style {
-		if conversationGlass(cx) {
-			return core.Style{GlassEffect: core.GlassRegular}
-		}
-		c := palette(cx)
-		if cx.Env().IncreaseContrast() {
-			return core.Style{Background: c.elevated, BorderWidth: 1, BorderColor: c.mutedText}
-		}
-		return core.Style{Background: c.muted.Faded(.78), BackdropFilters: []core.Filter{core.Blur(10)},
-			BorderWidth: 1, BorderColor: c.border.Faded(.46), Shadows: []core.BoxShadow{{Offset: core.Point{Y: 1}, Blur: 5, Color: core.RGB(0).Faded(.06)}}}
-	}
 	pill := func(children ...core.Node) core.View {
-		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Height: core.Pt(compactHeaderPillHeight), CornerRadius: 26, FlexShrink: 0, Padding: core.Symmetric(0, 4)}, StyleFunc: pillSurface, Children: children}
+		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Height: core.Pt(compactHeaderPillHeight), CornerRadius: 26, FlexShrink: 0, Padding: core.Symmetric(0, 4)}, StyleFunc: func() core.Style { return floatingPillSurface(cx) }, Children: children}
 	}
 	buttons := []core.Node{}
 	if menu {
@@ -364,13 +374,13 @@ func (s *State) compactConversationHeader(cx *core.Scope, menu bool) core.Node {
 		if actionsOpen.Get() {
 			return core.Style{}
 		}
-		return pillSurface()
+		return floatingPillSurface(cx)
 	}
 	buttons = append(buttons, core.View{TestID: "conversation-title-pill", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Height: core.Pt(compactHeaderPillHeight), CornerRadius: 26, JustifyContent: core.JustifyCenter, Padding: core.Symmetric(6, 16), Gap: 2}, StyleFunc: func() core.Style {
 		if actionsOpen.Get() {
 			return core.Style{Opacity: core.Alpha(0)}
 		}
-		return pillSurface()
+		return floatingPillSurface(cx)
 	}, Children: []core.Node{
 		singleLine(cx, func() string { s.read(); return str(s.selected, "title") }, 14, false),
 		singleLine(cx, func() string {
@@ -445,9 +455,6 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 	if m.Role == "compaction" {
 		icon := core.Icon{SVG: lucide.FoldVertical(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }}
 		return core.View{TestID: "message-" + m.ID, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(8, 0)}, Children: []core.Node{icon, label(cx, locales.For(cx).ContextCompacted(), 13, true)}}
-	}
-	if m.Role == "changes" {
-		return s.changeChip(cx, func() turnChanges { return get().Changes })
 	}
 	if m.Role == "work" {
 		return s.workSummary(cx, get)

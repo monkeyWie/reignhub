@@ -212,7 +212,7 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 		}
 		if req.Method == "peer.select" {
 			var generation uint64
-			response := control.Response{ID: req.ID, Result: json.RawMessage(`{}`)}
+			response := control.Response{ID: req.ID, Sequence: 1, Result: json.RawMessage(`{}`)}
 			if json.Unmarshal(req.Params, &generation) != nil || !opts.status.selectPath(peer, generation) {
 				response.Error = "连接路径已被替换"
 			}
@@ -246,7 +246,7 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 		}
 		busy := func() {
 			stop()
-			encoded, _ := json.Marshal(control.Response{ID: req.ID, Code: "HOST_BUSY", Error: "设备读取繁忙，请稍后重试"})
+			encoded, _ := json.Marshal(control.Response{ID: req.ID, Sequence: 1, Code: "HOST_BUSY", Error: "设备读取繁忙，请稍后重试"})
 			go peer.sendContext(peer.ctx, req.ID, encoded)
 		}
 		if !watch {
@@ -290,10 +290,7 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 					if err != nil {
 						return err
 					}
-					fragmentResponse := control.Response{ID: originalID, Partial: true, Result: raw}
-					if peer.native.negotiated.Load() {
-						fragmentResponse.Sequence = partsSent + 1
-					}
+					fragmentResponse := control.Response{ID: originalID, Partial: true, Result: raw, Sequence: partsSent + 1}
 					encoded, err := json.Marshal(fragmentResponse)
 					if err != nil {
 						return err
@@ -324,9 +321,6 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 				result = d.HandleRemote(callCtx, req)
 			}
 			if partsSent > 0 && result.Error == "" {
-				if peer.native.negotiated.Load() {
-					result.Sequence = partsSent + 1
-				}
 				var metadata provider.Transcript
 				if json.Unmarshal(result.Result, &metadata) == nil {
 					metadata.Turns = nil
@@ -342,9 +336,10 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 			if err := peer.authorize(hostID, deviceID, req); err != nil {
 				result = authorizationFailure(originalID, err)
 			}
+			result.Sequence = partsSent + 1
 			encoded, _ := json.Marshal(result)
 			if len(encoded) > 16<<20 {
-				encoded, _ = json.Marshal(control.Response{ID: originalID, Error: "响应超过 16 MiB，请缩小查询范围"})
+				encoded, _ = json.Marshal(control.Response{ID: originalID, Sequence: partsSent + 1, Error: "响应超过 16 MiB，请缩小查询范围"})
 			}
 			_ = peer.sendContext(callCtx, originalID, encoded)
 		}()

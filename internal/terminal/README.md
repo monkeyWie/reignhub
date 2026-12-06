@@ -16,8 +16,7 @@ terminal and profile capabilities independently of its installed Agents.
 The controller supplies an absolute directory when opening a shell. The host
 checks that the directory exists. The chat panel gets this path from the selected
 project or conversation. Opening, attaching and operating the terminal work
-without a transcript or an enabled Agent. For compatibility, a legacy request
-keeps its Provider and conversation or draft scope for the lifetime of the tab.
+without a transcript or an enabled Agent.
 Each tab starts an independent interactive shell in that directory. The host owns executable paths, arguments and
 environment. Commands inherit the host environment and the variables exported
 by the interactive shell. On macOS, both the default shell and selected standard
@@ -103,14 +102,13 @@ persisted `RemoteTerminalEnabled` setting, which defaults to true when absent. A
 `host.terminal.enabled` changes it. Permission is checked before dispatch and
 again before a successful response, including an in-flight read. Revocation
 blocks further access but does not kill a running command; application shutdown
-still cleans it up. Legacy requests additionally check the selected Provider on every operation.
+still cleans it up.
 
 The UI retries transient attachment failures up to five connection attempts with
 bounded backoff; it does not automatically repeat creation or input. Definite
 permission, missing-terminal, replaced-attachment and expired-grant failures stop
 retrying. Reconnect attaches to the existing process. An exited/missing terminal
-offers explicit reopen with a new ID after confirming termination. An old host
-without the capability shows an update hint instead of opening a local shell.
+offers explicit reopen with a new ID after confirming termination. A host without terminal support shows an update hint instead of opening a local shell.
 
 ## Verification
 

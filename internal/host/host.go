@@ -415,7 +415,7 @@ func (m *Manager) syncDirectory(ctx context.Context) error {
 		AccountPeers []accountPeer
 		Pending      []deviceservice.Pair
 	}
-	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v2/host/directory", map[string]string{"name": i.Name}, &snapshot); err != nil {
+	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v3/host/directory", map[string]string{"name": i.Name}, &snapshot); err != nil {
 		return err
 	}
 	err := m.syncAccountPeers(ctx, i, rev, snapshot.AccountPeers)
@@ -514,7 +514,7 @@ func (m *Manager) respond(ctx context.Context, id string, allow bool) error {
 			return e
 		}
 	}
-	if e := device.Post(ctx, i.Service, i.Token, "/p2p/v2/pairings/respond", map[string]any{"id": id, "allow": allow, "reply": reply}, nil); e != nil {
+	if e := device.Post(ctx, i.Service, i.Token, "/p2p/v3/pairings/respond", map[string]any{"id": id, "allow": allow, "reply": reply}, nil); e != nil {
 		return e
 	}
 	m.mu.Lock()
@@ -600,7 +600,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		}
 		m.cfg.Agents[edit.ID] = edit.Agent
 		return map[string]bool{"restartRequired": true}, m.cfg.Save()
-	case "host.account.start", "host.account.poll", "host.account.password", "host.account.send", "host.account.verify", "host.account.status", "host.account.watch", "host.account.devices", "host.account.logout":
+	case "host.account.start", "host.account.poll", "host.account.password", "host.account.send", "host.account.verify", "host.account.status", "host.account.watch", "host.account.logout":
 		m.mu.Lock()
 		i := m.state.Identity
 		m.mu.Unlock()
@@ -614,7 +614,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 			return nil, fmt.Errorf("设备服务地址已变更，请重新登录")
 		}
 		out, err := device.AccountAction(ctx, i.Service, i.Token, strings.TrimPrefix(r.Method, "host.account."), params)
-		if err == nil && (r.Method == "host.account.devices" || r.Method == "host.account.status" && out["devices"] != nil) {
+		if err == nil && r.Method == "host.account.status" {
 			out["self"], out["service"] = i.ID, i.Service
 		}
 		return out, err
@@ -736,16 +736,10 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 			m.mu.Unlock()
 		}
 		return nil, nil
-	case "host.enable", "host.activate":
+	case "host.enable":
 		p := m.d.Providers[in.Provider]
 		if p == nil {
 			return nil, fmt.Errorf("未知 Agent")
-		}
-		if r.Method == "host.activate" && in.Provider == "codex-app" {
-			if !m.agentEnabled(in.Provider) {
-				return nil, fmt.Errorf("此 Agent 已在本机关闭")
-			}
-			return nil, p.ConnectDesktop(ctx, r.Expected, r.ConfirmRestart)
 		}
 		m.activation.Lock()
 		defer m.activation.Unlock()
@@ -754,9 +748,6 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		}
 		if err := m.setAgentEnabled(in.Provider, true); err != nil {
 			return nil, err
-		}
-		if r.Method == "host.activate" {
-			return nil, p.ConnectDesktop(ctx, r.Expected, r.ConfirmRestart)
 		}
 		return nil, nil
 	default:
@@ -889,7 +880,7 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 		for ctx.Err() == nil {
 			if !pushed {
 				routes = relay.Routes{}
-				err = device.Post(ctx, i.Service, i.Token, "/p2p/v2/routes", map[string]string{"host": i.ID}, &routes)
+				err = device.Post(ctx, i.Service, i.Token, "/p2p/v3/routes", map[string]string{"host": i.ID}, &routes)
 			}
 			pushed = false
 			if err == nil && ctx.Err() == nil {
@@ -940,7 +931,7 @@ func (m *Manager) directAddresses(i device.Identity) []nativepath.Endpoint {
 }
 
 func (m *Manager) notifyRevocation(ctx context.Context, i device.Identity, g Grant) error {
-	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v2/pairings/revoke", map[string]string{"client": g.Client, "pairing": g.Pairing}, nil); err != nil {
+	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v3/pairings/revoke", map[string]string{"client": g.Client, "pairing": g.Pairing}, nil); err != nil {
 		return err
 	}
 	m.mu.Lock()

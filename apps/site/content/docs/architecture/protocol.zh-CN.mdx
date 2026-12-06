@@ -1,15 +1,15 @@
 ---
 title: 协议与扩展边界
-description: 连接层统一使用 /p2p/v2/，Provider 保留 Agent 原生协议。
+description: 连接层统一使用 /p2p/v3/，Provider 保留 Agent 原生协议。
 ---
 
 ## 公共连接入口
 
 | 入口          | 职责                             |
 | ------------- | -------------------------------- |
-| `/p2p/v2/config` | 服务能力、签名身份与可选探测入口 |
-| `/p2p/v2/signal` | 握手与直连信令                   |
-| `/p2p/v2/relay`  | 端到端加密的业务帧               |
+| `/p2p/v3/config` | 服务能力、签名身份与可选探测入口 |
+| `/p2p/v3/signal` | 握手与直连信令                   |
+| `/p2p/v3/relay`  | 端到端加密的业务帧               |
 | `/healthz`    | 服务健康检查                     |
 
 完整请求类型和设备注册、配对 API 请以仓库 [`packages/protocol`](https://github.com/monkeyWie/reignhub/tree/main/packages/protocol) 以及 [`docs/platform/protocol.md`](https://github.com/monkeyWie/reignhub/blob/main/docs/platform/protocol.md) 为准。

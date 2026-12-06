@@ -54,7 +54,7 @@ func (d *demoAPI) Call(ctx context.Context, method string, p Object, target stri
 		}
 	}()
 	switch method {
-	case "host.bootstrap", "host.configure", "host.password", "host.respond", "host.revoke", "host.enable", "host.activate", "client.disconnect", "client.forget", "client.checkConnection":
+	case "host.bootstrap", "host.configure", "host.password", "host.respond", "host.revoke", "host.enable", "client.disconnect", "client.forget", "client.checkConnection":
 		return nil, nil
 	case "host.info":
 		return Object{"name": "我的 MacBook Pro", "connectionId": "266556", "deviceId": "demo-local", "serviceUrl": DefaultService, "status": "在线", "passwordEnabled": true, "pending": []Object{}, "grants": []Object{}, "qr": Object{"service": DefaultService, "connectionId": "266556", "public": "demo"}}, nil

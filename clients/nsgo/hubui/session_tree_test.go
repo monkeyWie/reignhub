@@ -304,13 +304,11 @@ func TestSidebarPreferencesPersistAndLiveStatusUpdates(t *testing.T) {
 			s.togglePinned(ss)
 			s.projectSort = sortOldestCreated
 			s.setGrouping(groupAgent)
-			s.collapsed["section:all"] = true
-			s.collapsed["section:recent"] = true
-			s.collapsed["section:pinned"] = true
+			s.collapsed["project:docs"] = true
 			s.sidebarHidden.Set(true)
 			s.saveSidebarPreferences()
 			next := newState(cx, newDemoAPI())
-			if next.projectSort != sortOldestCreated || next.grouping != groupAgent || next.pinned[sessionIdentity(ss)] == 0 || next.collapsed["section:all"] {
+			if next.projectSort != sortOldestCreated || next.grouping != groupAgent || next.pinned[sessionIdentity(ss)] == 0 || !next.collapsed["project:docs"] {
 				t.Error("preferences not restored")
 			}
 			if !next.sidebarHidden.GetUntracked() {
@@ -404,11 +402,11 @@ func TestFlatListAndGroupedViewsSharePins(t *testing.T) {
 	}
 }
 
-func TestListViewPreferenceMigration(t *testing.T) {
+func TestListViewPreference(t *testing.T) {
 	startRenderedView(t, func(cx *core.Scope) core.Node {
 		for _, tc := range []struct{ stored, want string }{
 			{`{"grouping":"project","pinned":{"x":2}}`, groupFlat},
-			{`{"grouping":"device","pinned":{"x":2}}`, groupDevice},
+			{`{"view":"device","pinned":{"x":2}}`, groupDevice},
 			{`{"view":"project","pinned":{"x":2}}`, groupProject},
 		} {
 			if err := cx.Storage().SetItem("session-sidebar", tc.stored); err != nil {
@@ -416,7 +414,7 @@ func TestListViewPreferenceMigration(t *testing.T) {
 			}
 			s := newState(cx, newDemoAPI())
 			if s.grouping != tc.want || s.pinned["x"] != 2 {
-				t.Fatal("lost migrated preference", tc.stored, s.grouping)
+				t.Fatal("unexpected list preference", tc.stored, s.grouping)
 			}
 		}
 		return core.View{}

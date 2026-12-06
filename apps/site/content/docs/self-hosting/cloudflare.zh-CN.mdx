@@ -35,7 +35,7 @@ pnpm run deploy
 
 ```sh
 curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/healthz
-curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/p2p/v2/config
+curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/p2p/v3/config
 ```
 
 健康检查应返回成功；配置端点应包含这套服务的连接能力和签名身份。打开同源 `/chat` 页面，再把 Worker 根地址填入原生客户端。

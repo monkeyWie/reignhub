@@ -4,7 +4,7 @@
 
 Read the owning reference and implementation before editing. Follow the whole path from user input through callers, state and side effects. Fix sibling occurrences of the same defect, and recheck consumers when changing a predicate, breakpoint, ordering rule or async step. Avoid unrelated refactors and speculative frameworks.
 
-Keep rules in their owning reference; comments explain reasons and constraints. Engineering documents and instructions use English. Public product copy retains its supported translations. Do not add compatibility layers for abandoned internal-testing protocols or caches; preserve identities, keys and user choices.
+Keep rules in their owning reference. Comments explain reasons and constraints. Engineering documents and instructions use English. Public product copy retains its supported translations. Apply the [pre-release compatibility policy](../../AGENTS.md#global-rules) when changing contracts. Protect identities, keys and user choices.
 
 ## Go
 

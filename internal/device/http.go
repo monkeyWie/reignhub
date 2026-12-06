@@ -14,10 +14,6 @@ import (
 	"strings"
 )
 
-// AllowLANHTTP is retained for older build scripts. HTTP/WS are now supported
-// for both IP and domain deployments; the user chooses HTTP or HTTPS explicitly.
-var AllowLANHTTP = "false"
-
 // Network permits controller candidate discovery to fall back to public STUN.
 // Hosts use HostNetwork because their authorization identity is mandatory.
 func Network(ctx context.Context, service string) connectivity.Policy {
@@ -33,7 +29,7 @@ func fetchNetwork(ctx context.Context, service string) (connectivity.Policy, err
 	ctx, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
 	defer cancel()
 	var policy connectivity.Policy
-	err := Post(ctx, service, "", "/p2p/v2/config", map[string]any{}, &policy)
+	err := Post(ctx, service, "", "/p2p/v3/config", map[string]any{}, &policy)
 	return policy, err
 }
 
@@ -109,7 +105,7 @@ func Post(ctx context.Context, service, token, path string, in, out any) error {
 }
 func Register(ctx context.Context, service string, i Identity, host bool) (Identity, error) {
 	var r struct{ ID, ConnectionID, Token string }
-	e := Post(ctx, service, "", "/p2p/v2/devices/register", map[string]any{"name": i.Name, "public": i.Public, "isHost": host}, &r)
+	e := Post(ctx, service, "", "/p2p/v3/devices/register", map[string]any{"name": i.Name, "public": i.Public, "isHost": host}, &r)
 	ReportService(ctx, e)
 	if e != nil {
 		return i, e

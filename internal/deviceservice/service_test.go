@@ -61,7 +61,7 @@ func TestIdentityAndDeviceRouteIsolation(t *testing.T) {
 			t.Fatalf("removed %s accepted or failed unexpectedly: %v", path, err)
 		}
 	}
-	if err := device.Post(ctx, server.URL, client.Token, "/p2p/v2/host/directory", map[string]string{}, nil); !errors.As(err, &status) || status.StatusCode != http.StatusForbidden {
+	if err := device.Post(ctx, server.URL, client.Token, "/p2p/v3/host/directory", map[string]string{}, nil); !errors.As(err, &status) || status.StatusCode != http.StatusForbidden {
 		t.Fatalf("controller directory access: %v", err)
 	}
 	disk, _ := os.ReadFile(path)
@@ -73,7 +73,7 @@ func TestIdentityAndDeviceRouteIsolation(t *testing.T) {
 		t.Fatal("service identity not durable", e)
 	}
 	dial := func(i device.Identity, host, role string) (*websocket.Conn, error) {
-		ws, _, e := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v2/signal?id="+host+"&role="+role, &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer " + i.Token}}})
+		ws, _, e := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v3/signal?id="+host+"&role="+role, &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer " + i.Token}}})
 		return ws, e
 	}
 	if ws, e := dial(client, h1.ID, "client"); e == nil {
@@ -119,7 +119,7 @@ func TestIdentityAndDeviceRouteIsolation(t *testing.T) {
 	if e != nil || !strings.Contains(string(raw), client.ID) || strings.Contains(string(raw), "forged") {
 		t.Fatalf("untrusted identity forwarded: %s %v", raw, e)
 	}
-	if e = device.Post(ctx, server.URL, h2.Token, "/p2p/v2/pairings/revoke", map[string]string{"client": client.ID}, nil); e != nil {
+	if e = device.Post(ctx, server.URL, h2.Token, "/p2p/v3/pairings/revoke", map[string]string{"client": client.ID}, nil); e != nil {
 		t.Fatal(e)
 	}
 	var grant DeviceGrant
@@ -127,7 +127,7 @@ func TestIdentityAndDeviceRouteIsolation(t *testing.T) {
 	if !still {
 		t.Fatal("another host revoked grant")
 	}
-	if e = device.Post(ctx, server.URL, h1.Token, "/p2p/v2/pairings/revoke", map[string]string{"client": client.ID}, nil); e != nil {
+	if e = device.Post(ctx, server.URL, h1.Token, "/p2p/v3/pairings/revoke", map[string]string{"client": client.ID}, nil); e != nil {
 		t.Fatal(e)
 	}
 	if _, _, e = clientWS.Read(ctx); e == nil {

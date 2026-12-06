@@ -24,7 +24,6 @@ interface SocketState {
   peer: string;
   generation: string;
   closed: boolean;
-  hostPlans?: boolean;
   idleSignal?: boolean;
   directoryRevision?: string;
   holder?: string;
@@ -348,15 +347,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
             role === "host" ? peer : this.state(currentHost!)!.generation,
           closed: false,
           directoryRevision: decision.directoryRevision,
-          idleSignal:
-            !decision.limits.allowRelay &&
-            (role === "host"
-              ? url.searchParams.get("hostPlans") === "1"
-              : !!currentHost &&
-                !!this.state(currentHost)?.hostPlans &&
-                url.searchParams.get("idleSignal") === "1"),
-          hostPlans:
-            role === "host" && url.searchParams.get("hostPlans") === "1",
+          idleSignal: !decision.limits.allowRelay,
           grant: grant.ticket,
           expires: grant.expires,
           allowRelay: decision.limits.allowRelay,
@@ -463,7 +454,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
         ws.serializeAttachment(state);
         this.send(ws, {
           kind: "lease",
-          ...(state.hostPlans
+          ...(state.role === "host"
             ? {
                 routePlan:
                   decision.limits.allowRelay &&

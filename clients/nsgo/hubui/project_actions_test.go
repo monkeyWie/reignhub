@@ -434,7 +434,7 @@ type folderPickerAPI struct {
 }
 
 func (f *folderPickerAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
-	if method == "client.call" && str(r, "provider") == "pi" && target == "remote" {
+	if method == "client.call" && str(r, "provider") == "codex-app" && target == "remote" {
 		const home = "/fixture/home"
 		opts := object(r["params"])
 		path := str(opts, "path")
@@ -466,7 +466,6 @@ func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
 	f := &folderPickerAPI{projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 1)}}
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
-		object(s.workspaces["remote"].providers[1]["capabilities"])["directoryBrowse"] = true
 		s.api = f
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1024, 800), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))

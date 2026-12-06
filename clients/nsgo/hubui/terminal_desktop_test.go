@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/control"
-	"github.com/monkeyWie/reignhub/internal/provider"
 	model "github.com/monkeyWie/reignhub/internal/terminal"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -64,11 +63,12 @@ func TestTerminalPanelTransientReconnect(t *testing.T) {
 	var starts atomic.Int32
 	m := model.New(context.Background(), func(context.Context, string, model.Size, string) (model.Engine, error) { starts.Add(1); return e, nil })
 	t.Cleanup(func() { _ = m.Close() })
-	d := &control.Dispatcher{Terminals: m, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
+	d := &control.Dispatcher{Terminals: m}
 	var api *terminalUIFaultAPI
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
-		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
+		s.device()["terminal"] = true
+		s.selected["cwd"] = t.TempDir()
 		api = &terminalUIFaultAPI{API: &terminalUITestAPI{s.api, d}}
 		s.api = api
 		return s.workspaceView(cx)
@@ -137,11 +137,12 @@ func TestTerminalCloseRecoversLostAcknowledgement(t *testing.T) {
 	engine := &terminalUITestEngine{dirty: true, done: make(chan struct{})}
 	manager := model.New(context.Background(), func(context.Context, string, model.Size, string) (model.Engine, error) { return engine, nil })
 	t.Cleanup(func() { _ = manager.Close() })
-	dispatcher := &control.Dispatcher{Terminals: manager, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
+	dispatcher := &control.Dispatcher{Terminals: manager}
 	var api *terminalUIFaultAPI
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
-		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
+		s.device()["terminal"] = true
+		s.selected["cwd"] = t.TempDir()
 		api = &terminalUIFaultAPI{API: &terminalUITestAPI{s.api, dispatcher}, loseClose: true}
 		s.api = api
 		return s.workspaceView(cx)
@@ -174,18 +175,6 @@ func (e *terminalUITestEngine) Send(b []byte) {
 func (e *terminalUITestEngine) Done() <-chan struct{} { return e.done }
 func (e *terminalUITestEngine) ExitCode() int         { return 0 }
 func (e *terminalUITestEngine) Close() error          { e.once.Do(func() { close(e.done) }); return nil }
-
-type terminalUITestProvider struct {
-	provider.Provider
-	dir string
-}
-
-func (p terminalUITestProvider) Transcript(_ context.Context, id, _ string) (provider.Transcript, error) {
-	return provider.Transcript{Session: provider.Session{ID: id, CWD: p.dir}}, nil
-}
-func (p terminalUITestProvider) Status(context.Context) provider.Status {
-	return provider.Status{State: "ready", Capabilities: provider.Capabilities{Create: true}}
-}
 
 func TestDraftTerminalSurvivesAgentBinding(t *testing.T) {
 	dir := t.TempDir()
@@ -277,11 +266,12 @@ func TestTerminalPanelLifecycleAndShortcut(t *testing.T) {
 		return nextEngine, nil
 	})
 	t.Cleanup(func() { _ = manager.Close() })
-	d := &control.Dispatcher{Terminals: manager, RemoteTerminalAllowed: func() bool { return true }, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
+	d := &control.Dispatcher{Terminals: manager, RemoteTerminalAllowed: func() bool { return true }}
 	var s *State
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
-		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
+		s.device()["terminal"] = true
+		s.selected["cwd"] = t.TempDir()
 		s.api = &terminalUITestAPI{s.api, d}
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1200, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
@@ -506,11 +496,13 @@ func TestTerminalDefaultWhileDiscoveringOneShell(t *testing.T) {
 		return &terminalUITestEngine{dirty: true, done: make(chan struct{})}, nil
 	})
 	t.Cleanup(func() { _ = manager.Close() })
-	dispatcher := &control.Dispatcher{Terminals: manager, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
+	dispatcher := &control.Dispatcher{Terminals: manager}
 	allow := make(chan struct{})
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
-		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true, "terminalProfiles": true}}}
+		s.device()["terminal"] = true
+		s.selected["cwd"] = t.TempDir()
+		s.device()["terminalProfiles"] = true
 		s.api = &terminalProfileFixture{API: &terminalUITestAPI{s.api, dispatcher}, profiles: []Object{{"id": "cmd", "name": "cmd"}}, allowDiscovery: allow}
 		return s.workspaceView(cx)
 	}, nsgotest.Size(950, 700))

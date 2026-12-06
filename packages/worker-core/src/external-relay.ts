@@ -54,7 +54,7 @@ export function externalRelays(env: CoreEnv) {
         url.port === "0"
       )
         throw error();
-      wss = url.origin + "/p2p/v2/node";
+      wss = url.origin + "/p2p/v3/node";
       return false;
     });
     const { udp, tcp } = transportEndpoints(native, error);

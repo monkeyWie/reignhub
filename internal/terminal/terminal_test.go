@@ -50,7 +50,7 @@ func fixture(t *testing.T) (*Manager, *fixtureEngine, Scope, Params, *atomic.Int
 	count := &atomic.Int32{}
 	m := New(context.Background(), func(context.Context, string, Size, string) (Engine, error) { count.Add(1); return e, nil })
 	t.Cleanup(func() { _ = m.Close() })
-	return m, e, Scope{"controller-a", "agent", "conversation"}, Params{ID: strings.Repeat("ab", 32), Size: Size{Cols: 80, Rows: 24}}, count
+	return m, e, Scope{Owner: "controller-a"}, Params{ID: strings.Repeat("ab", 32), Size: Size{Cols: 80, Rows: 24}}, count
 }
 func openFixture(t *testing.T, m *Manager, s Scope, p Params) Snapshot {
 	t.Helper()
@@ -85,7 +85,7 @@ func TestTerminalOwnershipReplayAndRecovery(t *testing.T) {
 		t.Fatal("ownership escaped", err)
 	}
 	other = s
-	other.Session = "another-session"
+	other.Owner = "another-session"
 	if err := m.Terminate(context.Background(), other, p); !errors.Is(err, ErrMissing) {
 		t.Fatal("another session terminated terminal")
 	}
@@ -127,23 +127,22 @@ func TestTerminalOwnershipReplayAndRecovery(t *testing.T) {
 }
 
 func TestTerminalDeviceScopeIsolation(t *testing.T) {
-	m, _, legacy, p, _ := fixture(t)
-	owner := Scope{Owner: legacy.Owner}
+	m, _, owner, p, _ := fixture(t)
+	other := Scope{Owner: "controller-b"}
 	opened := openFixture(t, m, owner, p)
 	p.Attachment = opened.Attachment
 	ctx := context.Background()
-	for _, other := range []Scope{legacy, {Owner: "controller-b"}} {
-		if _, err := m.Attach(ctx, other, p); !errors.Is(err, ErrMissing) {
-			t.Fatal("foreign attachment", other, err)
-		}
-		if err := m.Terminate(ctx, other, p); !errors.Is(err, ErrMissing) {
-			t.Fatal("foreign close", other, err)
-		}
+
+	if _, err := m.Attach(ctx, other, p); !errors.Is(err, ErrMissing) {
+		t.Fatal("foreign attachment", other, err)
+	}
+	if err := m.Terminate(ctx, other, p); !errors.Is(err, ErrMissing) {
+		t.Fatal("foreign close", other, err)
 	}
 	if err := m.Terminate(ctx, owner, p); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.CloseStatus(ctx, legacy, p); !errors.Is(err, ErrMissing) {
+	if err := m.CloseStatus(ctx, other, p); !errors.Is(err, ErrMissing) {
 		t.Fatal("foreign close confirmation", err)
 	}
 }
@@ -197,7 +196,7 @@ func TestTerminalCloseWaitsForExitAndRetainsScopedConfirmation(t *testing.T) {
 	m := New(context.Background(), func(context.Context, string, Size, string) (Engine, error) { return engine, nil })
 	t.Cleanup(func() { _ = m.Close() })
 	t.Cleanup(func() { _ = engine.fixtureEngine.Close() })
-	scope := Scope{"owner", "agent", "conversation"}
+	scope := Scope{Owner: "owner"}
 	p := Params{ID: strings.Repeat("ab", 32), Size: Size{Cols: 80, Rows: 24}}
 	snapshot := openFixture(t, m, scope, p)
 	if err := m.CloseStatus(context.Background(), scope, p); !errors.Is(err, ErrCloseUnconfirmed) {
@@ -231,7 +230,7 @@ func TestTerminalCloseWaitsForExitAndRetainsScopedConfirmation(t *testing.T) {
 	if err := m.CloseStatus(ctx, scope, p); err != nil || engine.calls.Load() != 1 {
 		t.Fatal("exit was not confirmed without a second close", err)
 	}
-	other := Scope{"another-owner", scope.Provider, scope.Session}
+	other := Scope{Owner: "another-owner"}
 	if err := m.CloseStatus(ctx, other, p); !errors.Is(err, ErrMissing) {
 		t.Fatal("close acknowledgement leaked to another owner", err)
 	}
@@ -430,7 +429,7 @@ func TestTerminalShutdownWaitsForAllProcesses(t *testing.T) {
 		return e, nil
 	})
 	for _, id := range []string{strings.Repeat("11", 32), strings.Repeat("22", 32)} {
-		openFixture(t, m, Scope{"owner", "agent", "session"}, Params{ID: id, Size: Size{Cols: 80, Rows: 24}})
+		openFixture(t, m, Scope{Owner: "owner"}, Params{ID: id, Size: Size{Cols: 80, Rows: 24}})
 	}
 	done := make(chan error, 1)
 	go func() { done <- m.Close() }()

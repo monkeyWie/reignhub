@@ -952,8 +952,6 @@ func (s *State) agentCapability(name string) bool {
 	s.read()
 	if d := s.projectDraft(s.selected); d != nil {
 		switch name {
-		case "terminal", "terminalProfiles":
-			return d.Path != "" && flag(s.agentCapabilities(), "projectTerminal") && flag(s.agentCapabilities(), name)
 		case "fileInput", "imageInput", "composerSettings":
 		default:
 			return false

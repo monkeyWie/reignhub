@@ -101,7 +101,7 @@ func Presence(ctx context.Context, targets []PresenceTarget) []DeviceStatus {
 				}
 				call, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
 				defer cancel()
-				err := Post(call, service, targets[batch[0]].Token, "/p2p/v2/devices/status", map[string]any{"hosts": hosts}, &result)
+				err := Post(call, service, targets[batch[0]].Token, "/p2p/v3/devices/status", map[string]any{"hosts": hosts}, &result)
 				serviceState := directoryState(err)
 				checked := time.Now().UnixMilli()
 				byHost := map[string]DeviceStatus{}

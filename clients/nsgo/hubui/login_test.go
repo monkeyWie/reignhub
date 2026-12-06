@@ -242,9 +242,7 @@ func (f *signOutFixture) Call(ctx context.Context, method string, p Object, targ
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return Object{"linked": true, "user": Object{"name": "旧账号"}}, nil
-	case "host.account.devices":
-		return Object{"devices": []Object{{"id": "account-device"}}, "service": DefaultService}, nil
+		return Object{"linked": true, "user": Object{"name": "旧账号"}, "devices": []Object{{"id": "account-device"}}, "service": DefaultService}, nil
 	case "client.list":
 		return []Object{{"id": "manually-paired"}}, nil
 	case "host.account.logout":

@@ -32,7 +32,7 @@ func delayedWelcomeServer(t *testing.T, signalDelay, relayDelay time.Duration) *
 		}
 		defer ws.CloseNow()
 		delay := signalDelay
-		if r.URL.Path == "/p2p/v2/relay" {
+		if r.URL.Path == "/p2p/v3/relay" {
 			delay = relayDelay
 		}
 		select {
@@ -40,7 +40,7 @@ func delayedWelcomeServer(t *testing.T, signalDelay, relayDelay time.Duration) *
 			return
 		case <-time.After(delay):
 		}
-		raw, _ := json.Marshal(relay.Frame{Kind: "welcome", Protocol: 2, Peer: "peer", AllowRelay: true})
+		raw, _ := json.Marshal(relay.Frame{Kind: "welcome", Protocol: 3, Peer: "peer", AllowRelay: true})
 		if ws.Write(r.Context(), websocket.MessageText, raw) != nil {
 			return
 		}

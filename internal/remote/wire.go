@@ -47,7 +47,7 @@ type Options struct {
 	RelayName         string
 	TCPTrace          func(string, ...any) `json:"-"`
 	ICEServers        []webrtc.ICEServer
-	TCPSTUN           []string // TCP STUN host:port endpoints, discovered via /p2p/v2/config
+	TCPSTUN           []string // TCP STUN host:port endpoints, discovered via /p2p/v3/config
 	DisableNative     bool
 	DisableQUIC       bool
 	DisableTCP        bool
@@ -116,7 +116,7 @@ type assembly struct {
 // A WebSocket-only relay can be verified eagerly in relay-only mode. With a
 // native listener, both fallback setups belong to the live peer instead.
 func dialService(ctx context.Context, p Pairing, role string, timeout time.Duration, opts Options) (*websocket.Conn, *websocket.Conn, relay.Frame, error) {
-	ws, welcome, err := dialSignal(ctx, p, role, timeout, opts.HostRoutes != nil)
+	ws, welcome, err := dialSignal(ctx, p, role, timeout)
 	if err != nil || !opts.RelayOnly || !welcome.AllowRelay {
 		return ws, nil, welcome, err
 	}
@@ -130,19 +130,14 @@ func dialService(ctx context.Context, p Pairing, role string, timeout time.Durat
 	}
 	return ws, data, welcome, nil
 }
-func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Duration, hostPlans bool) (*websocket.Conn, relay.Frame, error) {
+func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Duration) (*websocket.Conn, relay.Frame, error) {
 	if err := p.Validate(); err != nil {
 		return nil, relay.Frame{}, err
 	}
 	u, _ := url.Parse(p.Relay)
-	u.Path = "/p2p/v2/signal"
+	u.Path = "/p2p/v3/signal"
 	q := u.Query()
 	q.Set("role", role)
-	if hostPlans && role == "host" {
-		q.Set("hostPlans", "1")
-	} else if role == "client" {
-		q.Set("idleSignal", "1")
-	}
 	q.Set("id", p.Host)
 	u.RawQuery = q.Encode()
 	connectivity.Report(ctx, "signal", "正在建立信令连接", timeout)
@@ -164,17 +159,17 @@ func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Durati
 		ws.CloseNow()
 		return nil, relay.Frame{}, errors.New("invalid relay handshake")
 	}
-	if f.Protocol != 2 {
+	if f.Protocol != 3 {
 		ws.CloseNow()
 		return nil, relay.Frame{}, errors.New("unsupported service protocol")
 	}
-	connectivity.Note(ctx, "signal", "signal", "信令连接已建立", u.Scheme+"://"+u.Host+"/p2p/v2/signal", "success")
+	connectivity.Note(ctx, "signal", "signal", "信令连接已建立", u.Scheme+"://"+u.Host+"/p2p/v3/signal", "success")
 	return ws, f, nil
 }
 
 func relayEndpoint(p Pairing, role, peer string) string {
 	u, _ := url.Parse(p.Relay)
-	u.Path = "/p2p/v2/relay"
+	u.Path = "/p2p/v3/relay"
 	q := u.Query()
 	q.Set("id", p.Host)
 	q.Set("role", role)
@@ -835,7 +830,6 @@ func (w *wire) hello(raw []byte) {
 	}
 	hello.Native = hello.Native && !w.opts.DisableNative
 	hello.QUIC = hello.Native && hello.QUIC && !w.opts.DisableQUIC && !w.opts.RelayOnly
-	w.native.negotiated.Store(hello.Native)
 	w.native.quicEnabled.Store(hello.QUIC)
 	if !w.host {
 		w.advertised = hello.Direct[:min(len(hello.Direct), 8)]

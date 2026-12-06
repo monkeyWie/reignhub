@@ -27,14 +27,6 @@ func fileChanges(item Object) []codediff.File {
 			files = append(files, codediff.File{Path: path, From: str(f, "from"), Hunks: str(f, "hunks"), Added: int(number(f, "added")), Deleted: int(number(f, "deleted")), Unavailable: flag(f, "unavailable")})
 		}
 	}
-	// Older Codex controllers saved the native hunk in the edit activity.
-	if len(files) == 0 && str(item, "type") == "fileChange" {
-		for _, a := range objects(item["activities"]) {
-			if path, ok := strings.CutPrefix(str(a, "title"), "编辑 "); ok && str(a, "kind") == "edit" {
-				files = append(files, codediff.Unified(path, str(a, "detail")))
-			}
-		}
-	}
 	return files
 }
 
@@ -74,7 +66,17 @@ func (s *State) latestChanges() turnChanges {
 	if len(turns) == 0 {
 		return turnChanges{}
 	}
-	return changesForTurn(turns[len(turns)-1])
+	turn := turns[len(turns)-1]
+	id := str(turn, "id")
+	if active := str(s.selected, "activeTurnId"); active != "" && active != id {
+		return turnChanges{}
+	}
+	for _, m := range s.outgoing[s.key()] {
+		if m.PreviousTurn == id && m.Status != "failed" {
+			return turnChanges{}
+		}
+	}
+	return changesForTurn(turn)
 }
 
 func diffCount(cx *core.Scope, value string, added bool) core.Text {
@@ -89,8 +91,8 @@ func diffCount(cx *core.Scope, value string, added bool) core.Text {
 	return t
 }
 
-func (s *State) changeChip(cx *core.Scope, get func() turnChanges) core.Node {
-	changes := core.NewMemoFunc(cx, get, sameChanges)
+func (s *State) changeChip(cx *core.Scope) core.Node {
+	changes := core.NewMemoFunc(cx, s.latestChanges, sameChanges)
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		c := changes.Get()
 		n, a, d, complete := c.counts()
@@ -105,10 +107,10 @@ func (s *State) changeChip(cx *core.Scope, get func() turnChanges) core.Node {
 		v.Style.AlignSelf = core.AlignCenter
 		v.Style.CornerRadius = 24
 		v.Style.Padding = core.Symmetric(5, 14)
-		v.Style.Margin = core.Edges{Top: 4, Bottom: 4}
+		v.Style.MinHeight = core.Pt(choose(cx.Env().Desktop(), core.Points(36), core.Points(44)))
 		normal := v.StyleFunc
 		v.StyleFunc = func() core.Style {
-			return normal().Merge(core.Style{Background: palette(cx).muted, BorderColor: palette(cx).border, BorderWidth: 1})
+			return normal().Merge(floatingPillSurface(cx))
 		}
 		if complete {
 			v.Children = append(v.Children, diffCount(cx, fmt.Sprintf("+%d", a), true), diffCount(cx, fmt.Sprintf("−%d", d), false))
@@ -141,15 +143,16 @@ func (s *State) codeChangesDialog(cx *core.Scope, close func()) core.Node {
 		if s.key() != session {
 			return turnChanges{}
 		}
-		if latest.turn == initial.turn {
-			return latest
-		}
-		return initial
+		return latest
 	}, sameChanges)
 	cx.Effect(func() {
 		s.read()
-		if session != s.key() {
-			cx.Post(close)
+		if c := current.Get(); c.turn != initial.turn || len(c.files) == 0 {
+			cx.Post(func() {
+				if s.dialog.GetUntracked() == "code-changes" && s.reviewChanges.turn == initial.turn {
+					close()
+				}
+			})
 		}
 	})
 	title := func() string { n, _, _, _ := current.Get().counts(); return locales.ChangedFiles(cx, n) }

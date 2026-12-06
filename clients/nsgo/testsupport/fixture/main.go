@@ -66,8 +66,8 @@ func main() {
 		r.ServeHTTP(w, req)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/p2p/v2/signal", serveRelay)
-	mux.HandleFunc("/p2p/v2/relay", func(w http.ResponseWriter, req *http.Request) {
+	mux.HandleFunc("/p2p/v3/signal", serveRelay)
+	mux.HandleFunc("/p2p/v3/relay", func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Query().Get("id") == slow.Host {
 			select {
 			case <-time.After(6 * time.Second):

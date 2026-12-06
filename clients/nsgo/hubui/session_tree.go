@@ -58,7 +58,6 @@ type sidebarPreferences struct {
 	Hidden            bool             `json:"hidden,omitempty"`
 	Unread            map[string]bool  `json:"unread,omitempty"`
 	View              string           `json:"view,omitempty"`
-	Grouping          string           `json:"grouping,omitempty"`
 	Pinned            map[string]int64 `json:"pinned"`
 	Collapsed         map[string]bool  `json:"collapsed"`
 	Removed           map[string]bool  `json:"removed,omitempty"`
@@ -82,8 +81,6 @@ func (s *State) loadSidebarPreferences() {
 		}
 		if validListView(p.View) {
 			s.grouping = p.View
-		} else if p.Grouping == groupDevice || p.Grouping == groupAgent {
-			s.grouping = p.Grouping
 		}
 		if p.Pinned != nil {
 			s.pinned = p.Pinned
@@ -94,10 +91,7 @@ func (s *State) loadSidebarPreferences() {
 			s.collapsed = p.Collapsed
 		}
 	}
-	// Older clients persisted disclosure states for the former section headings.
-	delete(s.collapsed, "section:all")
-	delete(s.collapsed, "section:pinned")
-	delete(s.collapsed, "section:recent")
+
 }
 func (s *State) saveSidebarPreferences() {
 	raw, err := json.Marshal(sidebarPreferences{Sort: s.projectSort, Hidden: s.sidebarHidden.GetUntracked(), Unread: s.unreadSessions, View: s.grouping, Pinned: s.pinned, Collapsed: s.collapsed, Removed: s.removedSessions, UncertainRemovals: s.uncertainRemovals})

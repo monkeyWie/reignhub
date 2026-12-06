@@ -46,6 +46,7 @@ type outgoingMessage struct {
 	Timestamp    int64           `json:"timestamp"`
 	FinishedAt   time.Time       `json:"finishedAt"`
 	Attachments  []Object        `json:"attachments,omitempty"`
+	PreviousTurn string          `json:"previousTurn,omitempty"`
 	Known        map[string]bool `json:"known"`
 	Anchors      []string        `json:"anchors"`
 }
@@ -119,6 +120,9 @@ func (s *State) queueOutgoing(body string, uploads []*Upload) *outgoingMessage {
 	}
 	s.restoreOutgoing(s.transcript)
 	m := newOutgoingMessage(body, s.model, uploads)
+	if turns := objects(s.transcript["turns"]); len(turns) > 0 && activeTurn(s.transcript) == nil {
+		m.PreviousTurn = str(turns[len(turns)-1], "id")
+	}
 	m.Anchors = []string{}
 	for i := len(s.messageRows) - 1; i >= max(0, len(s.messageRows)-32); i-- {
 		m.Anchors = append(m.Anchors, s.messageRows[i].ID)
@@ -328,17 +332,12 @@ func (s *State) rebuildMessages() {
 			questions[historyRowID{turn: str(a, "turnId"), item: item}] = str(a, "id")
 		}
 	}
-	turns := objects(s.transcript["turns"])
-	composerTurn := ""
-	if len(turns) > 0 {
-		composerTurn = str(turns[len(turns)-1], "id")
-	}
 	if s.reading != nil {
-		s.messageRows = messagesWithQuestions(s.reading, questions, composerTurn)
+		s.messageRows = messagesWithQuestions(s.reading, questions)
 		return
 	}
 	display := s.liveDisplay()
-	s.messageRows = messagesWithQuestions(display, questions, composerTurn)
+	s.messageRows = messagesWithQuestions(display, questions)
 	if len(s.confirmedRowKeys) > 0 {
 		retained := make(map[string]string, len(s.confirmedRowKeys))
 		for _, row := range s.messageRows {

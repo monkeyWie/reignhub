@@ -448,7 +448,7 @@ func (f *zcodeFixture) turn(id string) []provider.Turn {
 func (f *zcodeFixture) approve(ctx context.Context) {
 	f.t.Helper()
 	eventually(f.t, func() bool { return len(f.p.Approvals()) == 1 })
-	if err := f.p.Decide(ctx, f.p.Approvals()[0].ID, provider.Decision{Decision: "accept"}); err != nil {
+	if err := f.p.Decide(ctx, f.p.Approvals()[0].ID, provider.Decision{Decision: "allow_once"}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -686,7 +686,7 @@ func TestZCodeExternalHistoryAndOwnedPrompt(t *testing.T) {
 			t.Fatalf("permission approval %+v", approval)
 		}
 		// "Accept" is the one-time outcome; the lasting grant is not offered.
-		if err = f.p.Decide(ctx, approval.ID, provider.Decision{Decision: "accept"}); err != nil {
+		if err = f.p.Decide(ctx, approval.ID, provider.Decision{Decision: "allow_once"}); err != nil {
 			t.Fatal(err)
 		}
 		// The finished turn is read back from the native conversation, where
@@ -826,7 +826,7 @@ func TestZCodeStopIsRepeatedUntilTheTurnEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { return len(f.p.Approvals()) == 1 })
-	if err := f.p.Decide(ctx, f.p.Approvals()[0].ID, provider.Decision{Decision: "accept"}); err != nil {
+	if err := f.p.Decide(ctx, f.p.Approvals()[0].ID, provider.Decision{Decision: "allow_once"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.p.Interrupt(ctx, id, ""); err != nil {

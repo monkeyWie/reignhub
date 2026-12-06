@@ -154,13 +154,6 @@ func (p *Provider) Decide(ctx context.Context, id string, decision provider.Deci
 			return errors.New("授权请求已回答")
 		}
 	}
-	// Legacy buttons choose only a one-time outcome, never a persistent grant.
-	for _, option := range pending.options {
-		if choice == "accept" && option.Kind == "allow_once" || choice == "decline" && option.Kind == "reject_once" {
-			choice = option.ID
-			break
-		}
-	}
 	valid := false
 	for _, option := range pending.options {
 		if option.ID == choice {

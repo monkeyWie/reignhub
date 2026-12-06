@@ -74,10 +74,9 @@ func (p *Provider) send(id, text string, attachments []provider.Attachment) erro
 func (p *Provider) Steer(ctx context.Context, id, turn, text string) error {
 	return p.Send(ctx, id, text)
 }
-func (p *Provider) Interrupt(context.Context, string, string) error                 { return nil }
-func (p *Provider) Approvals() []provider.Approval                                  { return []provider.Approval{} }
-func (p *Provider) Decide(context.Context, string, provider.Decision) error         { return nil }
-func (p *Provider) ConnectDesktop(context.Context, []provider.Instance, bool) error { return nil }
+func (p *Provider) Interrupt(context.Context, string, string) error         { return nil }
+func (p *Provider) Approvals() []provider.Approval                          { return []provider.Approval{} }
+func (p *Provider) Decide(context.Context, string, provider.Decision) error { return nil }
 
 func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, ids []string) error {
 	if p.Assets == nil {

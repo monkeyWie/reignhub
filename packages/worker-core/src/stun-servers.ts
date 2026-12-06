@@ -24,21 +24,9 @@ const builtInPublicStun = [
   "stun:stun.chat.bilibili.com:3478",
 ];
 
-function split(value = "") {
-  return value
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-}
-
 export function stunServers(env: CoreEnv) {
-  const publicStun = new Set([...builtInPublicStun, ...split(env.PUBLIC_STUN)]);
-  const entries =
-    env.EXTERNAL_STUN !== undefined ? env.EXTERNAL_STUN : env.STUN_SERVERS;
-  const { selfStun, tcpStun } =
-    entries === undefined
-      ? { selfStun: split(env.SELF_STUN), tcpStun: split(env.TCP_STUN) }
-      : discoveryList(entries);
+  const publicStun = new Set(builtInPublicStun);
+  const { selfStun, tcpStun } = discoveryList(env.EXTERNAL_STUN ?? []);
   return {
     publicStun: [...publicStun],
     selfStun: selfStun.filter((url) => !publicStun.has(url)),

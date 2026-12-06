@@ -95,7 +95,7 @@ func TestRelayAndP2P(t *testing.T) {
 					fixture.RelayAllowed = func(string, string, string) bool { return false }
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if tc.relayUnavailable && r.URL.Path == "/p2p/v2/relay" {
+					if tc.relayUnavailable && r.URL.Path == "/p2p/v3/relay" {
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(503)
 						_, _ = w.Write([]byte(`{"code":"SERVICE_UNAVAILABLE","message":"中继暂不可用"}`))

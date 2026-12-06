@@ -37,8 +37,6 @@ func (f *accountDirectoryFixture) list() []Object {
 func (f *accountDirectoryFixture) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
 	switch method {
 	case "host.account.status":
-		return Object{"linked": true}, nil
-	case "host.account.devices":
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.listErr != nil {
@@ -52,7 +50,7 @@ func (f *accountDirectoryFixture) Call(ctx context.Context, method string, p Obj
 		for _, id := range hosts {
 			rows = append(rows, Object{"id": id, "name": id, "connectionId": id, "service": DefaultService})
 		}
-		return Object{"devices": rows, "service": DefaultService}, nil
+		return Object{"linked": true, "devices": rows, "service": DefaultService}, nil
 	case "client.list":
 		return f.list(), nil
 	case "client.accountConnect":
@@ -155,8 +153,6 @@ func (f *mobileAccountFixture) Call(ctx context.Context, method string, p Object
 	switch method {
 	case "client.account.status":
 		method = "host.account.status"
-	case "client.account.devices":
-		method = "host.account.devices"
 	}
 	return f.accountDirectoryFixture.Call(ctx, method, p, target, r)
 }
@@ -185,7 +181,7 @@ func (f *combinedDirectoryFixture) Call(ctx context.Context, method string, p Ob
 	switch method {
 	case "host.account.status":
 		f.snapshots.Add(1)
-		return Object{"linked": true, "devices": []Object{}, "directoryWatch": true}, nil
+		return Object{"linked": true, "devices": []Object{}}, nil
 	case "host.account.watch":
 		<-ctx.Done()
 		return nil, ctx.Err()

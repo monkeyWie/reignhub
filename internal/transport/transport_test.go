@@ -138,7 +138,7 @@ func TestInboxPreservesOrderAndBoundsAccumulatedResponses(t *testing.T) {
 	inbox := NewInbox[int]()
 	defer inbox.Close()
 	for i := range 40 {
-		inbox.Push(i, 1024)
+		inbox.PushSequence(i, 1024, uint32(i+1))
 	}
 	for i := range 40 {
 		select {
@@ -151,8 +151,8 @@ func TestInboxPreservesOrderAndBoundsAccumulatedResponses(t *testing.T) {
 			t.Fatal("response order changed", value, ok, err)
 		}
 	}
-	inbox.Push(1, MaxPayload)
-	inbox.Push(2, 1)
+	inbox.PushSequence(1, MaxPayload, 41)
+	inbox.PushSequence(2, 1, 42)
 	if _, _, err := inbox.Take(); err == nil {
 		t.Fatal("unbounded receive queue")
 	}

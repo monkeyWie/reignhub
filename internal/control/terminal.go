@@ -2,12 +2,10 @@ package control
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/terminal"
@@ -38,13 +36,7 @@ func (d *Dispatcher) terminal(ctx context.Context, r Request) (any, error) {
 		return nil, errors.New("无效终端参数")
 	}
 	scope := terminal.Scope{Owner: owner}
-	if r.Provider != "" {
-		var err error
-		scope, err = d.legacyTerminalScope(owner, r, p)
-		if err != nil {
-			return nil, err
-		}
-	} else if r.Session != "" || p.DraftID != "" {
+	if r.Provider != "" || r.Session != "" {
 		return nil, errors.New("无效终端范围")
 	}
 	switch r.Method {
@@ -56,13 +48,6 @@ func (d *Dispatcher) terminal(ctx context.Context, r Request) (any, error) {
 		}
 		return d.Terminals.Open(ctx, scope, p, func(ctx context.Context) (string, error) {
 			dir := p.CWD
-			if r.Provider != "" {
-				var err error
-				dir, err = d.legacyTerminalDirectory(ctx, r, p)
-				if err != nil {
-					return "", err
-				}
-			}
 			if !filepath.IsAbs(dir) {
 				return "", errors.New("请选择设备上的绝对目录")
 			}
@@ -95,49 +80,4 @@ func (d *Dispatcher) terminal(ctx context.Context, r Request) (any, error) {
 	default:
 		return nil, errors.New("不支持的终端操作")
 	}
-}
-
-// Earlier controllers use a Provider grant and a native session or draft ID.
-// Keep those shells isolated from device-scoped terminals throughout their lifetime.
-func (d *Dispatcher) legacyTerminalScope(owner string, r Request, p terminal.Params) (terminal.Scope, error) {
-	if d.Providers[r.Provider] == nil {
-		return terminal.Scope{}, errors.New("请选择有效会话")
-	}
-	if d.ProviderEnabled != nil && !d.ProviderEnabled(r.Provider) {
-		return terminal.Scope{}, errors.New("此 Agent 已在本机关闭")
-	}
-	scope := terminal.Scope{Owner: owner, Provider: r.Provider, Session: "session:" + r.Session}
-	if p.DraftID != "" {
-		if r.Session != "" || len(p.DraftID) != 64 {
-			return terminal.Scope{}, errors.New("无效项目草稿")
-		}
-		if _, err := hex.DecodeString(p.DraftID); err != nil {
-			return terminal.Scope{}, errors.New("无效项目草稿")
-		}
-		scope.Session = "draft:" + p.DraftID
-	} else if r.Session == "" || p.CWD != "" {
-		return terminal.Scope{}, errors.New("请选择有效会话")
-	}
-	return scope, nil
-}
-
-func (d *Dispatcher) legacyTerminalDirectory(ctx context.Context, r Request, p terminal.Params) (string, error) {
-	agent := d.Providers[r.Provider]
-	if p.DraftID != "" {
-		if !agent.Status(ctx).Capabilities.Create {
-			return "", errors.New("此 Agent 不支持新建会话")
-		}
-		return p.CWD, nil
-	}
-	t, err := agent.Transcript(ctx, r.Session, "")
-	if err != nil {
-		return "", err
-	}
-	if t.Session.ID != r.Session {
-		return "", errors.New("会话不存在")
-	}
-	if dir := strings.TrimSpace(t.Session.CWD); dir != "" {
-		return dir, nil
-	}
-	return strings.TrimSpace(t.Session.ProjectDir), nil
 }

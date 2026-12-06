@@ -27,8 +27,7 @@ Each conversation retains its tabs, selection, panel visibility and height.
 The terminal button uses the selected device’s terminal capability and the
 project directory. It is available before the first message and while chat
 history is loading. Keep open tabs and their shells when the draft changes
-Agent or becomes a native session. Older hosts use their advertised Provider
-and draft terminal capabilities.
+Agent or becomes a native session.
 Each tab owns one shell. Switching tabs or conversations and collapsing the
 panel preserve those shells. Only the visible tab receives input and output.
 The plus button after the scrollable tabs opens a new tab with the host's
@@ -853,9 +852,7 @@ Codex visualization references in assistant messages render at their original po
 
 ## Reviewing code changes
 
-Center the current turn’s file count above the composer. Include added and
-deleted line counts when the comparison is complete. Earlier turns keep their
-review entry with their messages. Opening the entry shows one collapsible
+Float the current turn’s file count over the bottom of the timeline. Keep the list viewport and composer geometry stable. The pill shares the compact toolbar material. A new turn hides the previous review immediately, including while its first message awaits acknowledgment. Show added and deleted line counts when available. Opening the entry shows one collapsible
 header per path and a unified diff with line numbers, syntax highlighting
 and wrapped code. The code column supports text selection and copying. A file’s
 Select code action shows contiguous excerpts from before or after the change.

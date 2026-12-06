@@ -492,26 +492,14 @@ func (p *projectPicker) manualView(cx *core.Scope) core.Node {
 		target := p.target.GetUntracked()
 		browser := core.NewMemo(cx, func() string {
 			p.s.read()
-			for _, agent := range p.s.workspaces[target].providers {
-				id := str(agent, "id")
-				if p.s.canCreateAt(target, id) && flag(object(agent["capabilities"]), "directoryBrowse") {
-					return id
-				}
-			}
-			return ""
+			return p.s.firstProjectAgent(target)
 		})
 		return core.Dynamic(func(cx *core.Scope) core.Node {
-			if agent := browser.Get(); agent != "" {
-				return core.Untracked(cx, func() core.Node { return p.folderBrowser(cx, target, agent) })
+			agent := browser.Get()
+			if agent == "" {
+				return label(cx, l.NoCreateAgent(), 13, true)
 			}
-			path := core.NewSignal(cx, "")
-			use := button(cx, "create-session-confirm", l.NewProject(), nil, "primary", func() {
-				p.create(projectLocation{Target: target, Provider: p.s.firstProjectAgent(target), Path: strings.TrimSpace(path.GetUntracked())})
-			}).(core.View)
-			use.Disabled = func() bool {
-				return strings.TrimSpace(path.Get()) == "" || p.s.firstProjectAgent(target) == ""
-			}
-			return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{formInput{TestID: "new-session-cwd", Label: l.ExecutionDirectory(), Placeholder: l.ExecutionDirectory(), Value: path.Get, OnChange: path.Set}, use}}
+			return core.Untracked(cx, func() core.Node { return p.folderBrowser(cx, target, agent) })
 		})
 	}, Else: func(cx *core.Scope) core.Node {
 		return core.Scroll{TestID: "project-devices", StyleFunc: func() core.Style {

@@ -18,7 +18,6 @@ import (
 
 type nativeState struct {
 	direct         atomic.Pointer[nativepath.Link]
-	negotiated     atomic.Bool
 	quicEnabled    atomic.Bool
 	mu             sync.Mutex
 	mappingNet     *iceMappingNet

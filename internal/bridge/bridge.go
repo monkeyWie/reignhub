@@ -169,7 +169,7 @@ func CallContext(parent context.Context, raw string) string {
 		case "client.assetCache.clear":
 			e = h.Assets.Clear(in.Target)
 		}
-	case "client.account.start", "client.account.poll", "client.account.password", "client.account.send", "client.account.verify", "client.account.status", "client.account.watch", "client.account.devices", "client.account.logout":
+	case "client.account.start", "client.account.poll", "client.account.password", "client.account.send", "client.account.verify", "client.account.status", "client.account.watch", "client.account.logout":
 		out, e = h.Account(ctx, p.Service, p.Name, strings.TrimPrefix(in.Method, "client.account."), device.AccountRequest{Email: p.Email, OTP: p.OTP, Password: p.Password, ID: p.ID, Provider: p.Provider})
 	case "client.list":
 		out, e = h.List()
@@ -264,7 +264,7 @@ func CallContext(parent context.Context, raw string) string {
 		}
 	}
 	dir, _ := out.(map[string]any)
-	if e == nil && (in.Method == "client.account.devices" || in.Method == "host.account.devices" || (in.Method == "client.account.status" || in.Method == "host.account.status") && dir["devices"] != nil) {
+	if e == nil && (in.Method == "client.account.status" || in.Method == "host.account.status") {
 		origin := p.Service
 		if strings.HasPrefix(in.Method, "host.account.") {
 			origin, _ = dir["service"].(string)

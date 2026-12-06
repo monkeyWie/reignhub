@@ -29,7 +29,7 @@ func TestHostRetriesMissingTrustConfigBeforeGoingOnline(t *testing.T) {
 	defer service.Close()
 	var mode, hostDials atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/p2p/v2/config" {
+		if r.URL.Path == "/p2p/v3/config" {
 			switch mode.Load() {
 			case 0:
 				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
@@ -39,7 +39,7 @@ func TestHostRetriesMissingTrustConfigBeforeGoingOnline(t *testing.T) {
 				return
 			}
 		}
-		if r.URL.Path == "/p2p/v2/signal" && r.URL.Query().Get("role") == "host" {
+		if r.URL.Path == "/p2p/v3/signal" && r.URL.Query().Get("role") == "host" {
 			hostDials.Add(1)
 		}
 		service.ServeHTTP(w, r)

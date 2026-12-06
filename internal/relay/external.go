@@ -83,7 +83,7 @@ func ResolveNodes(nodes []NodeConfig) ([]RelayNode, error) {
 			if u.Port() == "443" {
 				authority = strings.TrimSuffix(authority, ":443")
 			}
-			wss = "wss://" + authority + "/p2p/v2/node"
+			wss = "wss://" + authority + "/p2p/v3/node"
 		}
 		addrs, err := native.Resolve()
 		if err != nil {

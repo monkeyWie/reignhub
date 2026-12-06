@@ -13,7 +13,7 @@ import (
 var errConnectionAuthorization = errors.New("连接授权已失效，请重新连接")
 
 func authorizationFailure(id string, err error) control.Response {
-	r := control.Response{ID: id, Error: err.Error()}
+	r := control.Response{ID: id, Sequence: 1, Error: err.Error()}
 	if errors.Is(err, errConnectionAuthorization) {
 		r.Code = control.ConnectionAuthorizationExpired
 	}

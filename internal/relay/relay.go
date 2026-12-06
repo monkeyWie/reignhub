@@ -98,7 +98,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if r.URL.Path != "/p2p/v2/signal" && r.URL.Path != "/p2p/v2/relay" {
+	if r.URL.Path != "/p2p/v3/signal" && r.URL.Path != "/p2p/v3/relay" {
 		http.NotFound(w, r)
 		return
 	}
@@ -150,7 +150,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		allowedRelay = s.RelayAllowed(id, deviceID, role)
 	}
 	allowWebSocket := allowedRelay && !s.DisableWebSocket
-	if r.URL.Path == "/p2p/v2/relay" && !allowWebSocket {
+	if r.URL.Path == "/p2p/v3/relay" && !allowWebSocket {
 		http.Error(w, "relay not allowed", 403)
 		return
 	}
@@ -162,7 +162,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stopClose := context.AfterFunc(s.ctx, func() { _ = ws.CloseNow() })
 	defer stopClose()
 	ws.SetReadLimit(2 << 20)
-	if r.URL.Path == "/p2p/v2/relay" {
+	if r.URL.Path == "/p2p/v3/relay" {
 		peer := r.URL.Query().Get("peer")
 		s.mu.Lock()
 		room := s.rooms[id]
@@ -191,7 +191,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.mu.Unlock()
 		}()
-		_ = (&connection{ws: ws}).send(Frame{Peer: peer, Kind: "welcome", Protocol: 2, AllowRelay: allowWebSocket})
+		_ = (&connection{ws: ws}).send(Frame{Peer: peer, Kind: "welcome", Protocol: 3, AllowRelay: allowWebSocket})
 		for {
 			_, raw, err := ws.Read(r.Context())
 			if err != nil {
@@ -309,7 +309,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = room.host.send(Frame{Peer: peer, Kind: "bye"})
 		}
 	}()
-	err = c.send(Frame{Peer: peer, Kind: "welcome", Protocol: 2, AllowRelay: allowWebSocket})
+	err = c.send(Frame{Peer: peer, Kind: "welcome", Protocol: 3, AllowRelay: allowWebSocket})
 	close(c.welcomed)
 	if err != nil {
 		return

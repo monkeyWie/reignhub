@@ -26,12 +26,12 @@ test("each HTTP step gets a fresh two-minute deadline and remains cancellable", 
       });
     };
     const api = new Service("https://example.com", {} as ReignHubCache);
-    await api.post("/p2p/v2/devices/resolve");
-    await api.post("/p2p/v2/config");
+    await api.post("/p2p/v3/devices/resolve");
+    await api.post("/p2p/v3/config");
     assert.notEqual(signals[0], signals[1]);
     const controller = new AbortController();
     const pending = api.post(
-      "/p2p/v2/devices/resolve",
+      "/p2p/v3/devices/resolve",
       {},
       undefined,
       controller.signal,

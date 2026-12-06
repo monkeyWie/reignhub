@@ -106,7 +106,7 @@ func TestRejectedSignalingDoesNotAdvertiseHostOnline(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/p2p/v2/signal" {
+		if r.URL.Path == "/p2p/v3/signal" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(403)
 			_, _ = w.Write([]byte(`{"code":"ACCOUNT_REQUIRED","message":"请在被控端登录并绑定账号"}`))

@@ -202,7 +202,7 @@ func (s *State) terminalTabTooltip(cx *core.Scope, tab *terminalTab) base.Toolti
 }
 
 // Discover choices while the pane is visible. Adding the default shell never
-// waits for this read, including on slow or older hosts.
+// waits for this read, including on slow hosts.
 func (s *State) terminalProfilePicker(cx *core.Scope, p *terminalPanel) core.Node {
 	profiles := core.NewSignalFunc(cx, []Object(nil), nil)
 	api, route := s.api, s.currentTerminalRoute()

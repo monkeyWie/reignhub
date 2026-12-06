@@ -115,14 +115,9 @@ func (s *State) refreshAccountStatus() {
 		defer cancel()
 		v, err := s.api.Call(ctx, prefix+"status", params, "", nil)
 		var directory []Object
-		var listErr error
 		if err == nil && flag(object(v), "linked") {
-			list := v
-			if object(v)["devices"] == nil {
-				list, listErr = s.api.Call(ctx, prefix+"devices", params, "", nil)
-			}
-			directory = objects(object(list)["devices"])
-			if service := str(object(list), "service"); service != "" {
+			directory = objects(object(v)["devices"])
+			if service := str(object(v), "service"); service != "" {
 				origin = service
 			}
 		}
@@ -149,9 +144,7 @@ func (s *State) refreshAccountStatus() {
 					}
 					s.accountLogin = nil
 				}
-				if listErr == nil {
-					s.applyAccountDirectory(origin, directory)
-				}
+				s.applyAccountDirectory(origin, directory)
 				s.syncAccountWatch(prefix, origin)
 			}
 		})
@@ -168,7 +161,7 @@ func (s *State) stopAccountWatch() {
 }
 
 func (s *State) syncAccountWatch(prefix, origin string) {
-	if !flag(s.accountStatus, "directoryWatch") || !flag(s.accountStatus, "linked") {
+	if !flag(s.accountStatus, "linked") {
 		s.stopAccountWatch()
 		return
 	}

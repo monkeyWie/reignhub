@@ -35,11 +35,9 @@ func (s Size) Valid() bool {
 	return s.Cols >= 2 && s.Cols <= 400 && s.Rows >= 1 && s.Rows <= 160 && s.CellWidth >= 0 && s.CellWidth <= 128 && s.CellHeight >= 0 && s.CellHeight <= 256
 }
 
-// Device terminals are scoped to their authenticated owner. Provider and Session
-// are populated together only for connections using the legacy protocol.
-type Scope struct{ Owner, Provider, Session string }
+// Device terminals are scoped to the authenticated controller.
+type Scope struct{ Owner string }
 type Params struct {
-	DraftID    string `json:"draftId,omitempty"`
 	CWD        string `json:"cwd,omitempty"`
 	Profile    string `json:"profile,omitempty"`
 	ID         string `json:"id"`
@@ -113,7 +111,7 @@ func validID(id string) bool { b, err := hex.DecodeString(id); return err == nil
 // Open reserves an ID before starting the process. Repeating it can only find
 // the same scoped process, including after a lost response; it never spawns twice.
 func (m *Manager) Open(ctx context.Context, scope Scope, p Params, directory func(context.Context) (string, error)) (Snapshot, error) {
-	if !validID(p.ID) || !p.Size.Valid() || scope.Owner == "" || (scope.Provider == "") != (scope.Session == "") {
+	if !validID(p.ID) || !p.Size.Valid() || scope.Owner == "" {
 		return Snapshot{}, errors.New("无效终端参数")
 	}
 	m.mu.Lock()

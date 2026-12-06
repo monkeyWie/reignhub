@@ -46,7 +46,7 @@ func (p *delayedPeer) Send([]byte) error {
 				p.client.mu.Unlock()
 			}
 		}
-		raw, _ := json.Marshal(Object{"id": request, "result": "large snapshot"})
+		raw, _ := json.Marshal(Object{"id": request, "sequence": 1, "result": "large snapshot"})
 		p.client.response(raw)
 	}()
 	return nil

@@ -64,7 +64,7 @@ test("browser SDK and Go host share handshake, AEAD, fragmentation, conditional 
       connectionId: "000000",
     } satisfies Identity;
     const config = {
-      protocol: 2,
+      protocol: 3,
       publicStun: [],
       selfStun: [],
       tcpStun: [],
@@ -81,7 +81,7 @@ test("browser SDK and Go host share handshake, AEAD, fragmentation, conditional 
     assert.ok(
       steps.some(
         (step) =>
-          step.id === "relay-ready" && step.detail?.includes("/p2p/v2/relay"),
+          step.id === "relay-ready" && step.detail?.includes("/p2p/v3/relay"),
       ),
     );
     assert.ok(
@@ -113,7 +113,7 @@ test("browser SDK and Go host share handshake, AEAD, fragmentation, conditional 
     const degraded = new Connection(saved, identity, config);
     const socket = Reflect.get(degraded, "socket").bind(degraded);
     Reflect.set(degraded, "socket", (path: string, peer?: string) =>
-      path === "/p2p/v2/relay"
+      path === "/p2p/v3/relay"
         ? Promise.reject(Error("connection aborted"))
         : socket(path, peer),
     );

@@ -31,19 +31,20 @@ func (i *Inbox[T]) wake() {
 	default:
 	}
 }
-func (i *Inbox[T]) Push(v T, size int) {
-	i.PushSequence(v, size, 0)
-}
 
 // A path upgrade can deliver a later progressive transcript fragment first.
-// Sequence zero retains the ordered stream behavior of older peers.
 func (i *Inbox[T]) PushSequence(v T, size int, seq uint32) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.closed || i.err != nil {
 		return
 	}
-	if _, exists := i.pending[seq]; seq != 0 && (seq <= i.delivered || exists) {
+	if seq == 0 {
+		i.err = errors.New("设备响应缺少序号")
+		i.wake()
+		return
+	}
+	if _, exists := i.pending[seq]; seq <= i.delivered || exists {
 		return
 	}
 	if size < 0 || i.bytes+size > MaxPayload || len(i.pending)+len(i.queue)-i.head >= 8192 {
@@ -69,17 +70,15 @@ func (i *Inbox[T]) PushSequence(v T, size int, seq uint32) {
 		i.head = 0
 	}
 	i.queue = append(i.queue, entry)
-	if seq != 0 {
-		i.delivered = seq
-		for {
-			next, ok := i.pending[i.delivered+1]
-			if !ok {
-				break
-			}
-			i.delivered++
-			delete(i.pending, i.delivered)
-			i.queue = append(i.queue, next)
+	i.delivered = seq
+	for {
+		next, ok := i.pending[i.delivered+1]
+		if !ok {
+			break
 		}
+		i.delivered++
+		delete(i.pending, i.delivered)
+		i.queue = append(i.queue, next)
 	}
 	i.wake()
 }

@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 	"github.com/monkeyWie/reignhub/internal/system"
 )
@@ -115,11 +114,6 @@ func appIPCConnectionError(err error) error {
 	default:
 		return fmt.Errorf("连接 Codex 失败：%w", err)
 	}
-}
-
-// Older controllers may still request desktop activation. Only start our private backend.
-func (p *Provider) ConnectDesktop(ctx context.Context, _ []provider.Instance, _ bool) error {
-	return p.Start(ctx)
 }
 
 func (p *Provider) runtimeObserver() (rpc.Observer, func(*rpc.Client)) {

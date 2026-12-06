@@ -97,7 +97,7 @@ func openRelaySocket(ctx context.Context, endpoint, token, peer string) (*websoc
 		return nil, fmt.Errorf("等待中继服务响应失败: %w", err)
 	}
 	var welcome relay.Frame
-	if json.Unmarshal(raw, &welcome) != nil || welcome.Kind != "welcome" || welcome.Peer != peer || welcome.Protocol != 2 {
+	if json.Unmarshal(raw, &welcome) != nil || welcome.Kind != "welcome" || welcome.Peer != peer || welcome.Protocol != 3 {
 		ws.CloseNow()
 		return nil, errors.New("备用中继服务返回了无效的握手响应")
 	}

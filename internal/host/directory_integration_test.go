@@ -31,13 +31,13 @@ func TestDirectoryIdleRetryAndReconnect(t *testing.T) {
 	signals := make(chan net.Conn, 4)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/p2p/v2/signal":
+		case "/p2p/v3/signal":
 			if blockSignal.Load() {
 				http.Error(w, "offline", 503)
 				return
 			}
 			signals <- r.Context().Value(connectionKey{}).(net.Conn)
-		case "/p2p/v2/host/directory":
+		case "/p2p/v3/host/directory":
 			snapshots.Add(1)
 			if failNext.Swap(false) {
 				http.Error(w, "fixture", 503)
@@ -93,7 +93,7 @@ func TestDirectoryIdleRetryAndReconnect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = device.Post(ctx, server.URL, controller.Token, "/p2p/v2/pairings/request", map[string]any{"host": info["deviceId"], "id": id, "envelope": envelope}, nil); err != nil {
+		if err = device.Post(ctx, server.URL, controller.Token, "/p2p/v3/pairings/request", map[string]any{"host": info["deviceId"], "id": id, "envelope": envelope}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

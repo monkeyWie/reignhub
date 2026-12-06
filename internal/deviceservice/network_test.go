@@ -17,7 +17,7 @@ func TestNetworkDiscoveryAdvertisesReachableSTUNHost(t *testing.T) {
 	}
 	s.STUNPort = "26331"
 	s.TCPSTUNPort = "26331"
-	request := httptest.NewRequest("POST", "https://hub.example:26331/p2p/v2/config", strings.NewReader(`{}`))
+	request := httptest.NewRequest("POST", "https://hub.example:26331/p2p/v3/config", strings.NewReader(`{}`))
 	response := httptest.NewRecorder()
 	s.ServeHTTP(response, request)
 	var policy connectivity.Policy
@@ -32,7 +32,7 @@ func TestNetworkDiscoveryAdvertisesReachableSTUNHost(t *testing.T) {
 	}
 	s.Network.SelfSTUN = []string{"stun:udp.example:26331"}
 	s.Network.TCPSTUN = []string{"tcp.example:26332"}
-	request = httptest.NewRequest("POST", "https://hub.example/p2p/v2/config", strings.NewReader(`{}`))
+	request = httptest.NewRequest("POST", "https://hub.example/p2p/v3/config", strings.NewReader(`{}`))
 	response = httptest.NewRecorder()
 	s.ServeHTTP(response, request)
 	_ = json.Unmarshal(response.Body.Bytes(), &policy)

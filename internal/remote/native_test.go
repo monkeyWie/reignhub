@@ -20,7 +20,7 @@ func TestNativeDirectQUIC(t *testing.T) {
 	room.RelayAllowed = func(string, string, string) bool { return false }
 	// Reject all WS data sockets to verify both legs of the actual RPC.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/p2p/v2/relay" {
+		if r.URL.Path == "/p2p/v3/relay" {
 			http.Error(w, "disabled", 503)
 			return
 		}

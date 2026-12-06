@@ -171,10 +171,9 @@ func (w *sessionStream) startSnapshot() {
 			if prior == nil {
 				prior = w.s.transcript
 			}
-			verifying := !w.verified
-			if err == nil && w.snapshotMatches(epoch, t) && w.target != control.LocalTarget && needsEarlierSnapshotPage(prior, t, verifying) {
+			if err == nil && w.snapshotMatches(epoch, t) && w.target != control.LocalTarget && needsEarlierSnapshotPage(prior, t) {
 				go func() {
-					t, err := w.bridgeSnapshot(prior, t, verifying)
+					t, err := w.bridgeSnapshot(prior, t)
 					w.s.cx.Post(func() {
 						if w.current() {
 							w.finishSnapshot(started, epoch, t, err)

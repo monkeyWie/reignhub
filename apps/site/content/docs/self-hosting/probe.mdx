@@ -36,7 +36,7 @@ Set Worker variables and redeploy:
 EXTERNAL_STUN=["probe.example.com:26331"]
 ```
 
-Clients still configure only the Worker HTTPS URL. `/p2p/v2/config` publishes these endpoints.
+Clients still configure only the Worker HTTPS URL. `/p2p/v3/config` publishes these endpoints.
 
 Put public and self-hosted nodes in the same list. The control service always advertises Cloudflare, Google and Bilibili (`stun.chat.bilibili.com:3478`) for UDP discovery. Omit the list or use `[]` to add no other nodes. A Go control service uses `services.control.stunServers` with the same values and also publishes its local STUN listeners. Browsers have no raw TCP API; TCP probing is primarily for native clients.
 
@@ -61,7 +61,7 @@ Allow inbound UDP and TCP on port 26332. Keep the node database on a persistent 
 [{ "addresses": ["203.0.113.10:26332","wss://relay.example.com"], "credential": "REPLACE_WITH_NODE_CREDENTIAL" }]
 ```
 
-Browsers use the `wss://` origin in the array. Terminate HTTPS with Caddy or Nginx and forward WebSocket upgrades to the Go listener on port 26330/TCP. Control appends `/p2p/v2/node`. The node uses one credential for WSS, UDP and TCP. For a WSS-only relay, list only the WSS origin and set `services.relay.native.enable` to `false`. Paired controllers can reconnect while control is offline when both endpoints can reach the node.
+Browsers use the `wss://` origin in the array. Terminate HTTPS with Caddy or Nginx and forward WebSocket upgrades to the Go listener on port 26330/TCP. Control appends `/p2p/v3/node`. The node uses one credential for WSS, UDP and TCP. For a WSS-only relay, list only the WSS origin and set `services.relay.native.enable` to `false`. Paired controllers can reconnect while control is offline when both endpoints can reach the node.
 
 For multiple nodes, add one entry per relay. A shared address advertises both protocols. Use `["udp:probe.example.com:3478","tcp:probe.example.com:3479"]` for separate endpoints. This syntax applies to both STUN and each relay’s `addresses` array on Go and Worker. Redeploy the Worker or restart the Go control after editing its configuration.
 

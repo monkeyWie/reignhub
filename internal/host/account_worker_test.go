@@ -91,7 +91,7 @@ func TestAccountWorkerDirectAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	invoke(t, m, "host.account.verify", map[string]string{"email": email, "otp": mail.OTP, "serviceUrl": origin, "controllerToken": token})
-	raw, err := hub.Account(ctx, origin, "Account fixture", "devices", device.AccountRequest{})
+	raw, err := hub.Account(ctx, origin, "Account fixture", "status", device.AccountRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

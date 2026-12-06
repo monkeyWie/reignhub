@@ -15,7 +15,7 @@ var gzipWriters = sync.Pool{New: func() any {
 }}
 
 const (
-	Version    = 4
+	Version    = 5
 	ChunkSize  = 4096
 	MaxPayload = 16 << 20
 	Identity   = "identity"

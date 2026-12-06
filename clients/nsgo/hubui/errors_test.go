@@ -47,7 +47,7 @@ type writerConflictAPI struct {
 
 func (*writerConflictAPI) CanHost() bool { return false }
 func (f *writerConflictAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
-	if method == "host.activate" || method == "host.enable" {
+	if method == "host.enable" {
 		f.activations.Add(1)
 	}
 	if method == "client.call" && str(r, "method") == "send" {

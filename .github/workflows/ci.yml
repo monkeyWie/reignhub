@@ -468,7 +468,8 @@ jobs:
           cat > build-notes.md <<'NOTES'
           One workspace for your agents. Bring Codex, Claude Code and Pi sessions together by project on desktop, mobile and Web. Agents and their working files stay on your computer.
 
-          - Upgrading from 0.x: the 1.0 clients start with fresh local storage. Save any unsent drafts and keep your current desktop data directory before upgrading. Plan to pair devices again.
+          - Update controllers, hosts and all services together. This release uses service protocol 3, encrypted RPC 5 and native relay ALPN 4.
+          - The current turn’s code review floats above the conversation. A new turn clears the previous review.
           - Conversation history loads in pages as you scroll. Native and browser clients persist individual messages and keep a bounded window in memory.
           - Desktop sessions include terminal tabs. Hosts manage paired devices’ terminal access in Connection settings.
           - Paired controllers try available routes in parallel. The first verified route serves requests, healthy P2P takes priority, and paths of the same kind compete on end-to-end latency. Update both the controller and the host for the new connection protocol.
@@ -481,7 +482,7 @@ jobs:
           - Linux: DEB, Arch Linux packages and AppImage for x64 and arm64; GTK 4 is required.
           - Android packages ending in `-debug.apk` use a temporary development signing key and cannot update previous builds with another key. A configured persistent signing identity removes this suffix.
           - iOS `-unsigned.ipa` requires your own signing/provisioning before installation.
-          - Standalone reignhub-server binaries embed Web, use SQLite, and enable TCP/UDP discovery by default. Edit the bundled config.json before starting. When upgrading from RC.2, set `enable: false` on any Go service or transport previously disabled by omission.
+          - Standalone reignhub-server binaries embed Web, use SQLite, and enable TCP/UDP discovery by default. Edit the bundled config.json before starting.
           - To run a STUN and native relay node, use `{"services":{"control":{"enable":false}}}`. Read the persistent node credential with `--print-relay-credential` and register it with the control service. Open 26331 and 26332 on UDP and TCP. Follow the [open-source self-hosting guide](https://reignhub.app/docs/self-hosting).
           - GitHub displays the SHA-256 digest for each download.
           - Native clients default to https://reignhub.app; self-hosted services can be configured in settings. Web uses its current origin.

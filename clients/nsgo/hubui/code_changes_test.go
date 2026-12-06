@@ -37,9 +37,9 @@ func TestTurnChangeReplacementAndPaging(t *testing.T) {
 		t.Fatal("reverted change still shown")
 	}
 	page, _ := displayRecords(Object{"turns": []Object{edit}})
-	rows := messagesWithQuestions(page, nil, "next")
-	if rows[len(rows)-1].Role != "changes" || rows[len(rows)-1].Changes.turn != "edit" {
-		t.Fatal("older edit lost during paging")
+	rows := messagesWithQuestions(page, nil)
+	if rows[len(rows)-1].Role != "assistant" {
+		t.Fatal("historical changes inserted a list row")
 	}
 }
 
@@ -94,8 +94,8 @@ func testTurnCodeReview(t *testing.T, dark bool) {
 	}
 	pressFile := func() {
 		if nsgotest.Target() == "macos" {
-			bounds := app.Find(id).Bounds().Size
-			app.PressAt(id, core.Point{X: bounds.Width / 2, Y: bounds.Height - 2})
+			app.Focus(id)
+			app.Key("space")
 		} else {
 			app.Press(id)
 		}
@@ -106,7 +106,12 @@ func testTurnCodeReview(t *testing.T, dark bool) {
 	app.WaitUntil(time.Second, func() bool { return app.Find(id).Props.Expanded })
 
 	selector := "id:diff-select-internal/network/status.go"
-	app.Press(selector)
+	if nsgotest.Target() == "macos" {
+		app.Focus(selector)
+		app.Key("space")
+	} else {
+		app.Press(selector)
+	}
 	app.WaitFor("id:diff-source-code", time.Second)
 	app.Screenshot(fmt.Sprintf("turn-review-source-%t", dark))
 	if nsgotest.Target() == "" {
@@ -136,5 +141,47 @@ func TestDiffExcerptsPreserveSource(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Fatalf("excerpts = %#v", got)
 		}
+	}
+}
+
+func TestChangesFloatAndClearOnNextTurn(t *testing.T) {
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, newDemoAPI())
+		s.selected = Object{"id": "demo", "providerId": "codex-app"}
+		s.transcript = Object{"session": s.selected, "turns": []Object{diffFixtureTurn()}}
+		s.rebuildMessages()
+		return s.conversation(cx, true)
+	}, nsgotest.Size(390, 844))
+	const chip = "id:turn-changes-edit"
+	app.WaitFor(chip, time.Second)
+	list := globalBounds(app.Find("id:timeline"))
+	composer := globalBounds(app.Find("id:composer-card"))
+	pill := globalBounds(app.Find(chip))
+	if pill.Origin.Y < list.Origin.Y || pill.Origin.Y+pill.Size.Height > list.Origin.Y+list.Size.Height {
+		t.Fatal("review outside the list", pill, list)
+	}
+	app.Post(func() { s.queueOutgoing("next question", nil); s.changed() })
+	app.WaitUntil(time.Second, func() bool { return !app.Exists(chip) })
+	if globalBounds(app.Find("id:timeline")) != list || globalBounds(app.Find("id:composer-card")) != composer {
+		t.Fatal("hiding the floating review moved the list or composer")
+	}
+	app.Post(func() {
+		delete(s.outgoing, s.key())
+		s.selected["activeTurnId"] = "next"
+		s.changed()
+	})
+	app.Settle()
+	if app.Exists(chip) {
+		t.Fatal("late previous turn restored the review")
+	}
+	app.Post(func() {
+		s.transcript["turns"] = []Object{diffFixtureTurn(), {"id": "next", "items": []Object{}}}
+		s.rebuildMessages()
+		s.changed()
+	})
+	app.Settle()
+	if app.Exists(chip) {
+		t.Fatal("previous turn acquired a historical review row")
 	}
 }

@@ -226,15 +226,6 @@ func TestSendReportsGenuineStorageFailure(t *testing.T) {
 // A mostly hidden 205-item turn spans five network pages. The echo of
 // the initial prompt and a later steer both precede the newest 50 records.
 func TestReconnectKeepsUserMessagesOnOfflineReopen(t *testing.T) {
-	testReconnectUserMessages(t, false)
-}
-
-func TestReconnectRepairsPreviouslyTruncatedCache(t *testing.T) {
-	testReconnectUserMessages(t, true)
-}
-
-func testReconnectUserMessages(t *testing.T, truncated bool) {
-	t.Helper()
 	ctx := context.Background()
 	dao := timelineTestDAO(t)
 	key := persistence.Session{Env: "fixture-" + persistence.Revision(), Provider: "codex-app", ID: "demo-chat"}
@@ -261,10 +252,6 @@ func testReconnectUserMessages(t *testing.T, truncated bool) {
 	}
 	base := Object{"streamEpoch": "live", "resume": Object{"epoch": "live", "cursor": 1}, "nextCursor": "before-history",
 		"turns": []Object{before, {"id": "long", "status": "inProgress", "items": items[:1]}}}
-	if truncated {
-		base["partialTurn"] = "long"
-		base["turns"] = []Object{before, objects(page(155, 205)["turns"])[0]}
-	}
 	if err := dao.ApplyHistory(ctx, key, persistence.Diff("", nil, base)); err != nil {
 		t.Fatal(err)
 	}
@@ -287,9 +274,7 @@ func testReconnectUserMessages(t *testing.T, truncated bool) {
 		if len(api.snapshots) == 0 {
 			t.Fatal("accepted a suffix that skips the user's confirmed input")
 		}
-		if !truncated {
-			app.Find("text:Original request")
-		}
+		app.Find("text:Original request")
 		start := max(0, end-persistence.PageSize)
 		fragment := page(start, end)
 		if start == 0 {
@@ -351,12 +336,6 @@ func (f *historyStreamFixture) Call(ctx context.Context, method string, p Object
 }
 
 func TestReconnectBridgesWholeTurnsBeforeOfflineReopen(t *testing.T) {
-	for _, name := range []string{"disjoint", "previously misplaced"} {
-		t.Run(name, func(t *testing.T) { testReconnectWholeTurns(t, name == "previously misplaced") })
-	}
-}
-
-func testReconnectWholeTurns(t *testing.T, misplaced bool) {
 	ctx := context.Background()
 	dao := timelineTestDAO(t)
 	key := persistence.Session{Env: "order-" + persistence.Revision(), Provider: "codex-app", ID: "session"}
@@ -377,13 +356,6 @@ func testReconnectWholeTurns(t *testing.T, misplaced bool) {
 	}
 	// Most of this history is on disk outside the controller's current page.
 	base := page(1, 100)
-	if misplaced {
-		rows := objects(base["turns"])
-		old := rows[75]
-		copy(rows[75:], rows[76:])
-		rows[99] = old
-		base["turns"] = rows
-	}
 	base["resume"] = Object{"epoch": "live", "cursor": 1}
 	if err := dao.ApplyHistory(ctx, key, persistence.Diff("", nil, base)); err != nil {
 		t.Fatal(err)
@@ -402,9 +374,6 @@ func testReconnectWholeTurns(t *testing.T, misplaced bool) {
 	})
 	app.Post(s.startSessionWatch)
 	fragments := []Object{page(105, 106), page(102, 104), page(99, 101)}
-	if misplaced {
-		fragments = []Object{page(99, 106), page(90, 98), page(76, 89)}
-	}
 	for _, fragment := range fragments {
 		app.WaitUntil(2*time.Second, func() bool { return len(api.snapshots) > 0 || s.stream != nil && s.stream.verified })
 		if len(api.snapshots) == 0 {

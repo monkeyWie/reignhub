@@ -13,8 +13,8 @@ import (
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
-func TestHostViewsAndTakeoverConfirmation(t *testing.T) {
-	a := &window{cfg: config.Config{RelayURL: "wss://relay.example.com", RelayToken: strings.Repeat("r", 32), HostID: strings.Repeat("a", 32)}, key: strings.Repeat("ab", 32), providerID: "codex", refreshing: true, providers: []provider.Status{{ID: "codex", Name: "Codex Desktop", State: "detected", Installed: true, Running: true, InstallPath: "/Applications/Codex.app", Detail: "发现独立启动的 App；接入需正常退出后重新打开", Capabilities: provider.Capabilities{Desktop: true}}}, network: control.NetworkStatus{State: "connected", Peers: []control.PeerStatus{{ID: "example-client", Path: "P2P · WebRTC"}}}}
+func TestHostInventoryPairingAndSettings(t *testing.T) {
+	a := &window{cfg: config.Config{RelayURL: "wss://relay.example.com", RelayToken: strings.Repeat("r", 32), HostID: strings.Repeat("a", 32)}, key: strings.Repeat("ab", 32), refreshing: true, providers: []provider.Status{{ID: "codex", Name: "Codex Desktop", State: "detected", Installed: true, Running: true, InstallPath: "/Applications/Codex.app", Detail: "已发现 Codex", Capabilities: provider.Capabilities{Desktop: true}}}, network: control.NetworkStatus{State: "connected", Peers: []control.PeerStatus{{ID: "example-client", Path: "P2P · WebRTC"}}}}
 	a.updatePairing()
 	if a.qr == nil {
 		t.Fatal(a.error)
@@ -29,18 +29,6 @@ func TestHostViewsAndTakeoverConfirmation(t *testing.T) {
 		}
 	}
 	capture(t, tt, "agents.png")
-	if err := tt.Click("接入官方 App"); err != nil {
-		t.Fatal(err)
-	}
-	if !a.confirm || !tt.HasText("确认接入") {
-		t.Fatal("explicit restart confirmation missing")
-	}
-	if err := tt.Click("取消"); err != nil {
-		t.Fatal(err)
-	}
-	if a.confirm {
-		t.Fatal("confirmation not canceled")
-	}
 	if err := tt.Click("扫码配对"); err != nil {
 		t.Fatal(err)
 	}
