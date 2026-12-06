@@ -2,6 +2,18 @@ package filelink
 
 import "testing"
 
+func TestDrivePath(t *testing.T) {
+	for _, tc := range []struct{ href, want string }{
+		{"C:/images/second%20image.png", "C:/images/second image.png"},
+		{`D:\images\%23one%2520two.png`, `D:\images\#one%20two.png`},
+		{"C:/images/100%.png", "C:/images/100%.png"},
+	} {
+		if got, location := Path(tc.href); got != tc.want || location {
+			t.Errorf("Path(%q) = %q, %v", tc.href, got, location)
+		}
+	}
+}
+
 func TestSourceLocation(t *testing.T) {
 	for _, tc := range []struct{ href, cwd, label, hint string }{
 		{"/repo/src/main.go:156", "", "main.go (line 156)", "/repo/src/main.go (line 156)"},

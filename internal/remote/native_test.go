@@ -44,9 +44,26 @@ func TestNativeDirectQUIC(t *testing.T) {
 		t.Fatal(client.Path())
 	}
 	mapping := client.wire.mapping(client.Path())
+	controllerLink := client.wire.native.direct.Load()
+	if controllerLink == nil || mapping.LocalAddress == "" || mapping.PeerAddress == "" || mapping.LocalAddress != controllerLink.LocalAddress || mapping.PeerAddress != controllerLink.PeerAddress {
+		t.Fatalf("controller diagnostics do not match the QUIC link: %+v", mapping)
+	}
 	_, hostRoutes := status.LocalSnapshot()
-	if len(hostRoutes) != 1 || mapping.LocalAddress == "" || mapping.PeerAddress == "" || hostRoutes[0]["localAddress"] != mapping.PeerAddress || hostRoutes[0]["peerAddress"] != mapping.LocalAddress {
-		t.Fatalf("host and controller selected pair mismatch: %+v, %+v", mapping, hostRoutes)
+	if len(hostRoutes) != 1 {
+		t.Fatalf("expected one host route, got %+v", hostRoutes)
+	}
+	// NAT can rewrite the controller's source port on its way to the host.
+	// Compare the host's diagnostics with its own authenticated transport.
+	hostID, _ := hostRoutes[0]["peer"].(string)
+	status.mu.Lock()
+	hostWire := status.peers[hostID]
+	status.mu.Unlock()
+	if hostWire == nil {
+		t.Fatal("missing authenticated host peer")
+	}
+	hostLink := hostWire.native.direct.Load()
+	if hostLink == nil || hostRoutes[0]["localAddress"] != hostLink.LocalAddress || hostRoutes[0]["peerAddress"] != hostLink.PeerAddress {
+		t.Fatalf("host diagnostics do not match the QUIC link: %+v", hostRoutes)
 	}
 	sides := map[string]bool{}
 	for _, address := range client.wire.addresses.Snapshot() {

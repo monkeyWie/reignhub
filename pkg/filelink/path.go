@@ -23,6 +23,9 @@ func Path(href string) (path string, location bool) {
 	location = lineSuffix.MatchString(base) || lineFragment.MatchString(fragment)
 	base = lineSuffix.ReplaceAllString(base, "")
 	if drivePath(base) {
+		if decoded, err := url.PathUnescape(base); err == nil {
+			return decoded, location
+		}
 		return base, location
 	}
 	u, err := url.Parse(base)
