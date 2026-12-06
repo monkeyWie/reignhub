@@ -150,7 +150,7 @@ func TestLargeProgressiveHistoryKeepsNavigationResponsive(t *testing.T) {
 	// These are real UI actions while the final response is still outstanding.
 	app.Press("id:connection-status-demo-device")
 	app.WaitFor("id:dialog-connection-status", time.Second)
-	app.Press("id:dialog-connection-status-close")
+	app.Back()
 	app.Press("id:mobile-menu")
 	app.WaitFor("id:session-sidebar", time.Second)
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)

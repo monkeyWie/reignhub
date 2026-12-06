@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/nativepath"
 )
 
@@ -72,7 +73,24 @@ func (s *Server) Enroll(namespace, host, device, role, authority string, key ed2
 	return &Enrollment{Namespace: namespace, Endpoint: node.Endpoint, Host: host, Device: device, Role: role, Key: hex.EncodeToString(memberKey(node.secret, namespace, "", host, device, role))}
 }
 
-type RouteCredentials struct{ atomic.Pointer[Routes] }
+// Hosts maintain assigned managed registrations even when no controller is online.
+func (r *Routes) HostRefreshAfter(now time.Time) time.Duration {
+	if len(r.Nodes()) == 0 || r.Expires == 0 {
+		return 6 * time.Hour
+	}
+	return max(5*time.Second, time.Unix(r.Expires, 0).Sub(now)-time.Minute)
+}
+
+type RouteCredentials struct {
+	atomic.Pointer[Routes]
+	consumers atomic.Int32
+}
+
+// After the initial race only live managed node links consume new tickets.
+func (s *RouteCredentials) NeedsRenewal(now time.Time) bool {
+	r := s.Load()
+	return s.consumers.Load() > 0 && r != nil && r.Expires > 0 && r.Expires <= now.Add(90*time.Second).Unix()
+}
 
 func (e *Enrollment) SameNode(other *Enrollment) bool {
 	if e == nil || other == nil {
@@ -100,6 +118,28 @@ func (r *Routes) Nodes() []*Enrollment {
 	}
 	return out
 }
+
+// DiagnosticNodes exposes only public transport addresses and enrollment state.
+// Keep credentials and the unredacted WSS URL inside the transport.
+func (r *Routes) DiagnosticNodes(registered func(*Enrollment) bool) []map[string]any {
+	var out []map[string]any
+	for _, n := range r.Nodes() {
+		udp := connectivity.NodeAddress(n.AddressFor("QUIC"))
+		tcp := connectivity.NodeAddress(n.AddressFor("TCP"))
+		wss := connectivity.NodeAddress(n.WSS)
+		if udp == "" && tcp == "" && wss == "" {
+			continue
+		}
+		state := "assigned"
+		if registered != nil && registered(n) {
+			state = "registered"
+		} else if r.Expires > 0 && r.Expires <= time.Now().Unix() {
+			state = "expired"
+		}
+		out = append(out, map[string]any{"udp": udp, "tcp": tcp, "wss": wss, "state": state})
+	}
+	return out
+}
 func (r *Routes) member(e *Enrollment) *Enrollment {
 	for _, n := range r.Nodes() {
 		if n.SameNode(e) {
@@ -120,7 +160,9 @@ func (s *RouteCredentials) Renew(ctx context.Context, l *nativepath.Link, e *Enr
 	if s == nil || e == nil || e.Issuer == "" {
 		return
 	}
+	s.consumers.Add(1)
 	go func() {
+		defer s.consumers.Add(-1)
 		tick := time.NewTicker(10 * time.Second)
 		defer tick.Stop()
 		last := e.Grant

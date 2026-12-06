@@ -1,9 +1,13 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/png"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -223,6 +227,75 @@ func TestVisualizationExportBelongsToAgentAndThread(t *testing.T) {
 				}
 			} else if len(item.Attachments) != 0 {
 				t.Fatal("unexpected visualization export", session, item.ID)
+			}
+		}
+	}
+}
+
+func TestMarkdownImagesInThreadVisualizationSubdirectory(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	dateDir := filepath.Join(home, "visualizations", "2026", "11", "18")
+	dir := filepath.Join(dateDir, "thread", "illustrations")
+	other := filepath.Join(dateDir, "other", "illustrations")
+	for _, d := range []string{dir, other} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var original bytes.Buffer
+	if err := png.Encode(&original, image.NewRGBA(image.Rect(0, 0, 24, 16))); err != nil {
+		t.Fatal(err)
+	}
+	var answer strings.Builder
+	var sources []string
+	for _, name := range []string{"first.png", "second image.png", "third.PNG"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, original.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		url := strings.ReplaceAll(filepath.ToSlash(path), " ", "%20")
+		sources = append(sources, url)
+		fmt.Fprintf(&answer, "**Caption**\n\n![illustration](%s)\n\n", url)
+	}
+	foreign := filepath.Join(other, "private.png")
+	if err := os.WriteFile(foreign, original.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(&answer, "![other](<%s>)\n\n", filepath.ToSlash(foreign))
+	if err := os.Symlink(other, filepath.Join(dir, "alias")); err == nil {
+		fmt.Fprintf(&answer, "![alias](<%s>)\n\n", filepath.ToSlash(filepath.Join(dir, "alias", "private.png")))
+	}
+	p := &Provider{assets: assets.New(t.TempDir())}
+	raw := rawJSON(map[string]any{"id": "turn", "items": []any{
+		map[string]any{"id": "answer", "type": "agentMessage", "text": answer.String()},
+		map[string]any{"id": "user", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": answer.String()}}},
+	}})
+	turn := normalizeTurn(raw)
+	p.attachments(t.Context(), "thread", cwd, &turn, raw)
+	got := turn.Items[0].Attachments
+	if len(got) != len(sources) || len(turn.Items[1].Attachments) != 0 {
+		t.Fatalf("unexpected image exports: %v", turn.Items)
+	}
+	for i, a := range got {
+		if a.Source != sources[i] || a.Kind != "image" || !a.Inline || !a.Thumbnail || a.State != "ready" || a.Width != 24 || a.Height != 16 {
+			t.Fatalf("image metadata: %+v", a)
+		}
+		for _, thumbnail := range []bool{true, false} {
+			params := assets.Params{ID: a.ID, Thumbnail: thumbnail}
+			v, err := p.assets.Handle(t.Context(), assets.Scope(p.providerID(), "thread"), "attachment.read", params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := base64.StdEncoding.DecodeString(v.(assets.Chunk).Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := image.Decode(bytes.NewReader(b)); err != nil || (!thumbnail && !bytes.Equal(b, original.Bytes())) {
+				t.Fatal("unreadable image", err)
+			}
+			if _, err := p.assets.Handle(t.Context(), assets.Scope(p.providerID(), "other"), "attachment.read", params); err == nil {
+				t.Fatal("read crossed thread boundary")
 			}
 		}
 	}

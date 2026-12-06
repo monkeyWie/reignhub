@@ -23,7 +23,7 @@ func noticeFixture(t *testing.T, width int, dark bool) (*nsgotest.App, *State) {
 			s.noticeOverlay(cx),
 			core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
 		}}
-	}, nsgotest.Size(core.Points(width), 844), nsgotest.Environment(core.Environment{Dark: dark}))
+	}, nsgotest.Size(core.Points(width), 844), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: dark}))
 	return app, s
 }
 

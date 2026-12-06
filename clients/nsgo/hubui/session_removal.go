@@ -182,17 +182,9 @@ func (s *State) finishSessionRemoval(ss Object) {
 }
 
 func (s *State) clearRemovedSelection(target, agent, id string) {
-	s.cancelSessionEntry()
-	if s.target == target && str(s.selected, "id") == id && agentFamily(str(s.selected, "providerId")) == agentFamily(agent) {
+	s.forgetRoutes(target, agent, id)
+	if s.target == target && str(s.selected, "id") == id && agentFamily(str(s.selected, "providerId")) == agentFamily(agent) && s.cancelEntry == nil {
 		s.showHome()
-		if s.watchCancel != nil {
-			s.watchCancel()
-		}
-		s.sessionGeneration++
-		s.selected, s.transcript = nil, nil
-		s.messageRows, s.approvals, s.uploads = nil, nil, nil
-		s.transcriptLoading, s.transcriptSyncing = false, false
-		s.draft.Set("")
 	}
 }
 

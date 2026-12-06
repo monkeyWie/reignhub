@@ -16,8 +16,9 @@ import (
 // TCPCandidate is exchanged over the authenticated, encrypted signaling link.
 // The STUN transport is configured separately from WebRTC's UDP STUN URLs.
 type TCPCandidate struct {
-	Address string `json:"address"`
-	Kind    string `json:"kind"` // host or srflx
+	Address       string `json:"address"`
+	MappingServer string `json:"mappingServer,omitempty"`
+	Kind          string `json:"kind"` // host or srflx
 }
 type tcpSocket struct {
 	listener net.Listener
@@ -38,8 +39,8 @@ type TCPAgent struct {
 	onCandidate func(TCPCandidate)
 	onConn      func(net.Conn)
 	mu          sync.Mutex
-	remote      map[string]bool
-	local       map[string]bool
+	remote      map[string]TCPCandidate
+	local       map[string]TCPCandidate
 	slots       chan struct{}
 	wg          sync.WaitGroup
 	startOnce   sync.Once
@@ -50,7 +51,7 @@ type TCPAgent struct {
 func NewTCPAgent(ctx context.Context, onCandidate func(TCPCandidate), onConn func(net.Conn)) (*TCPAgent, error) {
 	life, cancel := context.WithTimeout(ctx, StageTimeout)
 	a := &TCPAgent{ctx: life, cancel: cancel, onCandidate: onCandidate, onConn: onConn,
-		remote: make(map[string]bool), local: make(map[string]bool), slots: make(chan struct{}, 16)}
+		remote: make(map[string]TCPCandidate), local: make(map[string]TCPCandidate), slots: make(chan struct{}, 16)}
 	for _, family := range []string{"tcp4", "tcp6"} {
 		l, err := (&net.ListenConfig{Control: reuseTCPPort}).Listen(life, family, ":0")
 		if err != nil {
@@ -143,11 +144,11 @@ func (a *TCPAgent) Wait() { a.wg.Wait() }
 
 func (a *TCPAgent) publish(c TCPCandidate) {
 	a.mu.Lock()
-	if a.local[c.Address] || len(a.local) >= 32 || a.ctx.Err() != nil {
+	if _, exists := a.local[c.Address]; exists || len(a.local) >= 32 || a.ctx.Err() != nil {
 		a.mu.Unlock()
 		return
 	}
-	a.local[c.Address] = true
+	a.local[c.Address] = c
 	a.mu.Unlock()
 	if a.Trace != nil {
 		a.Trace("TCP local %s %s", c.Kind, c.Address)
@@ -202,7 +203,7 @@ func (a *TCPAgent) probe(s *tcpSocket, server string) {
 			return
 		}
 		a.progress("tcp-stun:"+s.network+server, "已获得 TCP 公网映射", server+" → "+mapped.String(), "success")
-		a.publish(TCPCandidate{Address: mapped.String(), Kind: "srflx"})
+		a.publish(TCPCandidate{Address: mapped.String(), Kind: "srflx", MappingServer: NodeAddress(server)})
 		select {
 		case <-a.ctx.Done():
 			return
@@ -221,11 +222,16 @@ func (a *TCPAgent) AddRemote(c TCPCandidate) {
 		return
 	}
 	a.mu.Lock()
-	if a.remote[c.Address] || len(a.remote) >= 32 || a.ctx.Err() != nil {
+	if _, seen := a.remote[c.Address]; seen || len(a.remote) >= 32 || a.ctx.Err() != nil {
 		a.mu.Unlock()
 		return
 	}
-	a.remote[c.Address] = true
+	if c.Kind == "srflx" && len(c.MappingServer) <= 260 {
+		c.MappingServer = NodeAddress(c.MappingServer)
+	} else {
+		c.MappingServer = ""
+	}
+	a.remote[c.Address] = c
 	a.mu.Unlock()
 	if a.Trace != nil {
 		a.Trace("TCP remote %s %s", c.Kind, c.Address)
@@ -239,17 +245,17 @@ func (a *TCPAgent) AddRemote(c TCPCandidate) {
 			// Each side dials while still accepting, so either inbound accept or
 			// simultaneous-open completion can yield the authenticated channel.
 			for attempt := 0; attempt < 64 && a.ctx.Err() == nil; attempt++ {
-				c, err := a.dial(a.ctx, s, c.Address)
+				conn, err := a.dial(a.ctx, s, c.Address)
 				if a.Trace != nil {
 					a.Trace("TCP dial %s source=%s attempt=%d result=%v", s.network, s.local, attempt, err)
 				}
 				if err == nil {
 					select {
 					case a.slots <- struct{}{}:
-						a.onConn(c)
+						a.onConn(&DialedTCPConn{Conn: conn, Candidate: c})
 						<-a.slots
 					default:
-						_ = c.Close()
+						_ = conn.Close()
 					}
 					return
 				}
@@ -269,4 +275,16 @@ func (a *TCPAgent) progress(id, message, detail, state string) {
 	if a.Progress != nil && a.ctx.Err() == nil {
 		a.Progress(Progress{ID: id, Stage: "tcp", Message: message, Detail: detail, State: state})
 	}
+}
+
+// DialedTCPConn retains the exact advertised candidate used by a successful dial.
+type DialedTCPConn struct {
+	net.Conn
+	Candidate TCPCandidate
+}
+
+func (a *TCPAgent) LocalCandidate(address string) TCPCandidate {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.local[address]
 }

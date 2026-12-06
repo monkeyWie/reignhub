@@ -14,14 +14,20 @@ import (
 
 	"github.com/liyue201/goqr"
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/base/camera"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
 func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
+	if kind == "account" {
+		return s.accountDialog(cx)
+	}
 	if kind == "ports" {
 		return s.portsDialog(cx)
 	}
@@ -43,7 +49,7 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 			id := s.connectionDetailTarget
 			a := s.connection(id).attempt
 			active := a != nil && a.active
-			return fmt.Sprintf("%s|%p|%t|%s", id, a, active, s.connectionDetails(id))
+			return fmt.Sprintf("%s|%p|%t", id, a, active)
 		})
 		return core.Dynamic(func(cx *core.Scope) core.Node {
 			_ = mode.Get()
@@ -66,25 +72,41 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 	}
 	mounted := true
 	dialogTarget := s.target
+	cacheDevice, deviceCache := strings.CutPrefix(kind, "clear-cache:")
+	if deviceCache {
+		if cacheDevice == "" {
+			return nil
+		}
+		dialogTarget = cacheDevice
+	} else if kind == "clear-cache-all" {
+		dialogTarget = ""
+	}
 	if (kind == "device" || kind == "forget") && s.deviceMenuTarget != "" {
 		dialogTarget = s.deviceMenuTarget
 	}
 	cx.Cleanup(func() { mounted = false })
 	close := func() {
-		if mounted {
-			s.closeDialog()
+		if !mounted {
+			return
 		}
+		if deviceCache {
+			s.deviceMenuTarget = cacheDevice
+			s.dialog.Set(choose(cacheDevice == control.LocalTarget, "local", "device"))
+			return
+		}
+		s.closeDialog()
+	}
+	if kind == "code-changes" {
+		return s.codeChangesDialog(cx, close)
 	}
 	pending := func() bool {
 		key := ""
 		switch {
 		case kind == "agent-config" || strings.HasPrefix(kind, "agent-config:"):
 			key = "save-agent"
-		case kind == "account":
-			return s.actionPending("account-start") || s.actionPending("account-refresh") || s.actionPending("account-verify")
 		case kind == "password" || kind == "service-settings":
 			key = "dialog-save"
-		case kind == "clear-cache":
+		case deviceCache || kind == "clear-cache-all":
 			key = "confirm-clear-cache:" + dialogTarget
 		case kind == "forget":
 			key = "confirm-forget:" + dialogTarget
@@ -130,69 +152,6 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 			}
 			s.call("save-agent", "host.agent.save", Object{"id": id.Get(), "agent": value}, func(any) { close(); s.showNotice("Agent 配置已保存，重启 ReignHub 后生效") })
 		}))
-	case kind == "account":
-		title = "账号与设备同步"
-		footer = nil
-		prefix := "client.account."
-		origin := serviceOrigin()
-		if s.api.CanHost() && str(s.host, "serviceUrl") != "" {
-			origin = str(s.host, "serviceUrl")
-		}
-		service := core.NewSignal(cx, origin)
-		if s.api.CanHost() {
-			prefix = "host.account."
-		}
-		if !isWeb() && !flag(s.accountStatus, "linked") {
-			title = locales.For(cx).SignInTitle()
-			d.Style.Width = core.Pt(396)
-			children = append(children, s.emailSignIn(cx, service, prefix, close))
-			break
-		}
-		if !s.api.CanHost() {
-			children = append(children, field("account-service", "服务地址", service, false))
-		}
-		children = append(children, label(cx, "同一账号的电脑会自动连接，会话会出现在侧边栏。", 13, true))
-		if isWeb() && s.accountLogin != nil {
-			children = append(children, label(cx, "授权码："+str(s.accountLogin, "code"), 17, false), s.copyButton(cx, "copy-login-code", "复制授权码", "outline", func() string { return str(s.accountLogin, "code") }), button(cx, "open-login-page", "在浏览器中打开登录页面", nil, "outline", func() { cx.OpenURL(str(s.accountLogin, "url"), nil) }))
-		}
-		if s.accountStatus != nil {
-			children = append(children, label(cx, choose(flag(s.accountStatus, "linked"), "账号已绑定 · "+str(s.accountStatus, "plan"), "尚未绑定账号"), 13, false))
-		}
-		if isWeb() && !flag(s.accountStatus, "linked") {
-			footer = append(footer, s.actionButton(cx, "account-start", "登录与绑定", nil, "primary", func() {
-				params := Object{"service": service.Get(), "name": s.clientName}
-				s.call("account-start", prefix+"start", params, func(v any) {
-					s.accountLogin = object(v)
-					if str(s.accountLogin, "state") == "approved" {
-						s.accountLogin = nil
-						s.refreshAccountStatus()
-						return
-					}
-					cx.OpenURL(str(s.accountLogin, "url"), nil)
-				})
-			}))
-		}
-		footer = append(footer, s.actionButton(cx, "account-refresh", "刷新账号设备", nil, "outline", func() {
-			params := Object{"service": service.Get(), "name": s.clientName}
-			loginID := str(s.accountLogin, "id")
-			s.runAction("account-refresh", func(ctx context.Context) (any, error) {
-				if loginID != "" {
-					if _, err := s.api.Call(ctx, prefix+"poll", Object{"service": params["service"], "name": params["name"], "id": loginID}, "", nil); err != nil {
-						return nil, err
-					}
-				}
-				status, err := s.api.Call(ctx, prefix+"status", params, "", nil)
-				if err != nil {
-					return nil, err
-				}
-				devices, err := s.api.Call(ctx, prefix+"devices", params, "", nil)
-				return Object{"status": status, "devices": object(devices)["devices"], "service": object(devices)["service"]}, err
-			}, func(v any) {
-				result := object(v)
-				s.accountStatus = object(result["status"])
-				s.applyAccountDirectory(str(result, "service"), objects(result["devices"]))
-			})
-		}))
 	case kind == "session-access-help":
 		help := sessionAccessHelp(s.error, s.failure)
 		if help.Title == "" {
@@ -212,6 +171,7 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 		relay := core.NewSignal(cx, false)
 		if s.scanned != nil {
 			service.Set(str(s.scanned, "service"))
+			relay.Set(flag(s.scanned, "relayOnly"))
 			initialCode := str(s.scanned, "connectionId")
 			if initialCode == "" {
 				initialCode = str(s.scanned, "code")
@@ -221,7 +181,7 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 		if !isWeb() {
 			children = append(children, field("connection-service", "服务地址（HTTP / HTTPS）", service, false))
 		}
-		children = append(children, codeField(cx, "connection-code", locales.For(cx).PairingDeviceID(), code, nil, nil), field("connection-password", "访问密码（留空则请求主机确认）", password, true), ui.Checkbox{TestID: "relay-only", Text: "仅用中继（用于诊断）", Checked: relay.Get, OnChange: relay.Set}, label(cx, "当前设备会保存配对身份与会话缓存，请仅在可信设备上使用。", 12, true))
+		children = append(children, codeField(cx, "connection-code", locales.For(cx).PairingDeviceID(), code, nil, nil, nil), field("connection-password", "访问密码（留空则请求主机确认）", password, true), ui.Checkbox{TestID: "relay-only", Text: locales.For(cx).NetworkRelayOnly(), Checked: relay.Get, OnChange: relay.Set}, label(cx, "当前设备会保存配对身份与会话缓存，请仅在可信设备上使用。", 12, true))
 		submit := button(cx, "connect-submit", "连接", nil, "primary", func() {
 			p := Object{"service": strings.TrimRight(strings.TrimSpace(service.Get()), "/"), "code": code.Get(), "password": password.Get(), "relayOnly": relay.Get(), "name": s.clientName}
 			if s.scanned != nil {
@@ -278,15 +238,33 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 	case kind == "create":
 		return core.Untracked(cx, func() core.Node { return s.creationDialog(cx, d, close) })
 
-	case kind == "clear-cache":
-		title = "清除这台设备的附件缓存？"
-		children = append(children, label(cx, "仅清除控制端已下载的附件，下次查看时会从被控端重新读取。", 13, true))
+	case deviceCache || kind == "clear-cache-all":
+		msgs := locales.For(cx)
+		title = msgs.ClearAllDeviceCaches()
+		if deviceCache {
+			title = msgs.ClearDeviceCache(s.environmentName(cacheDevice))
+		}
+		children = append(children, label(cx, msgs.CacheContents(), 13, true))
 		target := dialogTarget
-		footer = append(footer, busyButton(cx, "confirm-clear-cache", "清除缓存", nil, "primary", pending, func() {
+		footer = append(footer, busyButton(cx, "confirm-clear-cache", msgs.ClearCache(), nil, "primary", pending, func() {
 			s.runAction("confirm-clear-cache:"+dialogTarget, func(ctx context.Context) (any, error) {
+				s.cacheWriteMu.Lock()
+				defer s.cacheWriteMu.Unlock()
+				s.cacheGeneration.Add(1)
 				return s.api.Call(ctx, "client.assetCache.clear", Object{}, target, nil)
-			}, func(any) { close(); s.resetImages(); s.showNotice("附件缓存已清除") })
+			}, func(any) {
+				close()
+				if target == "" || target == s.target {
+					s.resetImages()
+				}
+				s.showNotice(msgs.CacheCleared())
+			})
 		}))
+	case kind == "text-preview" && len(s.preview) > 0:
+		a := s.preview[0]
+		title = str(a, "name")
+		children = append(children, s.attachmentTextPreview(cx, a))
+		footer = []core.Node{button(cx, "text-preview-download", "下载文件", lucide.Download, "outline", func() { s.download(a, nil) }), button(cx, "text-preview-close", "关闭", nil, "primary", close)}
 	case kind == "forget":
 		title = "移除设备？"
 		children = append(children, label(cx, "删除本机保存的配对身份与该设备的消息、附件缓存和未发送草稿。", 13, false))
@@ -300,6 +278,9 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 				if s.draftWriter != nil {
 					_ = s.draftWriter.flush(ctx)
 				}
+				s.cacheWriteMu.Lock()
+				defer s.cacheWriteMu.Unlock()
+				s.cacheGeneration.Add(1)
 				_, err := s.api.Call(ctx, "client.forget", Object{"id": id}, "", nil)
 				return removalResult{err}, nil
 			}, func(v any) {
@@ -311,6 +292,8 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 					return
 				}
 				close()
+				s.cx.Storage().RemoveItem("pending-relay-only:" + id)
+				s.forgetRoutes(id, "", "")
 				if s.target == id {
 					s.selectDevice("")
 				}
@@ -353,6 +336,9 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 			})
 		}))
 	case kind == "downloads":
+		if ui.Touch(cx) {
+			return s.downloadSheet(cx, close)
+		}
 		title, footer = locales.For(cx).Downloads(), nil
 		children = []core.Node{s.downloadList(cx, func() core.Length { return core.Pct(100) })}
 	case kind == "scan":
@@ -397,15 +383,15 @@ func pairingQRImage(cx *core.Scope, payload func() string, size core.Points) cor
 	})
 }
 
-// Keep dismissal in the header; the footer belongs to the dialog's decisions.
-func modalDialog(cx *core.Scope, d ui.Dialog, close func()) ui.Dialog {
+// Desktop dialogs keep dismissal in the header. Touch sheets use native gestures.
+func modalDialog(cx *core.Scope, d ui.Dialog, close func()) core.Node {
 	if d.Label == "" {
 		d.Label = d.Title
 	}
 	return modalWithHeader(cx, d, dialogHeader(cx, d.TestID+"-close", d.Title, close))
 }
 
-func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) ui.Dialog {
+func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) core.Node {
 	children := []core.Node{header}
 	if d.Description != "" {
 		children = append(children, label(cx, d.Description, 13, true))
@@ -413,7 +399,7 @@ func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) ui.Dialog {
 	d.Title, d.Description = "", ""
 	if ui.Touch(cx) {
 		// The sheet's max height alone clips a long form's footer. Let only
-		// its body shrink/scroll, keeping the close and decision actions visible.
+		// its body shrink/scroll, keeping the header and decision actions visible.
 		body := new(core.Ref)
 		if cx.Env().OS() == core.OSAndroid {
 			// Android can reveal the focused field before the sheet moves above
@@ -434,16 +420,12 @@ func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) ui.Dialog {
 				d.Footer[i] = action
 			}
 		}
-		style := d.StyleFunc
-		d.StyleFunc = func() core.Style {
-			var st core.Style
-			if style != nil {
-				st = style()
-			}
-			keyboard := cx.Env().KeyboardHeight()
-			return st.Merge(core.Style{Width: core.Pct(100), MaxWidth: core.Pct(100), Bottom: core.Pt(keyboard),
-				MaxHeight: core.Pt(max(0, cx.Env().Window().Height-keyboard-max(16, cx.Env().SafeArea().Top)))})
+		if len(d.Footer) > 0 {
+			d.Children = append(d.Children, core.View{Style: core.Style{Direction: core.ColumnReverse, Gap: 8, FlexShrink: 0}, Children: d.Footer})
 		}
+		return bottomSheet(cx, base.Sheet{TestID: d.TestID, Label: d.Label, LabelFunc: d.LabelFunc, Role: d.Role,
+			Open: d.Open, OnOpenChange: d.OnOpenChange, OnClose: d.OnClose, OnConfirm: d.OnConfirm,
+			NoCloseOnBackdropPress: d.NoCloseOnBackdropPress, NoCloseOnEscape: d.NoCloseOnEscape, Children: d.Children})
 	} else {
 		d.Children = append(children, d.Children...)
 	}
@@ -451,9 +433,16 @@ func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) ui.Dialog {
 }
 
 func dialogHeader(cx *core.Scope, id, title string, close func(), actions ...core.Node) core.Node {
-	x := dialogCloseButton(cx, id, close)
 	t := core.Text{Content: title, Role: core.RoleHeader, Style: ui.TypeTitle.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)})}
-	return core.View{TestID: id + "-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Margin: core.Edges{Top: -8, Right: -8}}, Children: append(append([]core.Node{t}, actions...), x)}
+	header := core.View{TestID: id + "-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, FlexShrink: 0}, Children: append([]core.Node{t}, actions...)}
+	if ui.Touch(cx) {
+		t.Style.FontSize, t.Style.LineHeight, t.Style.FontWeight = 17, 23, core.FontWeightSemibold
+		header.Children[0] = t
+	} else {
+		header.Style.Margin = core.Edges{Top: -8, Right: -8}
+		header.Children = append(header.Children, dialogCloseButton(cx, id, close))
+	}
+	return header
 }
 
 func dialogCloseButton(cx *core.Scope, id string, close func()) core.View {
@@ -553,8 +542,57 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 		cx.OnKey("left", func() { move(-1) })
 		cx.OnKey("right", func() { move(1) })
 	}
+	full := core.NewSignal(cx, false)
+	touch := s.mobileClient || cx.Env().Idiom() == core.IdiomPhone || cx.Env().Idiom() == core.IdiomTablet
+	edgeToEdge := func() bool { return touch && full.Get() }
+	toolsShown := core.NewSignal(cx, false)
+	showTools := func() bool { return !edgeToEdge() || toolsShown.Get() }
+	toggleTools := func() { toolsShown.Set(!toolsShown.GetUntracked()) }
+	ownsWindow := false
+	leaveWindow := func() {
+		if ownsWindow {
+			desktop.SetFullScreen(cx, false)
+			ownsWindow = false
+		}
+	}
+	cx.Cleanup(leaveWindow)
+	var currentCamera *camera.State
+	toggleFull := func() {
+		if currentCamera != nil {
+			currentCamera.Fit()
+		}
+		if full.Get() {
+			leaveWindow()
+			full.Set(false)
+			return
+		}
+		toolsShown.Set(false)
+		full.Set(true)
+		if (cx.Env().Desktop() || cx.Env().OS() == core.OSWeb) && !desktop.FullScreen(cx) {
+			ownsWindow = true
+			desktop.SetFullScreen(cx, true)
+		}
+	}
+	tool := func(cx *core.Scope, id, title string, icon func() *core.SVG, action func()) core.View {
+		v := contextualIconButton(cx, id, title, icon, action)
+		v.StyleFunc = func() core.Style {
+			if edgeToEdge() {
+				return core.Style{Color: core.RGB(0xffffff), Width: core.Pt(40), Height: core.Pt(44)}
+			}
+			return contextualIconStyle(cx)
+		}
+		return v
+	}
+	screenButton := core.Dynamic(func(cx *core.Scope) core.Node {
+		if full.Get() {
+			return tool(cx, "preview-fullscreen", "退出全屏", lucide.Minimize, toggleFull)
+		}
+		return tool(cx, "preview-fullscreen", "全屏预览", lucide.Maximize, toggleFull)
+	})
+	pixels := core.NewSignal(cx, core.Size{})
+	toolbarHeight := core.NewSignal(cx, core.Points(36))
 	ref := new(core.Ref)
-	download := contextualIconButton(cx, "preview-download", "下载图片", lucide.Download, func() {
+	download := tool(cx, "preview-download", "下载图片", lucide.Download, func() {
 		if len(s.preview) > 0 {
 			s.download(s.preview[index.Get()], downloadOrigin(ref))
 		}
@@ -565,7 +603,7 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 		return owner == s.key() && index.Get() < len(s.preview) && s.canRevealAttachment(cx, s.preview[index.Get()])
 	}
 	reveal := core.Show{When: canReveal, Then: func(cx *core.Scope) core.Node {
-		return contextualIconButton(cx, "preview-reveal", "打开所在文件夹", lucide.FolderOpen, func() {
+		return tool(cx, "preview-reveal", "打开所在文件夹", lucide.FolderOpen, func() {
 			if canReveal() {
 				s.revealAttachment(s.preview[index.Get()])
 			}
@@ -574,10 +612,20 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 	actionWidth := core.NewSignal(cx, core.Points(0))
 	actions := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0},
 		OnLayout: func(b core.Bounds) { actionWidth.Set(b.Size.Width) },
-		Children: []core.Node{reveal, download, contextualIconButton(cx, "preview-close", "关闭图片预览", lucide.X, close)}}
-	leading := core.View{StyleFunc: func() core.Style { return core.Style{MinWidth: core.Pt(actionWidth.Get())} }}
+		Children: []core.Node{reveal, download, screenButton, tool(cx, "preview-close", "关闭图片预览", lucide.X, close)}}
+	leading := core.View{StyleFunc: func() core.Style {
+		width := actionWidth.Get()
+		if edgeToEdge() {
+			width = min(width, max(0, cx.Env().Window().Width-width-162))
+		}
+		return core.Style{MinWidth: core.Pt(width)}
+	}}
 	if count > 1 {
-		leading.Children = []core.Node{dynamicText(cx, func() string { return fmt.Sprintf("%d / %d", index.Get()+1, count) }, 12, true)}
+		page := dynamicText(cx, func() string { return fmt.Sprintf("%d / %d", index.Get()+1, count) }, 12, true)
+		page.StyleFunc = func() core.Style {
+			return core.Style{Color: choose(edgeToEdge(), core.RGB(0xffffff), palette(cx).mutedText)}
+		}
+		leading.Children = []core.Node{page}
 	}
 	filename := dynamicText(cx, func() string {
 		if len(s.preview) == 0 {
@@ -586,11 +634,25 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 		return str(s.preview[index.Get()], "name")
 	}, 13, false)
 	filename.TestID = "preview-filename"
+	filename.StyleFunc = func() core.Style {
+		return core.Style{Color: choose(edgeToEdge(), core.RGB(0xffffff), palette(cx).foreground)}
+	}
 	filename.Style.WhiteSpace, filename.Style.TextAlign = core.WhiteSpaceNormal, core.TextAlignCenter
 	filename.Style.Width = core.Pct(100)
 	nameArea := core.Scroll{Style: core.Style{FlexGrow: 1, FlexShrink: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style { return core.Style{MaxHeight: core.Pt(cx.Env().Window().Height * .2)} }, Children: []core.Node{filename}}
-	toolbar := row(leading, nameArea, actions)
+	toolbar := row(leading, nameArea, actions).(core.View)
+	toolbar.TestID = "preview-toolbar"
+	toolbar.StyleFunc = func() core.Style {
+		if !edgeToEdge() {
+			return core.Style{}
+		}
+		inset := cx.Env().SafeArea()
+		return core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), ZIndex: 2,
+			Padding:   core.Edges{Top: inset.Top + 2, Left: inset.Left + 6, Right: inset.Right + 6, Bottom: 10},
+			Gradients: []core.Gradient{core.LinearGradient(180, core.RGB(0x000000).Faded(.72), core.RGB(0x000000).Faded(0))}}
+	}
+	toolbar.OnLayout = func(b core.Bounds) { toolbarHeight.Set(b.Size.Height) }
 	content := core.Dynamic(func(cx *core.Scope) core.Node {
 		if len(s.preview) == 0 {
 			return nil
@@ -602,6 +664,13 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 		if len(data) == 0 {
 			data = s.images[originalKey]
 		}
+		dimensions := core.Size{Width: core.Points(number(a, "width")), Height: core.Points(number(a, "height"))}
+		if len(data) > 0 {
+			if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+				dimensions = core.Size{Width: core.Points(cfg.Width), Height: core.Points(cfg.Height)}
+			}
+		}
+		pixels.Set(dimensions)
 		original := core.NewSignalFunc(cx, data, nil)
 		failure := core.NewSignal(cx, "")
 		ctx, cancel := context.WithCancel(cx.Context())
@@ -611,6 +680,7 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 			failure.Set("")
 			go func() {
 				b, err := s.attachmentBytes(ctx, target, p, session, a, false)
+				cfg, _, _ := image.DecodeConfig(bytes.NewReader(b))
 				cx.Post(func() {
 					if ctx.Err() != nil {
 						return
@@ -618,6 +688,9 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 					if err != nil {
 						failure.Set(err.Error())
 						return
+					}
+					if cfg.Width > 0 && cfg.Height > 0 {
+						pixels.Set(core.Size{Width: core.Points(cfg.Width), Height: core.Points(cfg.Height)})
 					}
 					original.Set(b)
 					s.cacheImage(originalKey, b)
@@ -627,14 +700,46 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 		if len(data) == 0 {
 			load()
 		}
+		// The camera fits its content at up to 1:1. Give a small original a
+		// larger, proportional frame when the user asks to fit the screen.
+		viewport := core.NewSignal(cx, core.Size{})
+		displayScale := core.NewMemo(cx, func() core.Points {
+			size, area := pixels.Get(), viewport.Get()
+			if !full.Get() || size.Width <= 0 || size.Height <= 0 {
+				return 1
+			}
+			return max(1, min((area.Width-2)/size.Width, (area.Height-2)/size.Height))
+		})
 		img := core.Image{TestID: "preview-image", Label: str(a, "name"), SourceFunc: func() core.ImageSource {
 			if b := original.Get(); len(b) > 0 {
 				return core.ImageSource{Data: b}
 			}
 			s.read()
 			return core.ImageSource{Data: s.images[thumbnailKey]}
-		}, ResizeMode: core.Contain, Style: fill.Merge(core.Style{AlignSelf: core.AlignStretch})}
+		}, ResizeMode: core.Contain,
+			OnLoad: func(size core.Size) {
+				if size.Width > 0 && size.Height > 0 && (len(original.GetUntracked()) > 0 || dimensions.Width <= 0 || dimensions.Height <= 0) {
+					pixels.Set(size)
+				}
+			},
+			OnError: func(err error) {
+				if len(original.GetUntracked()) > 0 {
+					failure.Set(err.Error())
+				}
+			},
+			StyleFunc: func() core.Style {
+				size := pixels.Get()
+				scale := displayScale.Get()
+				return core.Style{Width: core.Pt(max(1, size.Width*scale)), Height: core.Pt(max(1, size.Height*scale)), FlexShrink: 0}
+			},
+		}
 		status := core.Dynamic(func(cx *core.Scope) core.Node {
+			if !showTools() {
+				s.read()
+				if len(original.Get()) > 0 && failure.Get() == "" || len(s.images[thumbnailKey]) > 0 {
+					return nil
+				}
+			}
 			if msg := failure.Get(); msg != "" {
 				return row(label(cx, msg, 12, true), button(cx, "preview-retry", locales.For(cx).PreviewRetry(), lucide.RotateCcw, "outline", load))
 			}
@@ -644,29 +749,96 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 			return nil
 		})
 		imageStyle := fill.Merge(core.Style{AlignSelf: core.AlignStretch})
-		var imageView core.Node = img
-		if cx.Env().Desktop() && !s.mobileClient {
-			copyError := core.NewSignal(cx, "")
-			copyItem := copyImageMenuItem(func() { s.copyImage(a, original.GetUntracked(), copyError) })
-			items := attachmentMenuActions(copyItem, canReveal, func() { s.revealAttachment(a) }, func() { s.download(a, downloadOrigin(ref)) })
-			imageView = ui.ContextMenu{TestID: "preview-image-menu", Style: imageStyle,
-				Trigger: core.View{Style: imageStyle, Children: []core.Node{img, imageCopyErrorIndicator(cx, copyError)}}, Children: items}
+		var imageView core.Node
+		if touch {
+			imageView = touchPhotoView(cx, img, pixels.Get, full.Get, toggleTools)
+		} else {
+			zoom := &camera.State{}
+			currentCamera = zoom
+			plane := camera.View{TestID: "preview-zoom", State: zoom, LabelFunc: func() string {
+				return fmt.Sprintf("%s · %.0f%%", str(a, "name"), 100*zoom.Zoom()*float64(displayScale.Get()))
+			}, Content: img, MinZoom: .0001, MaxZoom: 16, FitMargin: 1, Style: imageStyle}
+			surface := core.View{Style: imageStyle, OnLayout: func(b core.Bounds) { viewport.Set(b.Size) }, Children: []core.Node{plane}}
+			imageView = surface
+			if cx.Env().Desktop() && !s.mobileClient {
+				copyError := core.NewSignal(cx, "")
+				copyItem := copyImageMenuItem(func() { s.copyImage(a, original.GetUntracked(), copyError) })
+				items := attachmentMenuActions(copyItem, canReveal, func() { s.revealAttachment(a) }, func() { s.download(a, downloadOrigin(ref)) })
+				imageView = ui.ContextMenu{TestID: "preview-image-menu", Style: imageStyle,
+					Trigger: core.View{Style: imageStyle, Children: []core.Node{surface, imageCopyErrorIndicator(cx, copyError)}}, Children: items}
+			}
 		}
-		center := core.View{Style: imageStyle, Children: []core.Node{imageView, status}}
-		if count < 2 {
-			return center
-		}
-		return core.View{Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter}), Children: []core.Node{button(cx, "preview-previous", "", lucide.ChevronLeft, "ghost", func() { move(-1) }), center, button(cx, "preview-next", "", lucide.ChevronRight, "ghost", func() { move(1) })}}
+		statusArea := core.View{StyleFunc: func() core.Style {
+			if edgeToEdge() {
+				return core.Style{Position: core.Absolute, Bottom: core.Pt(cx.Env().SafeArea().Bottom + 8), AlignSelf: core.AlignCenter, Background: palette(cx).background, CornerRadius: 8}
+			}
+			return core.Style{}
+		}, Children: []core.Node{status}}
+		return core.View{Style: imageStyle, Children: []core.Node{imageView, statusArea}}
 	})
-	return base.Dialog{TestID: "image-preview", Label: "图片预览", Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
+	var gallery core.Node = content
+	if count > 1 {
+		arrow := func(cx *core.Scope, delta int, overlay bool) core.Node {
+			id, title, icon := "preview-next", "下一张", lucide.ChevronRight
+			if delta < 0 {
+				id, title, icon = "preview-previous", "上一张", lucide.ChevronLeft
+			}
+			v := button(cx, id, "", icon, "ghost", func() { move(delta) }).(core.View)
+			v.Label = title
+			if overlay {
+				v.StyleFunc = nil
+				v.Style = v.Style.Merge(core.Style{Width: core.Pt(44), Height: core.Pt(44), Color: core.RGB(0xffffff), Background: core.RGB(0x000000).Faded(.46), CornerRadius: 22})
+			}
+			return v
+		}
+		inlineArrow := func(delta int) core.Node {
+			return core.Show{When: func() bool { return !edgeToEdge() }, Then: func(cx *core.Scope) core.Node { return arrow(cx, delta, false) }}
+		}
+		navigation := core.Show{When: func() bool { return edgeToEdge() && toolsShown.Get() }, Then: func(cx *core.Scope) core.Node {
+			return core.View{PointerEvents: core.PointerEventsBoxNone, StyleFunc: func() core.Style {
+				inset := cx.Env().SafeArea()
+				return core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0), ZIndex: 1,
+					Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Edges{Left: inset.Left + 6, Right: inset.Right + 6}}
+			}, Children: []core.Node{arrow(cx, -1, true), arrow(cx, 1, true)}}
+		}}
+		gallery = core.View{Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter}),
+			Children: []core.Node{inlineArrow(-1), content, inlineArrow(1), navigation}}
+	}
+	return base.Dialog{TestID: "image-preview", Android: core.AndroidModalProps{StatusBarTranslucent: true}, StatusBarFunc: func() core.StatusBarSetting {
+		if edgeToEdge() {
+			return core.StatusBarSetting{Hidden: core.ToggleOn, Immersive: core.ToggleOn}
+		}
+		return core.StatusBarSetting{}
+	}, Label: "图片预览", Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
 		if !open {
 			close()
 		}
 	}, BackdropStyle: core.Style{Background: core.RGB(0x000000).Faded(0.7)}, PopupStyleFunc: func() core.Style {
 		window := cx.Env().Window()
 		p := palette(cx)
-		return core.Style{Width: core.Pt(min(1000, max(0, window.Width-24))), Height: core.Pt(window.Height * 0.86), Padding: core.All(16), Background: p.background, BorderColor: p.border, BorderWidth: 1, CornerRadius: 16, Overflow: core.Hidden}
-	}, Children: []core.Node{toolbar, content}}
+		if edgeToEdge() {
+			return core.Style{Width: core.Pct(100), Height: core.Pct(100), Background: core.RGB(0x000000), Overflow: core.Hidden}
+		}
+		if full.Get() {
+			insets := cx.Env().SafeArea()
+			return core.Style{Width: core.Pct(100), Height: core.Pct(100), Padding: core.Edges{Left: max(8, insets.Left), Right: max(8, insets.Right), Top: max(8, insets.Top), Bottom: max(8, insets.Bottom)}, Background: p.background, Overflow: core.Hidden}
+		}
+		const padding core.Points = 12
+		maxW, maxH := max(1, window.Width-16), max(1, window.Height-24)
+		side := 2 * padding
+		if count > 1 {
+			side += 88
+		}
+		top := 2*padding + toolbarHeight.Get() + 6
+		size := pixels.Get()
+		width, height := maxW, maxH
+		if size.Width > 0 && size.Height > 0 {
+			scale := min(core.Points(1), max(1, maxW-side)/size.Width, max(1, maxH-top)/size.Height)
+			width = min(maxW, max(400, size.Width*scale+side))
+			height = min(maxH, max(top+40, size.Height*scale+top))
+		}
+		return core.Style{Width: core.Pt(width), Height: core.Pt(height), Padding: core.All(padding), Gap: 6, Background: p.background, BorderColor: p.border, BorderWidth: 1, CornerRadius: 14, Overflow: core.Hidden}
+	}, Children: []core.Node{core.Show{When: showTools, Then: func(*core.Scope) core.Node { return toolbar }}, gallery}}
 }
 
 func (s *State) scanPhoto(cx *core.Scope, done func(string)) {

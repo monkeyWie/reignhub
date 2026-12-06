@@ -78,6 +78,13 @@ export interface Grant {
   relayUsageUrl?: string;
 }
 export interface Frame {
+  idleSignal?: boolean;
+  routePlan?: {
+    grant: string;
+    expires?: number;
+    node?: unknown;
+    alternates?: unknown[];
+  };
   probe?: boolean;
   peer?: string;
   device?: string;
@@ -105,6 +112,7 @@ export interface Provider {
   state: string;
   detail: string;
   installed: boolean;
+  needsAuthorization?: boolean;
   enabled: boolean;
   running: boolean;
   controllable: boolean;
@@ -114,7 +122,9 @@ export interface Provider {
   };
   model?: string;
 }
+export type SessionWriteAccess = "writable" | "readOnly" | "unknown";
 export interface Session {
+  writeAccess?: SessionWriteAccess;
   id: string;
   providerId: string;
   title: string;
@@ -123,6 +133,7 @@ export interface Session {
   project?: { id?: string; name?: string; root?: string; roots?: string[] };
   /** Host-resolved execution checkout; repository excludes credentials and URL parameters. */
   gitInfo?: { repository?: string; branch?: string; commit?: string };
+  projectAssigned?: boolean;
   projectDir?: string;
   projectKey?: string;
   /** Unix milliseconds; 0 means the Agent did not supply a creation time. */
@@ -149,6 +160,14 @@ export interface Attachment {
   preview?: boolean;
 }
 export interface Item {
+  fileChanges?: {
+    path: string;
+    from?: string;
+    hunks?: string;
+    added?: number;
+    deleted?: number;
+    unavailable?: boolean;
+  }[];
   id: string;
   role: string;
   type: string;

@@ -64,7 +64,7 @@ func syncOnChange(ctx context.Context, wake <-chan struct{}, syncState func(cont
 			return
 		case <-wake:
 		}
-		for delay := time.Second; ctx.Err() == nil; delay = min(30*time.Second, 2*delay) {
+		for delay := time.Second; ctx.Err() == nil; delay = min(2*time.Minute, 2*delay) {
 			attempt, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
 			err := syncState(attempt)
 			cancel()
@@ -74,7 +74,7 @@ func syncOnChange(ctx context.Context, wake <-chan struct{}, syncState func(cont
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(delay):
+			case <-time.After(connectivity.RetryJitter(delay)):
 			}
 		}
 	}

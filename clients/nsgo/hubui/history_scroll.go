@@ -24,7 +24,7 @@ func (s *State) historyEdge() historyEdge {
 
 // The measured insets include folded groups and the empty space of an
 // end-aligned List. A request belongs to one edge and one direction.
-func (s *State) historyScroll(cx *core.Scope, a *messageScrollAnchor, inset core.Points) (core.View, core.View, func(), func(int)) {
+func (s *State) historyScroll(cx *core.Scope, a *messageScrollAnchor, inset core.Points, headerMin func() core.Points) (core.View, core.View, func(), func(int)) {
 	owner := cx.Context()
 	var header, footer core.Ref
 	type attempt struct {
@@ -156,7 +156,9 @@ func (s *State) historyScroll(cx *core.Scope, a *messageScrollAnchor, inset core
 			})
 		}}
 	}
-	return core.View{TestID: "history-start-inset", Ref: &header, StyleFunc: func() core.Style { return core.Style{Padding: core.Edges{Top: inset + travel.Get()}} }, Children: []core.Node{retryButton(-1)}},
+	return core.View{TestID: "history-start-inset", Ref: &header, StyleFunc: func() core.Style {
+			return core.Style{Padding: core.Edges{Top: inset + travel.Get()}, MinHeight: core.Pt(headerMin())}
+		}, Children: []core.Node{retryButton(-1)}},
 		core.View{Ref: &footer, StyleFunc: func() core.Style {
 			s.read()
 			if s.reading != nil && travel.Get() > 0 {

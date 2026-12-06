@@ -112,6 +112,7 @@ func (s *State) watchComposerControls(cx *core.Scope) {
 					s.composerControls = controls
 					s.composerContentRevision++
 				}
+				s.composerControlsResolved = true
 				s.composerControlsModel = q.model
 				if native := s.composerControl("model"); native != nil {
 					if selected := str(native, "selected"); selected != "" && selected != s.model {
@@ -145,7 +146,7 @@ func (s *State) composerChoice(control, value string) (choice Object, selected s
 }
 
 func isFullAccess(agent, control, value string, choice Object) bool {
-	return flag(choice, "fullAccess") || agent == "codex-app" && control == "permission" && value == "full"
+	return str(choice, "permissionMode") == "full" || flag(choice, "fullAccess") || agent == "codex-app" && control == "permission" && value == "full"
 }
 
 func (s *State) applyComposerChoice(control, value string) {
@@ -185,8 +186,32 @@ func (s *State) applyComposerChoice(control, value string) {
 	})
 }
 
-func (s *State) canEditComposerControl(control string) bool {
-	return s.canWriteSession() && (activeTurn(s.transcript) == nil || control == "permission" && str(s.selected, "providerId") == "codex-app")
+func (s *State) composerControlDuringTurn(control Object) bool {
+	if str(control, "kind") != "" {
+		return flag(control, "duringTurn")
+	}
+	// Older Codex hosts supported live permission changes before reporting this flag.
+	return flag(control, "duringTurn") || str(control, "id") == "permission" && str(s.selected, "providerId") == "codex-app"
+}
+
+func (s *State) canEditComposerControl(id string) bool {
+	return s.canWriteSession() && (activeTurn(s.transcript) == nil || s.composerControlDuringTurn(s.composerControl(id)))
+}
+
+func permissionLabel(l locales.Messages, mode, fallback string) string {
+	switch mode {
+	case "read-only":
+		return l.PermissionReadOnly()
+	case "ask":
+		return l.PermissionAsk()
+	case "accept-edits":
+		return l.PermissionAcceptEdits()
+	case "auto":
+		return l.PermissionAutoReview()
+	case "full":
+		return l.FullAccessLabel()
+	}
+	return fallback
 }
 
 func (s *State) writeComposerChoice(control, value string) {
@@ -236,7 +261,7 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 	content := core.NewMemo(cx, func() uint64 { s.read(); return s.composerContentRevision })
 	editable := core.NewMemo(cx, func() bool {
 		s.read()
-		return s.agentCapability("composerSettings") && s.canEditComposerControl("permission")
+		return s.agentCapability("composerSettings") && s.canWriteSession()
 	})
 	idle := core.NewMemo(cx, func() bool { s.read(); return activeTurn(s.transcript) == nil })
 	return core.Show{When: func() bool {
@@ -264,15 +289,20 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 					}
 					if current := str(control, "selectedLabel"); current != "" {
 						title = current
-					} else if id == "permission" && selected == "" {
+					} else if (id == "permission" || str(control, "kind") == "permission") && selected == "" {
 						title = locales.For(cx).PermissionUnsynced()
 					}
 					agent := str(s.selected, "providerId")
-					fullSelected := isFullAccess(agent, id, selected, nil)
+					mode := str(control, "selectedPermission")
+					title = permissionLabel(locales.For(cx), mode, title)
+					fullSelected := mode == "full" || isFullAccess(agent, id, selected, nil)
 					var options []chat.Option
 					fullIDs := map[string]bool{}
+					modes := map[string]string{}
 					for _, v := range objects(control["choices"]) {
 						option := chat.Option{ID: str(v, "id"), Label: str(v, "label"), Description: str(v, "description"), Group: str(control, "label")}
+						modes[option.ID] = str(v, "permissionMode")
+						option.Label = permissionLabel(locales.For(cx), modes[option.ID], option.Label)
 						if isFullAccess(agent, id, option.ID, v) {
 							fullIDs[option.ID] = true
 							option.Label = locales.For(cx).FullAccessLabel()
@@ -286,8 +316,8 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 					if fullSelected {
 						title = locales.For(cx).FullAccessLabel()
 					}
-					permission := id == "permission" || len(fullIDs) != 0 || fullSelected
-					if len(options) == 0 || !canEdit || !idleTurn && id != "permission" {
+					permission := str(control, "kind") == "permission" || id == "permission" || len(fullIDs) != 0 || fullSelected
+					if len(options) == 0 || !canEdit || !idleTurn && !s.composerControlDuringTurn(control) {
 						if permission {
 							ink := func() core.Color {
 								if fullSelected {
@@ -307,7 +337,7 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 						continue
 					}
 					if permission {
-						pickers = append(pickers, permissionPicker(cx, id, title, selected, options, fullIDs, fullSelected, s.narrowLayout(), func(value string) { s.applyComposerChoice(id, value) }))
+						pickers = append(pickers, permissionPicker(cx, id, title, selected, options, modes, fullIDs, fullSelected, s.narrowLayout(), func(value string) { s.applyComposerChoice(id, value) }))
 						continue
 					}
 					pickers = append(pickers, chat.Picker{TestID: "composer-setting-" + id, Label: func() string { return title }, Selected: func() string { return selected }, Options: options, Width: min(320, cx.Env().Window().Width-32), OnChange: func(v string) { s.applyComposerChoice(id, v) }})

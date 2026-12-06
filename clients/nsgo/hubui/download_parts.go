@@ -2,12 +2,13 @@ package hubui
 
 import (
 	"context"
-	"encoding/base64"
+
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"sync"
 
+	"github.com/monkeyWie/reignhub/pkg/attachmentcache"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -19,16 +20,16 @@ const chunksPerDownloadBlock = 32
 type downloadParts struct {
 	state          *State
 	target, prefix string
+	generation     uint64
 }
 
 func newDownloadParts(s *State, target, provider, session string, a Object) downloadParts {
 	identity, _ := json.Marshal([]string{provider, session, str(a, "id"), str(a, "sha256"), strconv.FormatInt(number(a, "size"), 10)})
-	return downloadParts{s, target, "partial-download/v1/" + hashBytes(identity) + "/"}
+	return downloadParts{s, target, attachmentcache.CheckpointPrefix + hashBytes(identity) + "/", s.cacheGeneration.Load()}
 }
 
 func (p downloadParts) put(ctx context.Context, key string, b []byte) error {
-	_, err := p.state.api.Call(ctx, "client.assetCache.put", Object{"key": key, "data": base64.StdEncoding.EncodeToString(b)}, p.target, nil)
-	return err
+	return p.state.putAttachmentCache(ctx, p.generation, p.target, key, b)
 }
 
 func (p downloadParts) discard(ctx context.Context) {
@@ -106,7 +107,7 @@ func (p downloadParts) read(ctx context.Context, out []byte, fetch func(context.
 			}
 			return err
 		}
-		// A single-block success is about to be saved in the verified cache.
+		// A single-block download can go directly to the selected destination.
 		if p.state != nil && len(out) > len(block) {
 			_ = p.put(ctx, key, block)
 		}

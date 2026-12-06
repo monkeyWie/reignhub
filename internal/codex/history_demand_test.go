@@ -12,6 +12,45 @@ import (
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
 
+func TestReconnectPageFinishesTurnBeforePagingOlderWork(t *testing.T) {
+	// The controller has an unfinished copy of the newest turn from before a
+	// host restart. It must be able to reach a whole-turn boundary and stop.
+	var turns []map[string]any
+	for i, count := range []int{77, 64} {
+		items := make([]any, count)
+		for j := range items {
+			items[j] = map[string]any{"id": fmt.Sprintf("%d-%d", i, j)}
+		}
+		turns = append(turns, map[string]any{"id": fmt.Sprint(i), "items": items})
+	}
+	for _, ipc := range []bool{false, true} {
+		cursor := ""
+		for i, want := range []struct{ turn, start, count int }{{1, 14, 50}, {1, 0, 14}, {0, 27, 50}, {0, 0, 27}} {
+			ctx, source, err := pageContext(t.Context(), "session", cursor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bounded, found, err := throughBoundary(turns, historyBoundary(ctx))
+			if !found || err != nil {
+				t.Fatalf("continuation %d: %v", i, err)
+			}
+			page, next, split := itemWindow(bounded, 50, "session", source, "", ipc)
+			if len(page) != 1 || page[0]["id"] != fmt.Sprint(want.turn) || len(array(page[0]["items"])) != want.count {
+				t.Fatalf("page %d spans unrelated work or lost records", i)
+			}
+			for j, v := range array(page[0]["items"]) {
+				if object(v)["id"] != fmt.Sprintf("%d-%d", want.turn, want.start+j) {
+					t.Fatalf("page %d item %d out of order", i, j)
+				}
+			}
+			if (split != "") != (want.start > 0) || (next == "") != (i == 3) {
+				t.Fatalf("incorrect continuation on page %d", i)
+			}
+			cursor = next
+		}
+	}
+}
+
 func TestSmallOpeningPageContinuesThroughOlderTurns(t *testing.T) {
 	for _, source := range []string{"app-server", "ipc"} {
 		t.Run(source, func(t *testing.T) {

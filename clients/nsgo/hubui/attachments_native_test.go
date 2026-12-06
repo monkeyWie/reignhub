@@ -193,6 +193,7 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 	if err := jpeg.Encode(&thumb, img.SubImage(image.Rect(0, 0, 32, 20)), &jpeg.Options{Quality: 50}); err != nil {
 		t.Fatal(err)
 	}
+	var confirmed Object
 	var refresh func()
 	var pasteFixture, publishFixture func()
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -205,13 +206,16 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 		s.setTranscript(Object{"turns": []Object{}})
 		pasteFixture = func() {
 			cx.Post(func() {
-				s.paste(cx, core.PasteEvent{Files: []core.PastedFile{{Name: "fixture.png", MIME: "image/png", Data: photo}}})
+				s.paste(cx, core.PasteEvent{Files: []core.PastedFile{{Name: "fixture.png", MIME: "application/octet-stream", Data: photo}}})
 			})
 		}
 		publishFixture = func() {
 			cx.Post(func() {
 				if len(s.uploads) == 0 || s.uploads[0].Status != "ready" {
 					return
+				}
+				if s.uploads[0].MIME != "image/png" {
+					t.Error("verified image still has a generic picker MIME type")
 				}
 				a, _, e := f.store.Input(assets.Scope("codex-app", "session"), s.uploads[0].ID)
 				if e != nil {
@@ -220,9 +224,10 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 				b, _ := json.Marshal(a)
 				meta := Object{}
 				_ = json.Unmarshal(b, &meta)
+				confirmed = meta
 				other := copyObject(meta)
 				other["id"] = "second"
-				s.images[s.key()+"|second|true"] = thumb.Bytes()
+				s.images[s.imageKey(other, true)] = thumb.Bytes()
 				f.skipCache.Store(true)
 				s.setTranscript(Object{"turns": []Object{{"id": "t", "status": "completed", "items": []Object{{"id": "u", "role": "user", "text": "两张图片", "attachments": []Object{meta, other}}}}}})
 			})
@@ -230,7 +235,7 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 		return core.View{Style: fill, Children: []core.Node{s.conversation(cx, false), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
 	}, nsgotest.Size(1000, 800))
 	if nsgotest.Target() == "" {
-		app.Paste("id:chat-input", core.PasteEvent{Files: []core.PastedFile{{Name: "fixture.png", MIME: "image/png", Data: photo}}})
+		app.Paste("id:chat-input", core.PasteEvent{Files: []core.PastedFile{{Name: "fixture.png", MIME: "application/octet-stream", Data: photo}}})
 	} else {
 		pasteFixture()
 	}
@@ -261,7 +266,15 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 	f.skipCache.Store(false)
 	cached, cacheErr := f.cache.Get("fixture", originalImageKey("codex-app", "session", hashBytes(photo)))
 	if cacheErr != nil || !bytes.Equal(cached, photo) {
-		t.Fatal("upload original missing from local cache", cacheErr)
+		t.Fatal("verified upload did not seed the original", cacheErr)
+	}
+	// A cold controller can display either image variant without the owner.
+	alias := copyObject(confirmed)
+	alias["id"], alias["state"] = "reimported-id", "missing"
+	for _, thumbnail := range []bool{true, false} {
+		if b, err := (&State{api: f}).attachmentBytes(t.Context(), "fixture", "codex-app", "session", alias, thumbnail); err != nil || !bytes.Equal(b, photo) {
+			t.Fatal("offline preview of uploaded image", thumbnail, err)
+		}
 	}
 	app.Press("id:preview-retry")
 	app.WaitUntil(3*time.Second, func() bool {
@@ -269,7 +282,7 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 	})
 	imgNode := app.Find("id:preview-image")
 	decoded, err := png.Decode(bytes.NewReader(imgNode.Image.Source.Data))
-	if err != nil || decoded.Bounds() != img.Bounds() || color.RGBAModel.Convert(decoded.At(42, 42)) != img.RGBAAt(42, 42) || imgNode.Frame.Size.Width <= 100 || imgNode.Frame.Size.Height <= 100 {
+	if err != nil || decoded.Bounds() != img.Bounds() || color.RGBAModel.Convert(decoded.At(42, 42)) != img.RGBAAt(42, 42) || imgNode.Frame.Size.Width != core.Points(img.Bounds().Dx()) || imgNode.Frame.Size.Height != core.Points(img.Bounds().Dy()) {
 		t.Fatal("sent original could not be displayed after its ID changed", err, imgNode.Frame)
 	}
 
@@ -277,7 +290,7 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 	app.WaitFor("text:1 / 2", time.Second)
 	app.WaitUntil(3*time.Second, func() bool {
 		v := app.Find("id:preview-image")
-		return len(v.Image.Source.Data) > 0 && v.Frame.Size.Width > 100 && v.Frame.Size.Height > 100
+		return bytes.Equal(v.Image.Source.Data, photo) && v.Frame.Size.Width == core.Points(img.Bounds().Dx()) && v.Frame.Size.Height == core.Points(img.Bounds().Dy())
 	})
 	previewImage := app.Find("id:preview-image").ID
 	refresh()

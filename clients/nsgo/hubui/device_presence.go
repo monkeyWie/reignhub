@@ -8,9 +8,18 @@ import (
 )
 
 // Directory presence is independent of this controller's peer transports.
-// One batch per service every 30 seconds, while the controller is running.
+// A working data path already proves that its device is online.
 func (s *State) refreshDevicePresence() {
-	if s.ctx.Err() != nil || s.directoryChecking || len(s.devices) == 0 || time.Since(s.directoryChecked) < 30*time.Second {
+	if s.ctx.Err() != nil || s.directoryChecking || len(s.devices) == 0 || time.Since(s.directoryChecked) < s.presenceInterval() {
+		return
+	}
+	ids := []string{}
+	for _, d := range s.devices {
+		if !flag(d, "local") && !flag(d, "connected") {
+			ids = append(ids, str(d, "id"))
+		}
+	}
+	if len(ids) == 0 {
 		return
 	}
 	s.directoryGeneration++
@@ -21,7 +30,7 @@ func (s *State) refreshDevicePresence() {
 	s.directoryCancel = cancel
 	go func() {
 		defer cancel()
-		v, err := s.api.Call(ctx, "client.presence", nil, "", nil)
+		v, err := s.api.Call(ctx, "client.presence", Object{"ids": ids}, "", nil)
 		s.cx.Post(func() {
 			if generation != s.directoryGeneration {
 				return
@@ -32,8 +41,17 @@ func (s *State) refreshDevicePresence() {
 				return
 			}
 			if err == nil {
-				s.applyDevicePresence(objects(v))
+				statuses := objects(v)
+				s.directoryDelay = min(5*time.Minute, 2*max(30*time.Second, s.directoryDelay))
+				for _, row := range statuses {
+					if flag(row, "online") {
+						s.directoryDelay = 30 * time.Second
+						break
+					}
+				}
+				s.applyDevicePresence(statuses)
 			} else {
+				s.directoryDelay = min(5*time.Minute, 2*max(30*time.Second, s.directoryDelay))
 				s.autoReconnect()
 			}
 			s.changed()
@@ -41,9 +59,35 @@ func (s *State) refreshDevicePresence() {
 	}()
 }
 
+func (s *State) presenceInterval() time.Duration {
+	if s.dialog.GetUntracked() == "devices" {
+		return 30 * time.Second
+	}
+	return max(30*time.Second, s.directoryDelay)
+}
+
+// A wake is scoped to the authenticated directory and schedules a fresh peer
+// attempt, including hosts this controller has never connected to.
+func (s *State) accountHostOnline(origin, host string) {
+	for _, d := range s.devices {
+		if !flag(d, "accountMember") || flag(d, "connected") || str(d, "service") != origin || str(d, "host") != host {
+			continue
+		}
+		id := str(d, "id")
+		delete(s.devicePresence, id)
+		delete(s.retrying, id)
+		s.autoReconnect()
+		return
+	}
+}
+
 func (s *State) presenceFor(d Object) Object {
 	status := s.devicePresence[str(d, "id")]
-	if number(status, "checkedAt") < time.Now().Add(-75*time.Second).Unix() {
+	valid := 75 * time.Second
+	if online, known := status["online"].(bool); known && !online {
+		valid = max(valid, s.directoryDelay+15*time.Second)
+	}
+	if number(status, "checkedAt") < time.Now().Add(-valid).Unix() {
 		return nil
 	}
 	return status

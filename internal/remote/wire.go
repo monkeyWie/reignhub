@@ -19,14 +19,18 @@ import (
 	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/transport"
+	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
 
 type Options struct {
+	HostRoutes        func(relay.Routes)           `json:"-"`
+	HasAccountPeers   func() bool                  `json:"-"`
 	HostSignal        func(connected bool)         `json:"-"`
 	DirectoryChanged  func()                       `json:"-"`
 	AccountRemoved    func(client, binding string) `json:"-"`
 	directOnly        bool
+	nodeEndpoint      string
 	logicalID         string
 	status            *HostStatus
 	DirectAddresses   func() []nativepath.Endpoint                `json:"-"`
@@ -52,48 +56,52 @@ type Options struct {
 	RelayOnly         bool
 }
 type wire struct {
-	selection        atomic.Uint64
-	logicalID        string
-	independent      *independentPath
-	native           nativeState
-	meter            transport.Meter
-	progressMu       sync.Mutex
-	progressLast     map[string]connectivity.Progress
-	ws               *websocket.Conn
-	signalLost       atomic.Bool
-	relayLink        *relayLink
-	grantMu          sync.RWMutex
-	grant            string
-	crypto           *cryptor
-	base             *cryptor
-	key, clientNonce string
-	ready            chan struct{}
-	handshakeError   error
-	advertised       []nativepath.Endpoint
-	device           string
-	peer             string
-	host             bool
-	opts             Options
-	ctx              context.Context
-	cancel           context.CancelFunc
-	mu               sync.Mutex
-	pc               *webrtc.PeerConnection
-	dc               *webrtc.DataChannel
-	direct           bool
-	chunks           map[string]*assembly
-	chunkBytes       int
-	sender           transport.Sender
-	quicBulkSender   transport.Sender
-	signalMu         sync.Mutex
-	candidates       []webrtc.ICECandidateInit
-	tcpMu            sync.Mutex
-	tcpSelectMu      sync.Mutex
-	tcpAgent         *connectivity.TCPAgent
-	tcpStarted       bool
-	tcpKey           [32]byte
-	tcp              *tcpPath
-	onData           func([]byte)
-	wantsResponse    func(string) bool
+	selection         atomic.Uint64
+	logicalID         string
+	independent       *independentPath
+	native            nativeState
+	addresses         connectivity.CandidateAddresses
+	meter             transport.Meter
+	progressMu        sync.Mutex
+	progressLast      map[string]connectivity.Progress
+	ws                *websocket.Conn
+	signalLost        atomic.Bool
+	relayLink         *relayLink
+	grantMu           sync.RWMutex
+	grant             string
+	crypto            *cryptor
+	base              *cryptor
+	key, clientNonce  string
+	ready             chan struct{}
+	handshakeError    error
+	advertised        []nativepath.Endpoint
+	device            string
+	peer              string
+	host              bool
+	opts              Options
+	ctx               context.Context
+	cancel            context.CancelFunc
+	mu                sync.Mutex
+	mappingNet        *iceMappingNet
+	remoteMappings    connectivity.CandidateMappings
+	pc                *webrtc.PeerConnection
+	dc                *webrtc.DataChannel
+	direct            bool
+	chunks            map[string]*assembly
+	chunkBytes        int
+	sender            transport.Sender
+	quicBulkSender    transport.Sender
+	signalMu          sync.Mutex
+	candidates        []webrtc.ICECandidateInit
+	tcpMu             sync.Mutex
+	tcpSelectMu       sync.Mutex
+	tcpLocalCandidate connectivity.TCPCandidate
+	tcpAgent          *connectivity.TCPAgent
+	tcpStarted        bool
+	tcpKey            [32]byte
+	tcp               *tcpPath
+	onData            func([]byte)
+	wantsResponse     func(string) bool
 }
 type chunk = transport.Chunk
 type assembly struct {
@@ -108,7 +116,7 @@ type assembly struct {
 // A WebSocket-only relay can be verified eagerly in relay-only mode. With a
 // native listener, both fallback setups belong to the live peer instead.
 func dialService(ctx context.Context, p Pairing, role string, timeout time.Duration, opts Options) (*websocket.Conn, *websocket.Conn, relay.Frame, error) {
-	ws, welcome, err := dialSignal(ctx, p, role, timeout)
+	ws, welcome, err := dialSignal(ctx, p, role, timeout, opts.HostRoutes != nil)
 	if err != nil || !opts.RelayOnly || !welcome.AllowRelay {
 		return ws, nil, welcome, err
 	}
@@ -122,7 +130,7 @@ func dialService(ctx context.Context, p Pairing, role string, timeout time.Durat
 	}
 	return ws, data, welcome, nil
 }
-func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Duration) (*websocket.Conn, relay.Frame, error) {
+func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Duration, hostPlans bool) (*websocket.Conn, relay.Frame, error) {
 	if err := p.Validate(); err != nil {
 		return nil, relay.Frame{}, err
 	}
@@ -130,6 +138,11 @@ func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Durati
 	u.Path = "/p2p/v2/signal"
 	q := u.Query()
 	q.Set("role", role)
+	if hostPlans && role == "host" {
+		q.Set("hostPlans", "1")
+	} else if role == "client" {
+		q.Set("idleSignal", "1")
+	}
 	q.Set("id", p.Host)
 	u.RawQuery = q.Encode()
 	connectivity.Report(ctx, "signal", "正在建立信令连接", timeout)
@@ -513,7 +526,13 @@ func (w *wire) setup() (*webrtc.PeerConnection, error) {
 	if w.pc != nil {
 		return w.pc, nil
 	}
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: connectivity.STUNOnly(w.opts.ICEServers)})
+	w.mappingNet = newICEMappingNet()
+	var setting webrtc.SettingEngine
+	if w.mappingNet != nil {
+		setting.SetNet(w.mappingNet)
+	}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(setting))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: connectivity.STUNOnly(w.opts.ICEServers)})
 	if err != nil {
 		return nil, err
 	}
@@ -538,7 +557,16 @@ func (w *wire) setup() (*webrtc.PeerConnection, error) {
 		}
 		candidateCount.Add(1)
 		w.progress("candidate:"+candidate.Address+fmt.Sprint(candidate.Port), "udp", "发现 UDP 直连候选", fmt.Sprintf("%s · %s:%d · %s", candidate.Typ.String(), candidate.Address, candidate.Port, candidate.Protocol.String()), "info")
-		raw, err := json.Marshal(map[string]any{"type": "candidate", "candidate": candidate.ToJSON()})
+		v := map[string]any{"type": "candidate", "candidate": candidate.ToJSON()}
+		if candidate.Typ == webrtc.ICECandidateTypeSrflx {
+			if server := w.mappingNet.source(candidate.Address, int(candidate.Port), int(candidate.RelatedPort)); server != "" {
+				w.reportMapping(server)
+				v["mappingServer"] = server
+			}
+		}
+		server, _ := v["mappingServer"].(string)
+		w.observeICE("local", candidate.Protocol.String(), candidate.Typ.String(), candidate.Address, int(candidate.Port), server)
+		raw, err := json.Marshal(v)
 		if err == nil {
 			_ = w.relaySend("signal", raw)
 		}
@@ -636,8 +664,9 @@ func (w *wire) signal(raw []byte) {
 	w.signalMu.Lock()
 	defer w.signalMu.Unlock()
 	var signal struct {
-		Type      string                   `json:"type"`
-		Candidate *webrtc.ICECandidateInit `json:"candidate"`
+		Type          string                   `json:"type"`
+		Candidate     *webrtc.ICECandidateInit `json:"candidate"`
+		MappingServer string                   `json:"mappingServer"`
 	}
 	if json.Unmarshal(raw, &signal) != nil {
 		return
@@ -649,7 +678,7 @@ func (w *wire) signal(raw []byte) {
 		}
 		return
 	}
-	if signal.Type == "tcp-init" || signal.Type == "tcp-candidate" {
+	if signal.Type == "tcp-init" || signal.Type == "tcp-candidate" || signal.Type == "tcp-selected" {
 		w.tcpSignal(raw)
 		return
 	}
@@ -657,6 +686,14 @@ func (w *wire) signal(raw []byte) {
 		return
 	}
 	if signal.Type == "candidate" {
+		if signal.Candidate != nil {
+			if c, err := ice.UnmarshalCandidate(strings.TrimPrefix(signal.Candidate.Candidate, "candidate:")); err == nil {
+				w.observeICE("peer", c.NetworkType().NetworkShort(), c.Type().String(), c.Address(), c.Port(), signal.MappingServer)
+				if c.Type() == ice.CandidateTypeServerReflexive {
+					w.remoteMappings.Remember(c.Address(), c.Port(), signal.MappingServer)
+				}
+			}
+		}
 		if signal.Candidate == nil {
 			return
 		}

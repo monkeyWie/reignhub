@@ -29,12 +29,12 @@ type StreamEvent struct {
 }
 
 type StreamBatch struct {
-	Epoch            string        `json:"epoch"`
-	Cursor           int64         `json:"cursor"`
-	Reset            bool          `json:"reset,omitempty"`
-	Heartbeat        bool          `json:"heartbeat,omitempty"`
-	CodexWriterReady bool          `json:"codexWriterReady,omitempty"`
-	Events           []StreamEvent `json:"events"`
+	Epoch       string        `json:"epoch"`
+	Cursor      int64         `json:"cursor"`
+	Reset       bool          `json:"reset,omitempty"`
+	Heartbeat   bool          `json:"heartbeat,omitempty"`
+	WriteAccess WriteAccess   `json:"writeAccess,omitempty"`
+	Events      []StreamEvent `json:"events"`
 }
 
 type StreamProber interface {

@@ -91,7 +91,7 @@ func TestEditingUnconfirmedChatChecksPeerAndRecoversDraft(t *testing.T) {
 	app.Post(func() {
 		s.devices[0]["autoReconnect"] = true
 		s.connection(s.target).established = true
-		s.catalogue(s.target).codexAccess = nil
+		s.catalogue(s.target).writeAccess = nil
 		s.directoryChecking = true // A slow service presence read is independent.
 		s.changed()
 	})
@@ -131,19 +131,22 @@ func TestAutomaticConnectionErrorsUseStatusInsteadOfOverlay(t *testing.T) {
 		t.Fatal("automatic read failure showed an operation error")
 	}
 	app.Press("id:connection-status-demo-device")
-	app.WaitFor("id:connection-error-raw", time.Second)
-	waitCompactConnection(app, "连接正常")
-	if raw := app.Find("id:connection-error-raw").Text; strings.Count(raw, "context deadline exceeded") != 1 {
-		t.Fatalf("duplicate details: %q", raw)
+	app.WaitFor("id:network-state-device", time.Second)
+	app.WaitUntil(time.Second, func() bool {
+		app.Press("id:copy-connection-log")
+		return strings.Contains(app.Clipboard, "context deadline exceeded")
+	})
+	if app.Exists("text:context deadline exceeded") {
+		t.Fatal("raw transport error in overview")
 	}
 	app.Screenshot("phone-connection-status")
 	f.broken.Store(false)
 	app.Press("id:connection-retry")
-	app.WaitFor("text:传输通道已连接；同步状态以实际响应为准。", 4*time.Second)
+	app.WaitFor("id:connection-retry", 4*time.Second)
 	if app.Exists("id:connection-error-raw") || app.Exists("id:error-banner") {
 		t.Fatal("recovered connection retained an error")
 	}
-	app.Press("id:dialog-connection-status-close")
+	app.Back()
 	if app.Find("id:chat-input").Text != "保留草稿" || f.sends.Load() != 0 {
 		t.Fatalf("recovery changed or sent the draft: text=%q sends=%d", app.Find("id:chat-input").Text, f.sends.Load())
 	}

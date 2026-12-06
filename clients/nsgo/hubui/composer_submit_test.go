@@ -142,7 +142,7 @@ func TestUnreachableOwnerPreservesDraftUntilExplicitSendAfterRecovery(t *testing
 	f := &retryMessageAPI{demoAPI: newDemoAPI(), requests: make(chan retryRequest, 4)}
 	row := Object{"id": "demo-chat", "providerId": "codex-app"}
 	unreachable := copyObject(row)
-	unreachable["codexOwnerUnreachable"] = true
+	unreachable["writeAccess"] = "readOnly"
 	turns := []Object{{"id": "active", "status": "inProgress"}}
 	var s *State
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
@@ -31,7 +32,7 @@ func (s *State) home(cx *core.Scope) core.Node {
 
 func (s *State) local(cx *core.Scope) core.Node {
 	return core.Scroll{TestID: "local-dashboard", Style: fill, Children: []core.Node{
-		core.View{Style: core.Style{Padding: core.Edges{Top: 4, Right: 4, Bottom: 12}}, Children: []core.Node{s.localOverview(cx, "")}},
+		core.View{Style: core.Style{Padding: core.Edges{Top: 4, Right: 4, Bottom: 12}}, Children: []core.Node{s.localOverview(cx, ""), s.deviceCacheButton(cx, control.LocalTarget)}},
 	}}
 }
 
@@ -98,7 +99,7 @@ func (s *State) localOverview(cx *core.Scope, prefix string) core.Node {
 			core.Each(func() []Object { s.read(); return s.localProviders }, func(p Object) string { return str(p, "id") }, func(cx *core.Scope, p func() Object, _ func() int) core.Node {
 				return core.View{TestID: prefix + "agent-" + str(p(), "id"), Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(10, 0), MinWidth: core.Pt(0)}, Children: []core.Node{
 					agentGlyph(cx, str(p(), "id"), 20),
-					agentLabel(cx, p),
+					s.agentLabel(cx, p),
 					s.agentControls(cx, prefix, p, func(kind string) { s.dialogReturn = ""; s.dialog.Set(kind) }),
 				}}
 			}),

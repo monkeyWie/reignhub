@@ -55,16 +55,16 @@ func testBrowserBackStaysInCompactWorkspace(t *testing.T) {
 	app := startBrowserNavigation(t, 390, 844)
 	win := js.Global().Get("window")
 	url := win.Get("location").Get("href").String()
-	length := win.Get("history").Get("length").Int()
+
 	openDemoChat(t, app)
 	app.Type("id:chat-input", "返回后保留的草稿")
+	showSessionDirectory(t, app)
+	pressDemoSession(app, "pi", "demo-pi")
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "" })
+	pressBrowserBack(t, app)
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "返回后保留的草稿" })
+	length := win.Get("history").Get("length").Int()
 	input := app.Find("id:chat-input").ID
-	for range 3 {
-		pressBrowserBack(t, app)
-		if app.Find("id:chat-input").ID != input {
-			t.Fatal("root Back replaced the conversation")
-		}
-	}
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.Press("id:connect-device")
@@ -82,6 +82,10 @@ func testBrowserBackStaysInCompactWorkspace(t *testing.T) {
 	if win.Get("location").Get("href").String() != url || win.Get("history").Get("length").Int() != length {
 		t.Fatal("drawer navigation left the workspace or added browser history")
 	}
+	win.Get("history").Call("forward")
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "" })
+	pressBrowserBack(t, app)
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "返回后保留的草稿" })
 }
 
 func testBrowserBackStaysInWideWorkspace(t *testing.T) {
@@ -93,11 +97,19 @@ func testBrowserBackStaysInWideWorkspace(t *testing.T) {
 	if app.Exists("id:chat-input") {
 		t.Fatal("wide Back did not close the selected conversation")
 	}
-	pressDemoSession(app, "codex-app", "demo-chat")
+	app.Press("id:navigate-forward")
+	app.WaitFor("id:chat-input", time.Second)
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "桌面草稿" })
+	pressDemoSession(app, "pi", "demo-pi")
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "" })
+	app.Press("id:navigate-back")
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "桌面草稿" })
+	pressDemoSession(app, "claude-code", "demo-claude")
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:navigate-forward").Props.Disabled })
+	pressBrowserBack(t, app)
 	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "桌面草稿" })
 	pressBrowserBack(t, app)
-	pressBrowserBack(t, app)
-	app.Find("id:welcome-connect")
+	app.WaitFor("id:welcome-connect", time.Second)
 	pressBrowserBack(t, app)
 	app.Find("id:welcome-connect")
 	app.Find("role:button ReignHub 官网")

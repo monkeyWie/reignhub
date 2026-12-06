@@ -46,7 +46,7 @@ func (l *relayLink) run(ctx context.Context, p Pairing, role, peer string, statu
 		connectivity.Note(ctx, "relay-endpoint", "relay", "中继服务地址", p.Relay+"/p2p/v2/relay", "info")
 		for attempt := 0; ctx.Err() == nil; attempt++ {
 			if attempt > 0 {
-				timer := time.NewTimer(time.Duration(min(attempt, 10)) * time.Second)
+				timer := time.NewTimer(connectivity.RetryJitter(min(2*time.Minute, time.Second<<min(attempt-1, 7))))
 				select {
 				case <-ctx.Done():
 					timer.Stop()

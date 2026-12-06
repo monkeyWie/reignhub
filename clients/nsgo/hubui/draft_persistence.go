@@ -242,7 +242,8 @@ func (s *State) restoreLastSession() {
 	for _, ss := range s.sessions {
 		if sessionIdentity(ss) == sessionIdentity(s.restoreSession) && !s.removedSessions[sessionIdentity(ss)] {
 			s.restoreSession = nil
-			s.selectSession(ss)
+			s.navigation.routes = []workspaceRoute{{session: ss}}
+			s.enterSession(ss)
 			return
 		}
 	}

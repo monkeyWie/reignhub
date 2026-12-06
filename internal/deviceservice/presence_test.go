@@ -43,7 +43,7 @@ func TestBatchPresenceUsesSignalAndRespectsPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A recent registration/heartbeat alone must not report a host as online.
-	if state := query()[0]; state.Online == nil || *state.Online {
+	if state := query()[0]; state.ServiceState != "reachable" || state.ServiceCheckedAt == 0 || state.Online == nil || *state.Online {
 		t.Fatal("host without signal is online", state)
 	}
 	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v2/signal?id="+host.ID+"&role=host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + host.Token}}})
@@ -73,4 +73,13 @@ func TestBatchPresenceUsesSignalAndRespectsPairing(t *testing.T) {
 	if state := query()[0]; state.Online != nil {
 		t.Fatal("revoked host disclosed presence", state)
 	}
+	client.Token = "invalid-test-token"
+	if state := query()[0]; state.ServiceState != "denied" || state.Online != nil {
+		t.Fatal("failed authorization implied offline", state)
+	}
+	server.Close()
+	if state := query()[0]; state.ServiceState != "unreachable" || state.Online != nil {
+		t.Fatal("failed directory request implied offline", state)
+	}
+
 }

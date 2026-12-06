@@ -14,6 +14,25 @@ import (
 // StartProcess owns a private stdio app-server. Closing it ends that executor
 // and releases its thread locks; Codex App never uses this transport directly.
 func StartProcess(ctx context.Context, cmd *exec.Cmd, observer Observer) (*Client, error) {
+	c, err := StartStdio(cmd, observer)
+	if err != nil {
+		return nil, err
+	}
+	var initialized json.RawMessage
+	err = c.Call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "reignhub", "title": "ReignHub", "version": "0.1.0"}, "capabilities": map[string]bool{"experimentalApi": true}}, &initialized)
+	if err == nil {
+		err = c.Notify(ctx, "initialized", map[string]any{})
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// StartStdio starts a private, newline-delimited RPC transport. Each vendor
+// adapter performs its own readiness request before exposing the connection.
+func StartStdio(cmd *exec.Cmd, observer Observer) (*Client, error) {
 	out, childOut, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -74,14 +93,5 @@ func StartProcess(ctx context.Context, cmd *exec.Cmd, observer Observer) (*Clien
 	}
 	go func() { _ = cmd.Wait(); close(exited); _ = in.Close() }()
 	go c.readLoop()
-	var initialized json.RawMessage
-	err = c.Call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "reignhub", "title": "ReignHub", "version": "0.1.0"}, "capabilities": map[string]bool{"experimentalApi": true}}, &initialized)
-	if err == nil {
-		err = c.Notify(ctx, "initialized", map[string]any{})
-	}
-	if err != nil {
-		_ = c.Close()
-		return nil, err
-	}
 	return c, nil
 }

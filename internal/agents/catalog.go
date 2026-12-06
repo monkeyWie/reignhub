@@ -13,6 +13,7 @@ import (
 func Catalog(overrides map[string]config.Agent) map[string]config.Agent {
 	out := map[string]config.Agent{
 		"claude-code":      {Name: "Claude Code", Protocol: "acp", Command: "claude-agent-acp", Env: map[string]string{"CLAUDE_AGENT_ACP_EXPERIMENTAL_V2": "0"}},
+		"zcode":            zcodePreset(),
 		"pi":               {Name: "Pi", Protocol: "pi", Command: "pi"},
 		"deepseek-harness": {Name: "DeepSeek Harness", Protocol: "acp", Command: "dsh", Args: []string{"--profile", "acp"}},
 		"cursor":           {Name: "Cursor", Protocol: "acp", Command: "cursor-agent", Args: []string{"acp"}},
@@ -21,7 +22,6 @@ func Catalog(overrides map[string]config.Agent) map[string]config.Agent {
 		"antigravity":      {Name: "Antigravity", Protocol: "acp", Command: "agy", Args: []string{"acp"}},
 		"kiro":             {Name: "Kiro", Protocol: "acp", Command: "kiro-cli", Args: []string{"acp", "--agent-engine=v3", "--auth-method=cli"}},
 		"muse-code":        {Name: "Muse Code", Protocol: "acp", Command: "muse", Args: []string{"acp"}, Env: map[string]string{"MUSE_EXPERIMENTAL_ACP": "on"}},
-		"fx":               {Name: "fx", Protocol: "acp", Command: "fx", Args: []string{"acp"}},
 		"gemini":           {Name: "Gemini CLI", Protocol: "acp", Command: "gemini", Args: []string{"--acp"}},
 	}
 	for id, def := range overrides {
@@ -36,8 +36,8 @@ func Validate(id string, d config.Agent) error {
 	if !validID.MatchString(id) || id == "codex-app" || id == "codex-cli" {
 		return errors.New("Agent ID 需为小写字母、数字和短横线，且不能使用 Codex 保留 ID")
 	}
-	if d.Protocol != "acp" && d.Protocol != "pi" {
-		return errors.New("请选择 acp 或 pi 协议")
+	if d.Protocol != "acp" && d.Protocol != "pi" && d.Protocol != "zcode" {
+		return errors.New("请选择 acp、pi 或 zcode 协议")
 	}
 	if strings.TrimSpace(d.Command) == "" || strings.ContainsRune(d.Command, 0) {
 		return errors.New("请填写可执行程序路径")

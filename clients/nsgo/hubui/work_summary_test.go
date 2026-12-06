@@ -3,6 +3,7 @@ package hubui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -290,4 +291,40 @@ func TestFailedTurnFeedbackSurvivesRefresh(t *testing.T) {
 		s.changed()
 	})
 	app.WaitUntil(time.Second, func() bool { return !app.Exists(cause) && app.Exists("text:本轮执行失败。") })
+}
+
+// A refused, unconfirmed or disconnected send each name their own outcome: only
+// the unconfirmed one asks the user to check the original conversation first.
+// A login ReignHub may not read, and an unavailable plan, each say where to act.
+func TestUncertainTurnFeedbackNamesTheOutcome(t *testing.T) {
+	turns := []Object{}
+	for n, code := range []string{"sessionBusy", "sendUnconfirmed", "replyDisconnected", "credentialLocked", "planUnavailable", ""} {
+		id := "t" + strconv.Itoa(n)
+		turn := Object{"id": id, "status": "failed", "items": []Object{{"id": "u" + id, "role": "user", "text": "Request " + id}}}
+		if code != "" {
+			turn["failureCode"] = code
+		}
+		turns = append(turns, turn)
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, newDemoAPI())
+		s.applyColors()
+		s.selected = Object{"id": "s", "providerId": "zcode"}
+		s.setTranscript(Object{"turns": turns})
+		return s.conversation(cx, false)
+	}, nsgotest.Size(360, 1080), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	for _, title := range []string{
+		"text:Agent 正在处理这个会话的另一条消息，请等待完成后再发送。",
+		"text:无法确认这条消息是否已送达 Agent，请先在被控端的原会话中查看，再决定是否重发。",
+		"text:与 Agent 的连接已中断。消息已经发出，请在被控端的原会话中查看回复。",
+		"text:无法读取 Agent 的授权，请在被控端重新授权。",
+		"text:账号的套餐当前不可用，请在被控端的 Agent 应用中确认。",
+		"text:本轮执行失败。",
+	} {
+		app.WaitFor(title, time.Second)
+		if len(app.Query(title)) != 1 {
+			t.Fatalf("feedback %s shown %d times", title, len(app.Query(title)))
+		}
+	}
+	app.Screenshot("uncertain-turn-feedback")
 }

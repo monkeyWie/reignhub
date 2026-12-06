@@ -1,4 +1,4 @@
-//go:build darwin || windows || (linux && !android) || (js && wasm && !nsgominiprogram && !nsgoharmony)
+//go:build darwin || windows || (linux && (!android || arm64)) || (js && wasm && !nsgominiprogram && !nsgoharmony)
 
 package hubui
 
@@ -20,6 +20,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
+	uiterminal "github.com/nsgo-dev/nsgo/ui/terminal"
 )
 
 func (s *State) selectedTerminal() *terminalPanel {
@@ -60,6 +61,9 @@ func (s *State) terminalCapability(name string) bool {
 }
 
 func (s *State) canToggleTerminal() bool {
+	if env := s.cx.Env(); !isWeb() && env.OS() == core.OSAndroid && !env.OSVersion().AtLeast(29, 0) {
+		return false
+	}
 	s.read()
 	if p := s.terminalPanels[s.key()]; p != nil && (p.visible || p.active != nil && p.active.route.target != "") {
 		return true
@@ -88,7 +92,7 @@ func (s *State) toggleTerminal() {
 	}
 }
 func (s *State) terminalMenuItem(cx *core.Scope) core.Node {
-	return compactActionRow(cx, "terminal-toggle", locales.For(cx).ToggleTerminal(), lucide.SquareTerminal, s.toggleTerminal, func() bool { return !s.canToggleTerminal() })
+	return compactActionRow(cx, "terminal-toggle", locales.For(cx).Terminal(), lucide.SquareTerminal, s.toggleTerminal, func() bool { return !s.canToggleTerminal() })
 }
 func (s *State) terminalButton(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -543,7 +547,21 @@ type reservedTerminalView struct {
 }
 
 func (v reservedTerminalView) Render(cx *core.Scope) core.Node {
-	root := v.View.Render(cx).(core.View)
+	view := v.View
+	if !cx.Env().Desktop() {
+		view = uiterminal.View(view).Render(cx).(terminal.View)
+	}
+	root := view.Render(cx).(core.View)
+	if !cx.Env().Desktop() {
+		// The conversation already sizes the panel above the IME. NSGo
+		// 0.4.0 measures overlap again from the terminal's last page
+		// position, which can predate the split moving up. Let its grid
+		// and accessory keys fill the space the conversation allocated.
+		gridAndKeys := root.Children[0].(core.View)
+		gridAndKeys.StyleFunc = nil
+		gridAndKeys.Style = core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0)}
+		root.Children[0] = gridAndKeys
+	}
 	for i, node := range root.Children {
 		if show, ok := node.(core.Show); ok && show.Then != nil {
 			then := show.Then

@@ -17,14 +17,16 @@ import (
 )
 
 type Frame struct {
-	Probe      bool   `json:"probe,omitempty"`
-	Protocol   int    `json:"protocol,omitempty"`
-	AllowRelay bool   `json:"allowRelay,omitempty"`
-	Grant      string `json:"grant,omitempty"`
-	Peer       string `json:"peer,omitempty"`
-	Device     string `json:"device,omitempty"`
-	Kind       string `json:"kind"`
-	Body       []byte `json:"body,omitempty"`
+	IdleSignal bool    `json:"idleSignal,omitempty"`
+	RoutePlan  *Routes `json:"routePlan,omitempty"`
+	Probe      bool    `json:"probe,omitempty"`
+	Protocol   int     `json:"protocol,omitempty"`
+	AllowRelay bool    `json:"allowRelay,omitempty"`
+	Grant      string  `json:"grant,omitempty"`
+	Peer       string  `json:"peer,omitempty"`
+	Device     string  `json:"device,omitempty"`
+	Kind       string  `json:"kind"`
+	Body       []byte  `json:"body,omitempty"`
 }
 type connection struct {
 	welcomed chan struct{}

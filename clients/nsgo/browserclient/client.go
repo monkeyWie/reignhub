@@ -34,6 +34,7 @@ type Pairing struct {
 	logical                 string
 }
 type frame struct {
+	IdleSignal bool   `json:"idleSignal,omitempty"`
 	Protocol   int    `json:"protocol"`
 	Probe      bool   `json:"probe,omitempty"`
 	AllowRelay bool   `json:"allowRelay"`
@@ -66,6 +67,7 @@ type Client struct {
 	routes       *connectivity.PathPool[*Client]
 	node         *nativepath.Link
 	hostFeatures control.HostFeatures
+	addresses    connectivity.CandidateAddresses
 	meter        transport.Meter
 	mu           sync.Mutex
 	sender       transport.Sender
@@ -118,7 +120,7 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 		return nil, errors.New("无效或不安全的配对信息")
 	}
 	u.Path = "/p2p/v2/signal"
-	u.RawQuery = url.Values{"id": {p.Host}, "role": {"client"}}.Encode()
+	u.RawQuery = url.Values{"id": {p.Host}, "role": {"client"}, "idleSignal": {"1"}}.Encode()
 	connectivity.Report(ctx, "signal", "正在建立信令连接", connectivity.StageTimeout)
 	connectivity.Note(ctx, "signal-endpoint", "signal", "信令服务地址", u.Scheme+"://"+u.Host+u.Path, "info")
 	signalCtx, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
@@ -153,7 +155,7 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 		go c.runRelay(u.String())
 	}
 	go c.readLoop()
-	go c.keepAlive()
+	go c.keepAlive(welcome.IdleSignal)
 	if p.RelayOnly && c.dataWS.Load() == nil {
 		c.Close()
 		return nil, errors.New("当前服务未提供中继权限，请尝试直连")
@@ -199,6 +201,9 @@ func (c *Client) verify(ctx context.Context) (*Client, error) {
 		ice := p.ICE
 		if p.ICEServers != nil {
 			ice = p.ICEServers(ctx)
+		}
+		for _, u := range ice {
+			c.note("stun:"+u, "udp", "WebRTC STUN 节点", u, "info")
 		}
 		pc, err := newPeer(c, ice)
 		if err == nil {
@@ -277,7 +282,7 @@ func (c *Client) openRelay(ctx context.Context, endpoint string) (*websocket.Con
 func (c *Client) runRelay(endpoint string) {
 	for attempt := 0; c.ctx.Err() == nil && !c.signalLost.Load(); attempt++ {
 		if attempt > 0 {
-			timer := time.NewTimer(time.Duration(min(attempt, 10)) * time.Second)
+			timer := time.NewTimer(connectivity.RetryJitter(min(2*time.Minute, time.Second<<min(attempt-1, 7))))
 			select {
 			case <-c.ctx.Done():
 				timer.Stop()
@@ -405,7 +410,8 @@ func (c *Client) recoveringICE() bool {
 // replaying any command. A brief ICE interruption can heal on this same peer.
 func (c *Client) Resume(ctx context.Context) error {
 	if c.routes != nil {
-		p := c.routes.Use()
+		p, release := c.routes.Acquire()
+		defer release()
 		if p == nil {
 			return connectivity.ErrNoRoute
 		}
@@ -456,10 +462,11 @@ func (c *Client) watchPaths() {
 	}
 }
 
-func (c *Client) keepAlive() {
+func (c *Client) keepAlive(idleSignal bool) {
 	tick := time.NewTicker(25 * time.Second)
 	defer tick.Stop()
 	pulses := 0
+	lastRenew := time.Now()
 	lastTick := time.Now()
 	for {
 		select {
@@ -482,7 +489,8 @@ func (c *Client) keepAlive() {
 				c.heartbeat.Store(time.Now().UnixNano())
 			}
 			pulses++
-			if err == nil && pulses%3 == 0 {
+			if err == nil && pulses%3 == 0 && (!idleSignal || time.Since(lastRenew) >= 6*time.Hour) {
+				lastRenew = time.Now()
 				err = c.ws.Write(ctx, websocket.MessageText, []byte(`{"kind":"renew"}`))
 			}
 			stop()
@@ -720,7 +728,8 @@ func (c *Client) response(b []byte) {
 }
 func (c *Client) Call(ctx context.Context, request Object) (value any, callErr error) {
 	if c.routes != nil {
-		v := c.routes.Use()
+		v, release := c.routes.Acquire()
+		defer release()
 		if v == nil {
 			return nil, connectivity.ErrNoRoute
 		}
@@ -1073,10 +1082,14 @@ func STUN(policy Object) []string {
 
 func (c *Client) Metrics() map[string]any {
 	if c.routes != nil {
-		if v := c.routes.Active(); v != nil {
-			return v.Metrics()
+		active, result := c.routes.Diagnostics()
+		if active != nil {
+			result["activePath"] = active.Path()
+			for k, v := range active.Metrics() {
+				result[k] = v
+			}
 		}
-		return nil
+		return result
 	}
 	return c.meter.Snapshot()
 }

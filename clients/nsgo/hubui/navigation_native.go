@@ -3,7 +3,7 @@
 package hubui
 
 func (s *State) installWorkspaceNavigation() {
-	if s.cx.Env().OS() == "android" {
+	if isMobile(s.cx) {
 		s.cx.OnBackPress(s.workspaceBack)
 	}
 }

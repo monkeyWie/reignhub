@@ -5,6 +5,7 @@ package locales
 import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/i18n"
+	"strings"
 )
 
 // Source is the language the messages are written in.
@@ -58,6 +59,9 @@ var Parameters = map[string][]string{
 	"KillTerminalTab":         {"number"},
 	"FullAccessWarning":       {"agent", "device"},
 	"SessionBoundAgent":       {"agent"},
+	"ClearDeviceCache":        {"device"},
+	"ChangedFiles":            {"count"},
+	"ChangedLines":            {"added", "deleted"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -81,6 +85,9 @@ type Translation struct {
 	KillTerminalTab         func(number int) string
 	FullAccessWarning       func(agent string, device string) string
 	SessionBoundAgent       func(agent string) string
+	ClearDeviceCache        func(device string) string
+	ChangedFiles            func(count int) string
+	ChangedLines            func(added int, deleted int) string
 }
 
 var supplied = map[string]Translation{}
@@ -100,6 +107,49 @@ const (
 	textLastData
 	textPendingRequests
 	textRateHint
+	textNetworkRelayOnly
+	textNetworkAssigned
+	textNetworkRegistered
+	textNetworkExpired
+	textNetworkSTUNServices
+	textNetworkMappingSelected
+	textNetworkMapped
+	textNetworkConfigured
+	textNetworkProbeFailed
+	textNetworkProbing
+	textNetworkSelectionHint
+	textNetworkDirectory
+	textNetworkStatus
+	textNetworkServer
+	textNetworkSignal
+	textNetworkDevice
+	textNetworkCandidateAddresses
+	textNetworkController
+	textNetworkControlled
+	textNetworkInterfaceAddress
+	textNetworkMappedAddress
+	textNetworkPeerReflexive
+	textNetworkNoAddress
+	textNetworkRoutes
+	textNetworkDirect
+	textNetworkRelay
+	textNetworkReachable
+	textNetworkConnected
+	textNetworkOffline
+	textNetworkOnline
+	textNetworkChecking
+	textNetworkActive
+	textNetworkStandby
+	textNetworkUnavailable
+	textNetworkUnknown
+	textNetworkDenied
+	textNetworkError
+	textNetworkStopped
+	textNetworkEmpty
+	textNetworkNoPeers
+	textNetworkCopy
+	textNetworkEdit
+	textNetworkRetry
 	textLocalDevice
 	textLocalExecution
 	textRemoteAccess
@@ -197,6 +247,9 @@ const (
 	textNoLocalAgents
 	textAgentEnabled
 	textAgentNotEnabled
+	textAgentAuthorizeHint
+	textAuthorizeAgent
+	textAgentAuthorizationFailed
 	textAgentNotInstalled
 	textAgentUnsupported
 	textAuthorizedControllers
@@ -229,10 +282,13 @@ const (
 	textRemoteTerminalHint
 	textPreviewLoading
 	textPreviewRetry
+	textRefreshAccountDevices
+	textAccountTitle
+	textAccountMenu
+	textSignOut
 	textSignInTitle
 	textLoginEmail
 	textLoginEmailCode
-	textLoginEmailHint
 	textSendLoginCode
 	textHaveLoginCode
 	textEditLoginEmail
@@ -242,7 +298,6 @@ const (
 	textPairingDeviceID
 	textSignedIn
 	textSignedInHostLimit
-	textLoginCodeSent
 	textLoginPassword
 	textUsePassword
 	textUseEmailCode
@@ -260,6 +315,10 @@ const (
 	textScanImageUnreadable
 	textScanNoCode
 	textScanWrongCode
+	textPermissionReadOnly
+	textPermissionAsk
+	textPermissionAcceptEdits
+	textPermissionAutoReview
 	textFullAccessLabel
 	textFullAccessTitle
 	textAllowFullAccess
@@ -295,6 +354,7 @@ const (
 	textNewFolder
 	textFolderName
 	textMoreFolders
+	textNoSettingsMatches
 	textNoProjectMatches
 	textChooseProjectDevice
 	textChooseProjectAgent
@@ -314,6 +374,12 @@ const (
 	textTurnUsageLimit
 	textTurnContextLimit
 	textTurnModelMissing
+	textTurnSessionBusy
+	textTurnSendUnconfirmed
+	textTurnReplyDisconnected
+	textTurnAgentLoginExpired
+	textTurnCredentialLocked
+	textTurnPlanUnavailable
 	textWaitingForFirstHistory
 	textWebPreview
 	textPorts
@@ -350,7 +416,11 @@ const (
 	textMoreConversationActions
 	textDeviceConnection
 	textDownloads
-	textManageAttachmentCache
+	textManageCache
+	textClearCache
+	textClearAllDeviceCaches
+	textCacheContents
+	textCacheCleared
 	textHideWebPreview
 	textRestoreWebPreview
 	textResizeWebPreview
@@ -362,6 +432,14 @@ const (
 	textDropAttachments
 	textAttachmentsUnavailable
 	textDownloadFile
+	textNavigateBack
+	textNavigateForward
+	textExitBackHint
+	textDiffUnavailable
+	textSelectCode
+	textBackToDiff
+	textBeforeChange
+	textAfterChange
 	numTexts
 )
 
@@ -381,6 +459,49 @@ var keyOfText = [numTexts]string{
 	"lastData",
 	"pendingRequests",
 	"rateHint",
+	"networkRelayOnly",
+	"networkAssigned",
+	"networkRegistered",
+	"networkExpired",
+	"networkSTUNServices",
+	"networkMappingSelected",
+	"networkMapped",
+	"networkConfigured",
+	"networkProbeFailed",
+	"networkProbing",
+	"networkSelectionHint",
+	"networkDirectory",
+	"networkStatus",
+	"networkServer",
+	"networkSignal",
+	"networkDevice",
+	"networkCandidateAddresses",
+	"networkController",
+	"networkControlled",
+	"networkInterfaceAddress",
+	"networkMappedAddress",
+	"networkPeerReflexive",
+	"networkNoAddress",
+	"networkRoutes",
+	"networkDirect",
+	"networkRelay",
+	"networkReachable",
+	"networkConnected",
+	"networkOffline",
+	"networkOnline",
+	"networkChecking",
+	"networkActive",
+	"networkStandby",
+	"networkUnavailable",
+	"networkUnknown",
+	"networkDenied",
+	"networkError",
+	"networkStopped",
+	"networkEmpty",
+	"networkNoPeers",
+	"networkCopy",
+	"networkEdit",
+	"networkRetry",
 	"localDevice",
 	"localExecution",
 	"remoteAccess",
@@ -478,6 +599,9 @@ var keyOfText = [numTexts]string{
 	"noLocalAgents",
 	"agentEnabled",
 	"agentNotEnabled",
+	"agentAuthorizeHint",
+	"authorizeAgent",
+	"agentAuthorizationFailed",
 	"agentNotInstalled",
 	"agentUnsupported",
 	"authorizedControllers",
@@ -510,10 +634,13 @@ var keyOfText = [numTexts]string{
 	"remoteTerminalHint",
 	"previewLoading",
 	"previewRetry",
+	"refreshAccountDevices",
+	"accountTitle",
+	"accountMenu",
+	"signOut",
 	"signInTitle",
 	"loginEmail",
 	"loginEmailCode",
-	"loginEmailHint",
 	"sendLoginCode",
 	"haveLoginCode",
 	"editLoginEmail",
@@ -523,7 +650,6 @@ var keyOfText = [numTexts]string{
 	"pairingDeviceID",
 	"signedIn",
 	"signedInHostLimit",
-	"loginCodeSent",
 	"loginPassword",
 	"usePassword",
 	"useEmailCode",
@@ -541,6 +667,10 @@ var keyOfText = [numTexts]string{
 	"scanImageUnreadable",
 	"scanNoCode",
 	"scanWrongCode",
+	"permissionReadOnly",
+	"permissionAsk",
+	"permissionAcceptEdits",
+	"permissionAutoReview",
 	"fullAccessLabel",
 	"fullAccessTitle",
 	"allowFullAccess",
@@ -576,6 +706,7 @@ var keyOfText = [numTexts]string{
 	"newFolder",
 	"folderName",
 	"moreFolders",
+	"noSettingsMatches",
 	"noProjectMatches",
 	"chooseProjectDevice",
 	"chooseProjectAgent",
@@ -595,6 +726,12 @@ var keyOfText = [numTexts]string{
 	"turnUsageLimit",
 	"turnContextLimit",
 	"turnModelMissing",
+	"turnSessionBusy",
+	"turnSendUnconfirmed",
+	"turnReplyDisconnected",
+	"turnAgentLoginExpired",
+	"turnCredentialLocked",
+	"turnPlanUnavailable",
 	"waitingForFirstHistory",
 	"webPreview",
 	"ports",
@@ -631,7 +768,11 @@ var keyOfText = [numTexts]string{
 	"moreConversationActions",
 	"deviceConnection",
 	"downloads",
-	"manageAttachmentCache",
+	"manageCache",
+	"clearCache",
+	"clearAllDeviceCaches",
+	"cacheContents",
+	"cacheCleared",
 	"hideWebPreview",
 	"restoreWebPreview",
 	"resizeWebPreview",
@@ -643,6 +784,14 @@ var keyOfText = [numTexts]string{
 	"dropAttachments",
 	"attachmentsUnavailable",
 	"downloadFile",
+	"navigateBack",
+	"navigateForward",
+	"exitBackHint",
+	"diffUnavailable",
+	"selectCode",
+	"backToDiff",
+	"beforeChange",
+	"afterChange",
 }
 
 // textsEn are the messages without arguments in en.
@@ -660,6 +809,49 @@ var textsEn = i18n.NewTexts(""+
 	"Last received data"+
 	"Awaiting response"+
 	"RPC frame bytes averaged over five seconds; excludes encryption, socket headers and retransmissions."+
+	"Force relay"+
+	"Assigned"+
+	"Registered"+
+	"Lease expired"+
+	"STUN services"+
+	"Used for current connection"+
+	"Mapping received"+
+	"Configured"+
+	"No response"+
+	"Probing"+
+	"Prefers healthy direct paths. Within the same type, a sustained latency improvement can switch the path."+
+	"Device directory"+
+	"Connection status"+
+	"Control server"+
+	"Signaling channel"+
+	"Remote device"+
+	"Candidate addresses"+
+	"Controller"+
+	"Host"+
+	"Interface"+
+	"STUN mapping"+
+	"Peer reflexive"+
+	"No address yet"+
+	"Transport paths"+
+	"P2P"+
+	"Relay"+
+	"Reachable"+
+	"Connected"+
+	"Offline"+
+	"Online"+
+	"Connecting"+
+	"In use"+
+	"Standby"+
+	"Unreachable"+
+	"Unconfirmed"+
+	"Access denied"+
+	"Service error"+
+	"Stopped"+
+	"No verified paths yet"+
+	"No connected controllers"+
+	"Copy log"+
+	"Edit"+
+	"Retry"+
 	"This device"+
 	"Local"+
 	"Remote access"+
@@ -676,8 +868,8 @@ var textsEn = i18n.NewTexts(""+
 	"View details"+
 	"Install"+
 	"Set up"+
-	"Open in another app"+
-	"Messages still sync, but you can’t send from here yet. Close this chat in the other app and retry."+
+	"Read-only conversation"+
+	"Messages still sync. Retry when this conversation can accept messages here."+
 	"Retry"+
 	"Branch chat"+
 	"Check the session list to see whether the branch was created."+
@@ -757,6 +949,9 @@ var textsEn = i18n.NewTexts(""+
 	"No Agents found. Open Agent settings to add one."+
 	"Enabled"+
 	"Not enabled"+
+	"Authorize to use"+
+	"Authorize"+
+	"Could not open authorization. Try again."+
 	"Not installed"+
 	"Unavailable on this platform"+
 	"Authorized controllers"+
@@ -789,10 +984,13 @@ var textsEn = i18n.NewTexts(""+
 	"Paired devices can run commands on this computer."+
 	"Loading original image…"+
 	"Retry"+
+	"Refresh devices"+
+	"Account"+
+	"Settings and account"+
+	"Sign out"+
 	"Sign in to ReignHub"+
 	"Email address"+
 	"Email verification code"+
-	"Sign in to access devices linked to your account."+
 	"Send code"+
 	"I already have a code"+
 	"Change email"+
@@ -802,7 +1000,6 @@ var textsEn = i18n.NewTexts(""+
 	"Device ID"+
 	"Signed in"+
 	"Signed in as a controller. Your host device limit has been reached."+
-	"Code sent. Check your email."+
 	"Password"+
 	"Use password"+
 	"Use email code"+
@@ -820,6 +1017,10 @@ var textsEn = i18n.NewTexts(""+
 	"Could not read the QR code image."+
 	"No device QR code found in this image."+
 	"This QR code is not a ReignHub device code."+
+	"Read only"+
+	"Ask for approval"+
+	"Auto-accept edits"+
+	"Automatic review"+
 	"Full access"+
 	"Allow full access?"+
 	"Allow full access"+
@@ -855,6 +1056,7 @@ var textsEn = i18n.NewTexts(""+
 	"New folder"+
 	"Folder name"+
 	"More folders"+
+	"No matching settings"+
 	"No matching projects"+
 	"Choose a device"+
 	"Choose an Agent"+
@@ -874,6 +1076,12 @@ var textsEn = i18n.NewTexts(""+
 	"The model service usage limit has been reached."+
 	"The conversation exceeds the model’s context limit."+
 	"The selected model could not be found."+
+	"The agent is still working on this conversation. Wait for it to finish, then send again."+
+	"It is unclear whether this message reached the agent. Check the conversation on the host before sending it again."+
+	"The connection to the agent was lost. The message was sent; check the conversation on the host for the reply."+
+	"Authorization expired. Authorize again from Agents on the host."+
+	"The agent login could not be read. Authorize again on the host."+
+	"The account's plan is unavailable. Check it in the agent's own app on the host."+
 	"Waiting for Codex to sync the first messages…"+
 	"Web preview"+
 	"Port forwarding"+
@@ -910,7 +1118,11 @@ var textsEn = i18n.NewTexts(""+
 	"More conversation actions"+
 	"Device connection"+
 	"Downloads"+
-	"Attachment cache"+
+	"Manage cache"+
+	"Clear cache"+
+	"Clear the cache for all devices?"+
+	"Clear attachment previews and partial downloads stored on this controller. Saved files are kept."+
+	"Cache cleared"+
 	"Hide web preview"+
 	"Return to web preview"+
 	"Resize web preview"+
@@ -921,7 +1133,15 @@ var textsEn = i18n.NewTexts(""+
 	"Open full screen"+
 	"Drop to attach files"+
 	"This conversation can’t accept attachments right now."+
-	"Download file",
+	"Download file"+
+	"Back"+
+	"Forward"+
+	"Press Back again to exit"+
+	"Diff unavailable"+
+	"Select code"+
+	"Back to diff"+
+	"Before"+
+	"After",
 	[]uint16{
 		6,
 		17,
@@ -936,6 +1156,49 @@ var textsEn = i18n.NewTexts(""+
 		18,
 		17,
 		100,
+		11,
+		8,
+		10,
+		13,
+		13,
+		27,
+		16,
+		10,
+		11,
+		7,
+		104,
+		16,
+		17,
+		14,
+		17,
+		13,
+		19,
+		10,
+		4,
+		9,
+		12,
+		14,
+		14,
+		15,
+		3,
+		5,
+		9,
+		9,
+		7,
+		6,
+		10,
+		6,
+		7,
+		11,
+		11,
+		13,
+		13,
+		7,
+		21,
+		24,
+		8,
+		4,
+		5,
 		11,
 		5,
 		13,
@@ -952,8 +1215,8 @@ var textsEn = i18n.NewTexts(""+
 		12,
 		7,
 		6,
-		19,
-		100,
+		22,
+		75,
 		5,
 		11,
 		61,
@@ -1033,6 +1296,9 @@ var textsEn = i18n.NewTexts(""+
 		48,
 		7,
 		11,
+		16,
+		9,
+		40,
 		13,
 		28,
 		22,
@@ -1065,10 +1331,13 @@ var textsEn = i18n.NewTexts(""+
 		49,
 		25,
 		5,
+		15,
+		7,
+		20,
+		8,
 		19,
 		13,
 		23,
-		49,
 		9,
 		21,
 		12,
@@ -1078,7 +1347,6 @@ var textsEn = i18n.NewTexts(""+
 		9,
 		9,
 		67,
-		28,
 		8,
 		12,
 		14,
@@ -1096,6 +1364,10 @@ var textsEn = i18n.NewTexts(""+
 		33,
 		38,
 		43,
+		9,
+		16,
+		17,
+		16,
 		11,
 		18,
 		17,
@@ -1132,6 +1404,7 @@ var textsEn = i18n.NewTexts(""+
 		11,
 		12,
 		20,
+		20,
 		15,
 		15,
 		6,
@@ -1150,6 +1423,12 @@ var textsEn = i18n.NewTexts(""+
 		47,
 		53,
 		38,
+		88,
+		113,
+		109,
+		63,
+		63,
+		79,
 		47,
 		11,
 		15,
@@ -1186,7 +1465,11 @@ var textsEn = i18n.NewTexts(""+
 		25,
 		17,
 		9,
-		16,
+		12,
+		11,
+		32,
+		96,
+		13,
 		16,
 		21,
 		18,
@@ -1198,6 +1481,14 @@ var textsEn = i18n.NewTexts(""+
 		20,
 		55,
 		13,
+		4,
+		7,
+		24,
+		16,
+		11,
+		12,
+		6,
+		5,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
@@ -1215,6 +1506,49 @@ var textsZhHans = i18n.NewTexts(""+
 	"最近接收数据"+
 	"等待响应"+
 	"最近五秒的 RPC 分片平均速率，不含加密、网络头和重传开销。"+
+	"强制中继"+
+	"已分配"+
+	"已注册"+
+	"租约已过期"+
+	"STUN 服务"+
+	"当前直连采用"+
+	"已返回映射"+
+	"已配置"+
+	"未获响应"+
+	"探测中"+
+	"优先使用健康直连。同类路径的延迟持续更低时才切换。"+
+	"设备查询"+
+	"连接状态"+
+	"中控服务器"+
+	"信令通道"+
+	"被控设备"+
+	"候选地址"+
+	"控制端"+
+	"被控端"+
+	"网卡地址"+
+	"公网映射"+
+	"对端探测"+
+	"暂无地址"+
+	"传输路径"+
+	"P2P 直连"+
+	"中继"+
+	"可访问"+
+	"已连接"+
+	"离线"+
+	"在线"+
+	"连接中"+
+	"使用中"+
+	"备用"+
+	"未连通"+
+	"未确认"+
+	"授权失败"+
+	"服务响应异常"+
+	"已停止"+
+	"尚无已验证的路径"+
+	"暂无接入的控制端"+
+	"复制日志"+
+	"修改"+
+	"重试"+
 	"本机"+
 	"本地"+
 	"远程访问"+
@@ -1231,8 +1565,8 @@ var textsZhHans = i18n.NewTexts(""+
 	"查看详情"+
 	"去安装"+
 	"去配置"+
-	"已在另一个应用中打开"+
-	"消息仍会同步，暂时无法在这里发送。请在另一个应用中关闭此会话后重试。"+
+	"会话当前只读"+
+	"消息仍会同步。恢复写入后，可以在这里继续对话。"+
 	"重试"+
 	"创建聊天分支"+
 	"分支创建结果待确认，请查看会话列表。"+
@@ -1312,6 +1646,9 @@ var textsZhHans = i18n.NewTexts(""+
 	"暂无本机 Agent，可在 Agent 设置中添加。"+
 	"已启用"+
 	"未启用"+
+	"需授权使用"+
+	"授权"+
+	"无法打开授权页面，请重试。"+
 	"未安装"+
 	"当前平台不支持"+
 	"已授权的控制端"+
@@ -1344,10 +1681,13 @@ var textsZhHans = i18n.NewTexts(""+
 	"允许已配对设备在这台电脑上运行命令。"+
 	"正在加载原图…"+
 	"重试"+
+	"刷新账号设备"+
+	"账号"+
+	"设置与账号"+
+	"退出登录"+
 	"登录 ReignHub"+
 	"邮箱地址"+
 	"邮箱验证码"+
-	"登录后即可访问同一账号下的设备。"+
 	"发送验证码"+
 	"已有验证码"+
 	"更换邮箱"+
@@ -1357,7 +1697,6 @@ var textsZhHans = i18n.NewTexts(""+
 	"设备 ID"+
 	"已登录"+
 	"已登录控制端，被控端名额已满"+
-	"验证码已发送，请查看邮箱。"+
 	"密码"+
 	"用密码登录"+
 	"用验证码登录"+
@@ -1375,6 +1714,10 @@ var textsZhHans = i18n.NewTexts(""+
 	"无法读取二维码图片"+
 	"没有识别到设备二维码"+
 	"不是 ReignHub 设备二维码"+
+	"只读"+
+	"请求批准"+
+	"自动接受编辑"+
+	"自动审核"+
 	"完全访问"+
 	"允许完全访问？"+
 	"允许完全访问"+
@@ -1410,6 +1753,7 @@ var textsZhHans = i18n.NewTexts(""+
 	"新建文件夹"+
 	"文件夹名称"+
 	"更多目录"+
+	"没有匹配的设置"+
 	"没有匹配的项目"+
 	"选择设备"+
 	"选择 Agent"+
@@ -1429,6 +1773,12 @@ var textsZhHans = i18n.NewTexts(""+
 	"模型服务的使用额度已耗尽。"+
 	"会话内容超出了模型的上下文限制。"+
 	"找不到所选模型。"+
+	"Agent 正在处理这个会话的另一条消息，请等待完成后再发送。"+
+	"无法确认这条消息是否已送达 Agent，请先在被控端的原会话中查看，再决定是否重发。"+
+	"与 Agent 的连接已中断。消息已经发出，请在被控端的原会话中查看回复。"+
+	"授权已过期。请在被控端的 Agents 列表中重新授权。"+
+	"无法读取 Agent 的授权，请在被控端重新授权。"+
+	"账号的套餐当前不可用，请在被控端的 Agent 应用中确认。"+
 	"正在等待 Codex 同步首轮消息…"+
 	"网页预览"+
 	"端口转发"+
@@ -1465,7 +1815,11 @@ var textsZhHans = i18n.NewTexts(""+
 	"更多会话操作"+
 	"设备连接"+
 	"下载列表"+
-	"管理附件缓存"+
+	"管理缓存"+
+	"清除缓存"+
+	"清除所有设备的缓存？"+
+	"清除当前控制端保存的附件预览和下载断点。已下载的文件会保留。"+
+	"缓存已清除"+
 	"收起网页"+
 	"恢复网页预览"+
 	"调整网页高度"+
@@ -1476,7 +1830,15 @@ var textsZhHans = i18n.NewTexts(""+
 	"全屏查看"+
 	"松开以添加附件"+
 	"当前会话暂时无法添加附件"+
-	"下载文件",
+	"下载文件"+
+	"后退"+
+	"前进"+
+	"再返回一次退出应用"+
+	"暂无差异明细"+
+	"选取代码"+
+	"返回差异"+
+	"修改前"+
+	"修改后",
 	[]uint16{
 		6,
 		12,
@@ -1491,6 +1853,49 @@ var textsZhHans = i18n.NewTexts(""+
 		18,
 		12,
 		83,
+		12,
+		9,
+		9,
+		15,
+		11,
+		18,
+		15,
+		9,
+		12,
+		9,
+		75,
+		12,
+		12,
+		15,
+		12,
+		12,
+		12,
+		9,
+		9,
+		12,
+		12,
+		12,
+		12,
+		12,
+		10,
+		6,
+		9,
+		9,
+		6,
+		6,
+		9,
+		9,
+		6,
+		9,
+		9,
+		12,
+		18,
+		9,
+		24,
+		24,
+		12,
+		6,
+		6,
 		6,
 		6,
 		12,
@@ -1507,8 +1912,8 @@ var textsZhHans = i18n.NewTexts(""+
 		12,
 		9,
 		9,
-		30,
-		102,
+		18,
+		69,
 		6,
 		18,
 		54,
@@ -1588,6 +1993,9 @@ var textsZhHans = i18n.NewTexts(""+
 		52,
 		9,
 		9,
+		15,
+		6,
+		39,
 		9,
 		21,
 		21,
@@ -1620,10 +2028,13 @@ var textsZhHans = i18n.NewTexts(""+
 		54,
 		21,
 		6,
+		18,
+		6,
 		15,
 		12,
 		15,
-		48,
+		12,
+		15,
 		15,
 		15,
 		12,
@@ -1633,7 +2044,6 @@ var textsZhHans = i18n.NewTexts(""+
 		9,
 		9,
 		42,
-		39,
 		6,
 		15,
 		18,
@@ -1651,6 +2061,10 @@ var textsZhHans = i18n.NewTexts(""+
 		27,
 		30,
 		31,
+		6,
+		12,
+		18,
+		12,
 		12,
 		21,
 		18,
@@ -1686,6 +2100,7 @@ var textsZhHans = i18n.NewTexts(""+
 		15,
 		15,
 		12,
+		21,
 		21,
 		12,
 		12,
@@ -1705,6 +2120,12 @@ var textsZhHans = i18n.NewTexts(""+
 		39,
 		48,
 		24,
+		81,
+		114,
+		97,
+		68,
+		61,
+		76,
 		40,
 		12,
 		12,
@@ -1741,7 +2162,11 @@ var textsZhHans = i18n.NewTexts(""+
 		18,
 		12,
 		12,
-		18,
+		12,
+		12,
+		30,
+		90,
+		15,
 		12,
 		18,
 		18,
@@ -1753,6 +2178,14 @@ var textsZhHans = i18n.NewTexts(""+
 		21,
 		36,
 		12,
+		6,
+		6,
+		27,
+		18,
+		12,
+		12,
+		9,
+		9,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -1853,6 +2286,15 @@ func Supply(lang string, t Translation) {
 	}
 	if t.SessionBoundAgent != nil {
 		s.SessionBoundAgent = t.SessionBoundAgent
+	}
+	if t.ClearDeviceCache != nil {
+		s.ClearDeviceCache = t.ClearDeviceCache
+	}
+	if t.ChangedFiles != nil {
+		s.ChangedFiles = t.ChangedFiles
+	}
+	if t.ChangedLines != nil {
+		s.ChangedLines = t.ChangedLines
 	}
 	supplied[lang] = s
 	Catalog.Add(lang)
@@ -2004,6 +2446,309 @@ func (msgs Messages) SecondsAgo(seconds int) string {
 	}
 }
 
+// NetworkRelayOnly says "Force relay"
+// in the language the app shows under cx.
+func NetworkRelayOnly(cx *core.Scope) string { return For(cx).NetworkRelayOnly() }
+
+// NetworkRelayOnly is the package's NetworkRelayOnly in the language of msgs.
+func (msgs Messages) NetworkRelayOnly() string { return msgs.text(textNetworkRelayOnly) }
+
+// NetworkAssigned says "Assigned"
+// in the language the app shows under cx.
+func NetworkAssigned(cx *core.Scope) string { return For(cx).NetworkAssigned() }
+
+// NetworkAssigned is the package's NetworkAssigned in the language of msgs.
+func (msgs Messages) NetworkAssigned() string { return msgs.text(textNetworkAssigned) }
+
+// NetworkRegistered says "Registered"
+// in the language the app shows under cx.
+func NetworkRegistered(cx *core.Scope) string { return For(cx).NetworkRegistered() }
+
+// NetworkRegistered is the package's NetworkRegistered in the language of msgs.
+func (msgs Messages) NetworkRegistered() string { return msgs.text(textNetworkRegistered) }
+
+// NetworkExpired says "Lease expired"
+// in the language the app shows under cx.
+func NetworkExpired(cx *core.Scope) string { return For(cx).NetworkExpired() }
+
+// NetworkExpired is the package's NetworkExpired in the language of msgs.
+func (msgs Messages) NetworkExpired() string { return msgs.text(textNetworkExpired) }
+
+// NetworkSTUNServices says "STUN services"
+// in the language the app shows under cx.
+func NetworkSTUNServices(cx *core.Scope) string { return For(cx).NetworkSTUNServices() }
+
+// NetworkSTUNServices is the package's NetworkSTUNServices in the language of msgs.
+func (msgs Messages) NetworkSTUNServices() string { return msgs.text(textNetworkSTUNServices) }
+
+// NetworkMappingSelected says "Used for current connection"
+// in the language the app shows under cx.
+func NetworkMappingSelected(cx *core.Scope) string { return For(cx).NetworkMappingSelected() }
+
+// NetworkMappingSelected is the package's NetworkMappingSelected in the language of msgs.
+func (msgs Messages) NetworkMappingSelected() string { return msgs.text(textNetworkMappingSelected) }
+
+// NetworkMapped says "Mapping received"
+// in the language the app shows under cx.
+func NetworkMapped(cx *core.Scope) string { return For(cx).NetworkMapped() }
+
+// NetworkMapped is the package's NetworkMapped in the language of msgs.
+func (msgs Messages) NetworkMapped() string { return msgs.text(textNetworkMapped) }
+
+// NetworkConfigured says "Configured"
+// in the language the app shows under cx.
+func NetworkConfigured(cx *core.Scope) string { return For(cx).NetworkConfigured() }
+
+// NetworkConfigured is the package's NetworkConfigured in the language of msgs.
+func (msgs Messages) NetworkConfigured() string { return msgs.text(textNetworkConfigured) }
+
+// NetworkProbeFailed says "No response"
+// in the language the app shows under cx.
+func NetworkProbeFailed(cx *core.Scope) string { return For(cx).NetworkProbeFailed() }
+
+// NetworkProbeFailed is the package's NetworkProbeFailed in the language of msgs.
+func (msgs Messages) NetworkProbeFailed() string { return msgs.text(textNetworkProbeFailed) }
+
+// NetworkProbing says "Probing"
+// in the language the app shows under cx.
+func NetworkProbing(cx *core.Scope) string { return For(cx).NetworkProbing() }
+
+// NetworkProbing is the package's NetworkProbing in the language of msgs.
+func (msgs Messages) NetworkProbing() string { return msgs.text(textNetworkProbing) }
+
+// NetworkSelectionHint says "Prefers healthy direct paths. Within the same type, a sustained latency improvement can switch the path."
+// in the language the app shows under cx.
+func NetworkSelectionHint(cx *core.Scope) string { return For(cx).NetworkSelectionHint() }
+
+// NetworkSelectionHint is the package's NetworkSelectionHint in the language of msgs.
+func (msgs Messages) NetworkSelectionHint() string { return msgs.text(textNetworkSelectionHint) }
+
+// NetworkDirectory says "Device directory"
+// in the language the app shows under cx.
+func NetworkDirectory(cx *core.Scope) string { return For(cx).NetworkDirectory() }
+
+// NetworkDirectory is the package's NetworkDirectory in the language of msgs.
+func (msgs Messages) NetworkDirectory() string { return msgs.text(textNetworkDirectory) }
+
+// NetworkStatus says "Connection status"
+// in the language the app shows under cx.
+func NetworkStatus(cx *core.Scope) string { return For(cx).NetworkStatus() }
+
+// NetworkStatus is the package's NetworkStatus in the language of msgs.
+func (msgs Messages) NetworkStatus() string { return msgs.text(textNetworkStatus) }
+
+// NetworkServer says "Control server"
+// in the language the app shows under cx.
+func NetworkServer(cx *core.Scope) string { return For(cx).NetworkServer() }
+
+// NetworkServer is the package's NetworkServer in the language of msgs.
+func (msgs Messages) NetworkServer() string { return msgs.text(textNetworkServer) }
+
+// NetworkSignal says "Signaling channel"
+// in the language the app shows under cx.
+func NetworkSignal(cx *core.Scope) string { return For(cx).NetworkSignal() }
+
+// NetworkSignal is the package's NetworkSignal in the language of msgs.
+func (msgs Messages) NetworkSignal() string { return msgs.text(textNetworkSignal) }
+
+// NetworkDevice says "Remote device"
+// in the language the app shows under cx.
+func NetworkDevice(cx *core.Scope) string { return For(cx).NetworkDevice() }
+
+// NetworkDevice is the package's NetworkDevice in the language of msgs.
+func (msgs Messages) NetworkDevice() string { return msgs.text(textNetworkDevice) }
+
+// NetworkCandidateAddresses says "Candidate addresses"
+// in the language the app shows under cx.
+func NetworkCandidateAddresses(cx *core.Scope) string { return For(cx).NetworkCandidateAddresses() }
+
+// NetworkCandidateAddresses is the package's NetworkCandidateAddresses in the language of msgs.
+func (msgs Messages) NetworkCandidateAddresses() string {
+	return msgs.text(textNetworkCandidateAddresses)
+}
+
+// NetworkController says "Controller"
+// in the language the app shows under cx.
+func NetworkController(cx *core.Scope) string { return For(cx).NetworkController() }
+
+// NetworkController is the package's NetworkController in the language of msgs.
+func (msgs Messages) NetworkController() string { return msgs.text(textNetworkController) }
+
+// NetworkControlled says "Host"
+// in the language the app shows under cx.
+func NetworkControlled(cx *core.Scope) string { return For(cx).NetworkControlled() }
+
+// NetworkControlled is the package's NetworkControlled in the language of msgs.
+func (msgs Messages) NetworkControlled() string { return msgs.text(textNetworkControlled) }
+
+// NetworkInterfaceAddress says "Interface"
+// in the language the app shows under cx.
+func NetworkInterfaceAddress(cx *core.Scope) string { return For(cx).NetworkInterfaceAddress() }
+
+// NetworkInterfaceAddress is the package's NetworkInterfaceAddress in the language of msgs.
+func (msgs Messages) NetworkInterfaceAddress() string { return msgs.text(textNetworkInterfaceAddress) }
+
+// NetworkMappedAddress says "STUN mapping"
+// in the language the app shows under cx.
+func NetworkMappedAddress(cx *core.Scope) string { return For(cx).NetworkMappedAddress() }
+
+// NetworkMappedAddress is the package's NetworkMappedAddress in the language of msgs.
+func (msgs Messages) NetworkMappedAddress() string { return msgs.text(textNetworkMappedAddress) }
+
+// NetworkPeerReflexive says "Peer reflexive"
+// in the language the app shows under cx.
+func NetworkPeerReflexive(cx *core.Scope) string { return For(cx).NetworkPeerReflexive() }
+
+// NetworkPeerReflexive is the package's NetworkPeerReflexive in the language of msgs.
+func (msgs Messages) NetworkPeerReflexive() string { return msgs.text(textNetworkPeerReflexive) }
+
+// NetworkNoAddress says "No address yet"
+// in the language the app shows under cx.
+func NetworkNoAddress(cx *core.Scope) string { return For(cx).NetworkNoAddress() }
+
+// NetworkNoAddress is the package's NetworkNoAddress in the language of msgs.
+func (msgs Messages) NetworkNoAddress() string { return msgs.text(textNetworkNoAddress) }
+
+// NetworkRoutes says "Transport paths"
+// in the language the app shows under cx.
+func NetworkRoutes(cx *core.Scope) string { return For(cx).NetworkRoutes() }
+
+// NetworkRoutes is the package's NetworkRoutes in the language of msgs.
+func (msgs Messages) NetworkRoutes() string { return msgs.text(textNetworkRoutes) }
+
+// NetworkDirect says "P2P"
+// in the language the app shows under cx.
+func NetworkDirect(cx *core.Scope) string { return For(cx).NetworkDirect() }
+
+// NetworkDirect is the package's NetworkDirect in the language of msgs.
+func (msgs Messages) NetworkDirect() string { return msgs.text(textNetworkDirect) }
+
+// NetworkRelay says "Relay"
+// in the language the app shows under cx.
+func NetworkRelay(cx *core.Scope) string { return For(cx).NetworkRelay() }
+
+// NetworkRelay is the package's NetworkRelay in the language of msgs.
+func (msgs Messages) NetworkRelay() string { return msgs.text(textNetworkRelay) }
+
+// NetworkReachable says "Reachable"
+// in the language the app shows under cx.
+func NetworkReachable(cx *core.Scope) string { return For(cx).NetworkReachable() }
+
+// NetworkReachable is the package's NetworkReachable in the language of msgs.
+func (msgs Messages) NetworkReachable() string { return msgs.text(textNetworkReachable) }
+
+// NetworkConnected says "Connected"
+// in the language the app shows under cx.
+func NetworkConnected(cx *core.Scope) string { return For(cx).NetworkConnected() }
+
+// NetworkConnected is the package's NetworkConnected in the language of msgs.
+func (msgs Messages) NetworkConnected() string { return msgs.text(textNetworkConnected) }
+
+// NetworkOffline says "Offline"
+// in the language the app shows under cx.
+func NetworkOffline(cx *core.Scope) string { return For(cx).NetworkOffline() }
+
+// NetworkOffline is the package's NetworkOffline in the language of msgs.
+func (msgs Messages) NetworkOffline() string { return msgs.text(textNetworkOffline) }
+
+// NetworkOnline says "Online"
+// in the language the app shows under cx.
+func NetworkOnline(cx *core.Scope) string { return For(cx).NetworkOnline() }
+
+// NetworkOnline is the package's NetworkOnline in the language of msgs.
+func (msgs Messages) NetworkOnline() string { return msgs.text(textNetworkOnline) }
+
+// NetworkChecking says "Connecting"
+// in the language the app shows under cx.
+func NetworkChecking(cx *core.Scope) string { return For(cx).NetworkChecking() }
+
+// NetworkChecking is the package's NetworkChecking in the language of msgs.
+func (msgs Messages) NetworkChecking() string { return msgs.text(textNetworkChecking) }
+
+// NetworkActive says "In use"
+// in the language the app shows under cx.
+func NetworkActive(cx *core.Scope) string { return For(cx).NetworkActive() }
+
+// NetworkActive is the package's NetworkActive in the language of msgs.
+func (msgs Messages) NetworkActive() string { return msgs.text(textNetworkActive) }
+
+// NetworkStandby says "Standby"
+// in the language the app shows under cx.
+func NetworkStandby(cx *core.Scope) string { return For(cx).NetworkStandby() }
+
+// NetworkStandby is the package's NetworkStandby in the language of msgs.
+func (msgs Messages) NetworkStandby() string { return msgs.text(textNetworkStandby) }
+
+// NetworkUnavailable says "Unreachable"
+// in the language the app shows under cx.
+func NetworkUnavailable(cx *core.Scope) string { return For(cx).NetworkUnavailable() }
+
+// NetworkUnavailable is the package's NetworkUnavailable in the language of msgs.
+func (msgs Messages) NetworkUnavailable() string { return msgs.text(textNetworkUnavailable) }
+
+// NetworkUnknown says "Unconfirmed"
+// in the language the app shows under cx.
+func NetworkUnknown(cx *core.Scope) string { return For(cx).NetworkUnknown() }
+
+// NetworkUnknown is the package's NetworkUnknown in the language of msgs.
+func (msgs Messages) NetworkUnknown() string { return msgs.text(textNetworkUnknown) }
+
+// NetworkDenied says "Access denied"
+// in the language the app shows under cx.
+func NetworkDenied(cx *core.Scope) string { return For(cx).NetworkDenied() }
+
+// NetworkDenied is the package's NetworkDenied in the language of msgs.
+func (msgs Messages) NetworkDenied() string { return msgs.text(textNetworkDenied) }
+
+// NetworkError says "Service error"
+// in the language the app shows under cx.
+func NetworkError(cx *core.Scope) string { return For(cx).NetworkError() }
+
+// NetworkError is the package's NetworkError in the language of msgs.
+func (msgs Messages) NetworkError() string { return msgs.text(textNetworkError) }
+
+// NetworkStopped says "Stopped"
+// in the language the app shows under cx.
+func NetworkStopped(cx *core.Scope) string { return For(cx).NetworkStopped() }
+
+// NetworkStopped is the package's NetworkStopped in the language of msgs.
+func (msgs Messages) NetworkStopped() string { return msgs.text(textNetworkStopped) }
+
+// NetworkEmpty says "No verified paths yet"
+// in the language the app shows under cx.
+func NetworkEmpty(cx *core.Scope) string { return For(cx).NetworkEmpty() }
+
+// NetworkEmpty is the package's NetworkEmpty in the language of msgs.
+func (msgs Messages) NetworkEmpty() string { return msgs.text(textNetworkEmpty) }
+
+// NetworkNoPeers says "No connected controllers"
+// in the language the app shows under cx.
+func NetworkNoPeers(cx *core.Scope) string { return For(cx).NetworkNoPeers() }
+
+// NetworkNoPeers is the package's NetworkNoPeers in the language of msgs.
+func (msgs Messages) NetworkNoPeers() string { return msgs.text(textNetworkNoPeers) }
+
+// NetworkCopy says "Copy log"
+// in the language the app shows under cx.
+func NetworkCopy(cx *core.Scope) string { return For(cx).NetworkCopy() }
+
+// NetworkCopy is the package's NetworkCopy in the language of msgs.
+func (msgs Messages) NetworkCopy() string { return msgs.text(textNetworkCopy) }
+
+// NetworkEdit says "Edit"
+// in the language the app shows under cx.
+func NetworkEdit(cx *core.Scope) string { return For(cx).NetworkEdit() }
+
+// NetworkEdit is the package's NetworkEdit in the language of msgs.
+func (msgs Messages) NetworkEdit() string { return msgs.text(textNetworkEdit) }
+
+// NetworkRetry says "Retry"
+// in the language the app shows under cx.
+func NetworkRetry(cx *core.Scope) string { return For(cx).NetworkRetry() }
+
+// NetworkRetry is the package's NetworkRetry in the language of msgs.
+func (msgs Messages) NetworkRetry() string { return msgs.text(textNetworkRetry) }
+
 // LocalDevice says "This device"
 // in the language the app shows under cx.
 func LocalDevice(cx *core.Scope) string { return For(cx).LocalDevice() }
@@ -2116,14 +2861,14 @@ func ConfigureAgent(cx *core.Scope) string { return For(cx).ConfigureAgent() }
 // ConfigureAgent is the package's ConfigureAgent in the language of msgs.
 func (msgs Messages) ConfigureAgent() string { return msgs.text(textConfigureAgent) }
 
-// LockedChat says "Open in another app"
+// LockedChat says "Read-only conversation"
 // in the language the app shows under cx.
 func LockedChat(cx *core.Scope) string { return For(cx).LockedChat() }
 
 // LockedChat is the package's LockedChat in the language of msgs.
 func (msgs Messages) LockedChat() string { return msgs.text(textLockedChat) }
 
-// LockedChatHint says "Messages still sync, but you can’t send from here yet. Close this chat in the other app and retry."
+// LockedChatHint says "Messages still sync. Retry when this conversation can accept messages here."
 // in the language the app shows under cx.
 func LockedChatHint(cx *core.Scope) string { return For(cx).LockedChatHint() }
 
@@ -2867,6 +3612,29 @@ func AgentNotEnabled(cx *core.Scope) string { return For(cx).AgentNotEnabled() }
 // AgentNotEnabled is the package's AgentNotEnabled in the language of msgs.
 func (msgs Messages) AgentNotEnabled() string { return msgs.text(textAgentNotEnabled) }
 
+// AgentAuthorizeHint says "Authorize to use"
+// in the language the app shows under cx.
+func AgentAuthorizeHint(cx *core.Scope) string { return For(cx).AgentAuthorizeHint() }
+
+// AgentAuthorizeHint is the package's AgentAuthorizeHint in the language of msgs.
+func (msgs Messages) AgentAuthorizeHint() string { return msgs.text(textAgentAuthorizeHint) }
+
+// AuthorizeAgent says "Authorize"
+// in the language the app shows under cx.
+func AuthorizeAgent(cx *core.Scope) string { return For(cx).AuthorizeAgent() }
+
+// AuthorizeAgent is the package's AuthorizeAgent in the language of msgs.
+func (msgs Messages) AuthorizeAgent() string { return msgs.text(textAuthorizeAgent) }
+
+// AgentAuthorizationFailed says "Could not open authorization. Try again."
+// in the language the app shows under cx.
+func AgentAuthorizationFailed(cx *core.Scope) string { return For(cx).AgentAuthorizationFailed() }
+
+// AgentAuthorizationFailed is the package's AgentAuthorizationFailed in the language of msgs.
+func (msgs Messages) AgentAuthorizationFailed() string {
+	return msgs.text(textAgentAuthorizationFailed)
+}
+
 // AgentNotInstalled says "Not installed"
 // in the language the app shows under cx.
 func AgentNotInstalled(cx *core.Scope) string { return For(cx).AgentNotInstalled() }
@@ -3161,6 +3929,34 @@ func PreviewRetry(cx *core.Scope) string { return For(cx).PreviewRetry() }
 // PreviewRetry is the package's PreviewRetry in the language of msgs.
 func (msgs Messages) PreviewRetry() string { return msgs.text(textPreviewRetry) }
 
+// RefreshAccountDevices says "Refresh devices"
+// in the language the app shows under cx.
+func RefreshAccountDevices(cx *core.Scope) string { return For(cx).RefreshAccountDevices() }
+
+// RefreshAccountDevices is the package's RefreshAccountDevices in the language of msgs.
+func (msgs Messages) RefreshAccountDevices() string { return msgs.text(textRefreshAccountDevices) }
+
+// AccountTitle says "Account"
+// in the language the app shows under cx.
+func AccountTitle(cx *core.Scope) string { return For(cx).AccountTitle() }
+
+// AccountTitle is the package's AccountTitle in the language of msgs.
+func (msgs Messages) AccountTitle() string { return msgs.text(textAccountTitle) }
+
+// AccountMenu says "Settings and account"
+// in the language the app shows under cx.
+func AccountMenu(cx *core.Scope) string { return For(cx).AccountMenu() }
+
+// AccountMenu is the package's AccountMenu in the language of msgs.
+func (msgs Messages) AccountMenu() string { return msgs.text(textAccountMenu) }
+
+// SignOut says "Sign out"
+// in the language the app shows under cx.
+func SignOut(cx *core.Scope) string { return For(cx).SignOut() }
+
+// SignOut is the package's SignOut in the language of msgs.
+func (msgs Messages) SignOut() string { return msgs.text(textSignOut) }
+
 // SignInTitle says "Sign in to ReignHub"
 // in the language the app shows under cx.
 func SignInTitle(cx *core.Scope) string { return For(cx).SignInTitle() }
@@ -3181,13 +3977,6 @@ func LoginEmailCode(cx *core.Scope) string { return For(cx).LoginEmailCode() }
 
 // LoginEmailCode is the package's LoginEmailCode in the language of msgs.
 func (msgs Messages) LoginEmailCode() string { return msgs.text(textLoginEmailCode) }
-
-// LoginEmailHint says "Sign in to access devices linked to your account."
-// in the language the app shows under cx.
-func LoginEmailHint(cx *core.Scope) string { return For(cx).LoginEmailHint() }
-
-// LoginEmailHint is the package's LoginEmailHint in the language of msgs.
-func (msgs Messages) LoginEmailHint() string { return msgs.text(textLoginEmailHint) }
 
 // SendLoginCode says "Send code"
 // in the language the app shows under cx.
@@ -3251,13 +4040,6 @@ func SignedInHostLimit(cx *core.Scope) string { return For(cx).SignedInHostLimit
 
 // SignedInHostLimit is the package's SignedInHostLimit in the language of msgs.
 func (msgs Messages) SignedInHostLimit() string { return msgs.text(textSignedInHostLimit) }
-
-// LoginCodeSent says "Code sent. Check your email."
-// in the language the app shows under cx.
-func LoginCodeSent(cx *core.Scope) string { return For(cx).LoginCodeSent() }
-
-// LoginCodeSent is the package's LoginCodeSent in the language of msgs.
-func (msgs Messages) LoginCodeSent() string { return msgs.text(textLoginCodeSent) }
 
 // LoginPassword says "Password"
 // in the language the app shows under cx.
@@ -3377,6 +4159,34 @@ func ScanWrongCode(cx *core.Scope) string { return For(cx).ScanWrongCode() }
 
 // ScanWrongCode is the package's ScanWrongCode in the language of msgs.
 func (msgs Messages) ScanWrongCode() string { return msgs.text(textScanWrongCode) }
+
+// PermissionReadOnly says "Read only"
+// in the language the app shows under cx.
+func PermissionReadOnly(cx *core.Scope) string { return For(cx).PermissionReadOnly() }
+
+// PermissionReadOnly is the package's PermissionReadOnly in the language of msgs.
+func (msgs Messages) PermissionReadOnly() string { return msgs.text(textPermissionReadOnly) }
+
+// PermissionAsk says "Ask for approval"
+// in the language the app shows under cx.
+func PermissionAsk(cx *core.Scope) string { return For(cx).PermissionAsk() }
+
+// PermissionAsk is the package's PermissionAsk in the language of msgs.
+func (msgs Messages) PermissionAsk() string { return msgs.text(textPermissionAsk) }
+
+// PermissionAcceptEdits says "Auto-accept edits"
+// in the language the app shows under cx.
+func PermissionAcceptEdits(cx *core.Scope) string { return For(cx).PermissionAcceptEdits() }
+
+// PermissionAcceptEdits is the package's PermissionAcceptEdits in the language of msgs.
+func (msgs Messages) PermissionAcceptEdits() string { return msgs.text(textPermissionAcceptEdits) }
+
+// PermissionAutoReview says "Automatic review"
+// in the language the app shows under cx.
+func PermissionAutoReview(cx *core.Scope) string { return For(cx).PermissionAutoReview() }
+
+// PermissionAutoReview is the package's PermissionAutoReview in the language of msgs.
+func (msgs Messages) PermissionAutoReview() string { return msgs.text(textPermissionAutoReview) }
 
 // FullAccessLabel says "Full access"
 // in the language the app shows under cx.
@@ -3647,6 +4457,13 @@ func MoreFolders(cx *core.Scope) string { return For(cx).MoreFolders() }
 // MoreFolders is the package's MoreFolders in the language of msgs.
 func (msgs Messages) MoreFolders() string { return msgs.text(textMoreFolders) }
 
+// NoSettingsMatches says "No matching settings"
+// in the language the app shows under cx.
+func NoSettingsMatches(cx *core.Scope) string { return For(cx).NoSettingsMatches() }
+
+// NoSettingsMatches is the package's NoSettingsMatches in the language of msgs.
+func (msgs Messages) NoSettingsMatches() string { return msgs.text(textNoSettingsMatches) }
+
 // NoProjectMatches says "No matching projects"
 // in the language the app shows under cx.
 func NoProjectMatches(cx *core.Scope) string { return For(cx).NoProjectMatches() }
@@ -3801,6 +4618,48 @@ func TurnModelMissing(cx *core.Scope) string { return For(cx).TurnModelMissing()
 
 // TurnModelMissing is the package's TurnModelMissing in the language of msgs.
 func (msgs Messages) TurnModelMissing() string { return msgs.text(textTurnModelMissing) }
+
+// TurnSessionBusy says "The agent is still working on this conversation. Wait for it to finish, then send again."
+// in the language the app shows under cx.
+func TurnSessionBusy(cx *core.Scope) string { return For(cx).TurnSessionBusy() }
+
+// TurnSessionBusy is the package's TurnSessionBusy in the language of msgs.
+func (msgs Messages) TurnSessionBusy() string { return msgs.text(textTurnSessionBusy) }
+
+// TurnSendUnconfirmed says "It is unclear whether this message reached the agent. Check the conversation on the host before sending it again."
+// in the language the app shows under cx.
+func TurnSendUnconfirmed(cx *core.Scope) string { return For(cx).TurnSendUnconfirmed() }
+
+// TurnSendUnconfirmed is the package's TurnSendUnconfirmed in the language of msgs.
+func (msgs Messages) TurnSendUnconfirmed() string { return msgs.text(textTurnSendUnconfirmed) }
+
+// TurnReplyDisconnected says "The connection to the agent was lost. The message was sent; check the conversation on the host for the reply."
+// in the language the app shows under cx.
+func TurnReplyDisconnected(cx *core.Scope) string { return For(cx).TurnReplyDisconnected() }
+
+// TurnReplyDisconnected is the package's TurnReplyDisconnected in the language of msgs.
+func (msgs Messages) TurnReplyDisconnected() string { return msgs.text(textTurnReplyDisconnected) }
+
+// TurnAgentLoginExpired says "Authorization expired. Authorize again from Agents on the host."
+// in the language the app shows under cx.
+func TurnAgentLoginExpired(cx *core.Scope) string { return For(cx).TurnAgentLoginExpired() }
+
+// TurnAgentLoginExpired is the package's TurnAgentLoginExpired in the language of msgs.
+func (msgs Messages) TurnAgentLoginExpired() string { return msgs.text(textTurnAgentLoginExpired) }
+
+// TurnCredentialLocked says "The agent login could not be read. Authorize again on the host."
+// in the language the app shows under cx.
+func TurnCredentialLocked(cx *core.Scope) string { return For(cx).TurnCredentialLocked() }
+
+// TurnCredentialLocked is the package's TurnCredentialLocked in the language of msgs.
+func (msgs Messages) TurnCredentialLocked() string { return msgs.text(textTurnCredentialLocked) }
+
+// TurnPlanUnavailable says "The account's plan is unavailable. Check it in the agent's own app on the host."
+// in the language the app shows under cx.
+func TurnPlanUnavailable(cx *core.Scope) string { return For(cx).TurnPlanUnavailable() }
+
+// TurnPlanUnavailable is the package's TurnPlanUnavailable in the language of msgs.
+func (msgs Messages) TurnPlanUnavailable() string { return msgs.text(textTurnPlanUnavailable) }
 
 // WaitingForFirstHistory says "Waiting for Codex to sync the first messages…"
 // in the language the app shows under cx.
@@ -4054,12 +4913,62 @@ func Downloads(cx *core.Scope) string { return For(cx).Downloads() }
 // Downloads is the package's Downloads in the language of msgs.
 func (msgs Messages) Downloads() string { return msgs.text(textDownloads) }
 
-// ManageAttachmentCache says "Attachment cache"
+// ManageCache says "Manage cache"
 // in the language the app shows under cx.
-func ManageAttachmentCache(cx *core.Scope) string { return For(cx).ManageAttachmentCache() }
+func ManageCache(cx *core.Scope) string { return For(cx).ManageCache() }
 
-// ManageAttachmentCache is the package's ManageAttachmentCache in the language of msgs.
-func (msgs Messages) ManageAttachmentCache() string { return msgs.text(textManageAttachmentCache) }
+// ManageCache is the package's ManageCache in the language of msgs.
+func (msgs Messages) ManageCache() string { return msgs.text(textManageCache) }
+
+// ClearCache says "Clear cache"
+// in the language the app shows under cx.
+func ClearCache(cx *core.Scope) string { return For(cx).ClearCache() }
+
+// ClearCache is the package's ClearCache in the language of msgs.
+func (msgs Messages) ClearCache() string { return msgs.text(textClearCache) }
+
+// ClearDeviceCache says "Clear the cache for {device}?"
+// in the language the app shows under cx.
+func ClearDeviceCache(cx *core.Scope, device string) string { return For(cx).ClearDeviceCache(device) }
+
+// ClearDeviceCache is the package's ClearDeviceCache in the language of msgs.
+func (msgs Messages) ClearDeviceCache(device string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.ClearDeviceCache(device))
+	}
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if f := supplied[lang].ClearDeviceCache; f != nil {
+			return f(device)
+		}
+		switch lang {
+		case "", "en":
+			return "Clear the cache for " + msgs.arg(device) + "?"
+		case "zh-Hans":
+			return "清除「" + device + "」的缓存？"
+		}
+	}
+}
+
+// ClearAllDeviceCaches says "Clear the cache for all devices?"
+// in the language the app shows under cx.
+func ClearAllDeviceCaches(cx *core.Scope) string { return For(cx).ClearAllDeviceCaches() }
+
+// ClearAllDeviceCaches is the package's ClearAllDeviceCaches in the language of msgs.
+func (msgs Messages) ClearAllDeviceCaches() string { return msgs.text(textClearAllDeviceCaches) }
+
+// CacheContents says "Clear attachment previews and partial downloads stored on this controller. Saved files are kept."
+// in the language the app shows under cx.
+func CacheContents(cx *core.Scope) string { return For(cx).CacheContents() }
+
+// CacheContents is the package's CacheContents in the language of msgs.
+func (msgs Messages) CacheContents() string { return msgs.text(textCacheContents) }
+
+// CacheCleared says "Cache cleared"
+// in the language the app shows under cx.
+func CacheCleared(cx *core.Scope) string { return For(cx).CacheCleared() }
+
+// CacheCleared is the package's CacheCleared in the language of msgs.
+func (msgs Messages) CacheCleared() string { return msgs.text(textCacheCleared) }
 
 // HideWebPreview says "Hide web preview"
 // in the language the app shows under cx.
@@ -4139,3 +5048,114 @@ func DownloadFile(cx *core.Scope) string { return For(cx).DownloadFile() }
 
 // DownloadFile is the package's DownloadFile in the language of msgs.
 func (msgs Messages) DownloadFile() string { return msgs.text(textDownloadFile) }
+
+// NavigateBack says "Back"
+// in the language the app shows under cx.
+func NavigateBack(cx *core.Scope) string { return For(cx).NavigateBack() }
+
+// NavigateBack is the package's NavigateBack in the language of msgs.
+func (msgs Messages) NavigateBack() string { return msgs.text(textNavigateBack) }
+
+// NavigateForward says "Forward"
+// in the language the app shows under cx.
+func NavigateForward(cx *core.Scope) string { return For(cx).NavigateForward() }
+
+// NavigateForward is the package's NavigateForward in the language of msgs.
+func (msgs Messages) NavigateForward() string { return msgs.text(textNavigateForward) }
+
+// ExitBackHint says "Press Back again to exit"
+// in the language the app shows under cx.
+func ExitBackHint(cx *core.Scope) string { return For(cx).ExitBackHint() }
+
+// ExitBackHint is the package's ExitBackHint in the language of msgs.
+func (msgs Messages) ExitBackHint() string { return msgs.text(textExitBackHint) }
+
+// ChangedFiles says "{count, plural, one {# changed file} other {# changed files}}"
+// in the language the app shows under cx.
+func ChangedFiles(cx *core.Scope, count int) string { return For(cx).ChangedFiles(count) }
+
+// ChangedFiles is the package's ChangedFiles in the language of msgs.
+func (msgs Messages) ChangedFiles(count int) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.ChangedFiles(count))
+	}
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if f := supplied[lang].ChangedFiles; f != nil {
+			return f(count)
+		}
+		switch lang {
+		case "", "en":
+			var b strings.Builder
+			switch i18n.Cardinal("en", float64(count)) {
+			case i18n.One:
+				b.WriteString(msgs.arg(i18n.FormatNumber("en", float64(count))))
+				b.WriteString(" changed file")
+			default:
+				b.WriteString(msgs.arg(i18n.FormatNumber("en", float64(count))))
+				b.WriteString(" changed files")
+			}
+			return b.String()
+		case "zh-Hans":
+			return "已更改 " + i18n.FormatInteger("zh-Hans", float64(count)) + " 个文件"
+		}
+	}
+}
+
+// ChangedLines says "{added, number, integer} lines added, {deleted, number, integer} lines removed"
+// in the language the app shows under cx.
+func ChangedLines(cx *core.Scope, added int, deleted int) string {
+	return For(cx).ChangedLines(added, deleted)
+}
+
+// ChangedLines is the package's ChangedLines in the language of msgs.
+func (msgs Messages) ChangedLines(added int, deleted int) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.ChangedLines(added, deleted))
+	}
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if f := supplied[lang].ChangedLines; f != nil {
+			return f(added, deleted)
+		}
+		switch lang {
+		case "", "en":
+			return msgs.arg(i18n.FormatInteger("en", float64(added))) + " lines added, " + msgs.arg(i18n.FormatInteger("en", float64(deleted))) + " lines removed"
+		case "zh-Hans":
+			return "新增 " + i18n.FormatInteger("zh-Hans", float64(added)) + " 行，删除 " + i18n.FormatInteger("zh-Hans", float64(deleted)) + " 行"
+		}
+	}
+}
+
+// DiffUnavailable says "Diff unavailable"
+// in the language the app shows under cx.
+func DiffUnavailable(cx *core.Scope) string { return For(cx).DiffUnavailable() }
+
+// DiffUnavailable is the package's DiffUnavailable in the language of msgs.
+func (msgs Messages) DiffUnavailable() string { return msgs.text(textDiffUnavailable) }
+
+// SelectCode says "Select code"
+// in the language the app shows under cx.
+func SelectCode(cx *core.Scope) string { return For(cx).SelectCode() }
+
+// SelectCode is the package's SelectCode in the language of msgs.
+func (msgs Messages) SelectCode() string { return msgs.text(textSelectCode) }
+
+// BackToDiff says "Back to diff"
+// in the language the app shows under cx.
+func BackToDiff(cx *core.Scope) string { return For(cx).BackToDiff() }
+
+// BackToDiff is the package's BackToDiff in the language of msgs.
+func (msgs Messages) BackToDiff() string { return msgs.text(textBackToDiff) }
+
+// BeforeChange says "Before"
+// in the language the app shows under cx.
+func BeforeChange(cx *core.Scope) string { return For(cx).BeforeChange() }
+
+// BeforeChange is the package's BeforeChange in the language of msgs.
+func (msgs Messages) BeforeChange() string { return msgs.text(textBeforeChange) }
+
+// AfterChange says "After"
+// in the language the app shows under cx.
+func AfterChange(cx *core.Scope) string { return For(cx).AfterChange() }
+
+// AfterChange is the package's AfterChange in the language of msgs.
+func (msgs Messages) AfterChange() string { return msgs.text(textAfterChange) }

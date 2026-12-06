@@ -1,12 +1,24 @@
 package hubui
 
 import (
+	"math"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func assertSearchMessageCentered(t *testing.T, app *nsgotest.App, area, message string) {
+	t.Helper()
+	box := globalBounds(app.Find("id:" + area))
+	text := globalBounds(app.Find("text:" + message))
+	dx := text.Origin.X + text.Size.Width/2 - box.Origin.X - box.Size.Width/2
+	dy := text.Origin.Y + text.Size.Height/2 - box.Origin.Y - box.Size.Height/2
+	if box.Size.Height <= text.Size.Height || math.Abs(float64(dx)) > 1.5 || math.Abs(float64(dy)) > 1.5 {
+		t.Fatalf("search message %q is not centered in %s: area=%v text=%v", message, area, box, text)
+	}
+}
 
 func TestSidebarEmptyGuidanceAndRecovery(t *testing.T) {
 	var s *State
@@ -70,7 +82,18 @@ func TestSidebarEmptyGuidanceAndRecovery(t *testing.T) {
 	if app.Exists("id:session-list-placeholder") || app.Exists("id:section:working") {
 		t.Fatal("filtered result became onboarding or duplicate empty state")
 	}
+	assertSearchMessageCentered(t, app, "sidebar-session-area", "没有匹配的会话，可以清除筛选后重试。")
 	openSessionFilters(app)
 	app.Press("id:reset-session-filters")
+	app.WaitFor(sessionSelector("local", "codex-app", "first"), time.Second)
+	if app.Exists("id:session-filter-panel") {
+		closeSectionFilters(app)
+	}
+	app.Press("id:session-search")
+	app.Type("id:session-search", "not-a-session")
+	app.WaitFor("id:search-empty", time.Second)
+	assertSearchMessageCentered(t, app, "sidebar-session-area", "没有匹配的会话")
+	app.Screenshot("session-search-empty-dark")
+	app.Press("id:session-search-clear")
 	app.WaitFor(sessionSelector("local", "codex-app", "first"), time.Second)
 }

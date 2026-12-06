@@ -39,7 +39,7 @@ live deltas, unchanged updates and source immutability. Run `go test ./internal/
 Project metadata in [projects.go](projects.go) retains every configured root from
 `project/list` or the desktop assignment fallback in `Project.Roots`, including
 directories without a current session. `Project.Root` remains the primary root
-for existing grouping and creation defaults. Git display metadata is supplied by
+for ordinary single-root grouping and creation defaults. Native membership comes from the thread or a desktop assignment. Creating within a native project reads its current roots and passes both `projectId` and `runtimeWorkspaceRoots` to `thread/start`. Git display metadata is supplied by
 the common host workspace resolver from the actual execution checkout; it does
 not use a possibly historical Codex creation-time branch. See the
 [Provider contract](../../docs/platform/agent-providers.md#project-identity-across-agents).
@@ -54,6 +54,16 @@ same message ID with the prompt, cwd and composer context (workspace roots,
 collaboration mode and attachment collections). Missing restore state causes
 its JavaScript executor to read `cwd` from undefined before issuing `turn/steer`.
 Do not fall back to a private writer or replay the failed write automatically.
+
+When the executor rejects a steer because the turn ended, the host wakes the
+selected session's history readers. A follower also refreshes the owner's
+state. Controllers can then show the final reply and route an explicit retry
+using the current turn.
+
+Item-bounded history pages split a long turn when it occupies the page alone.
+Once a page contains a complete turn or the remaining prefix of a split turn,
+it leaves an older turn that would overflow the budget for the next cursor.
+This lets a reconnect verify the current turn without walking older tool output.
 
 `TestIPCSteerPreservesComposerRestoreContext` verifies the transmitted payload.
 The opt-in `TestInstalledAppSteerContract` reads the installed ASAR only and
@@ -156,7 +166,7 @@ without operating real Agent conversations.
 When the broker answers but cannot reach a locked thread's owner, directory
 and selected-session reads retry owner discovery once within their existing
 budget. If both attempts fail and the writer is still held, the session carries
-`codexOwnerUnreachable` in its directory and history metadata. An inconclusive directory check carries `codexOwnerCheckPending` while the next refresh retries. Controllers wait for live directory evidence before showing the lock or enabling submission. Its watch/probe reports a read failure for an unreachable owner. A rejected write can also establish this state before
+`writeAccess: "readOnly"` in its directory and history metadata. An inconclusive directory check carries `writeAccess: "unknown"` while the next refresh retries. Controllers wait for live directory evidence before showing the lock or enabling submission. Its watch/probe reports a read failure for an unreachable owner. A rejected write can also establish this state before
 submission. The host tracks up to 128 affected session IDs. When IPC is absent, a held writer also marks the thread read-only. Fresh owner contact, lock release or adoption by the private backend clears the warning. These fields travel inside the encrypted controller RPC.
 
 A valid replay cursor does not prove that its upstream follower still exists.
@@ -417,4 +427,4 @@ Go/Worker service endpoints or encrypted relay behavior. Isolated attachment and
 controller link tests cover path decoding, location suffixes, remote routing,
 missing files and actual downloaded bytes.
 
-Assistant messages can reference interactive HTML with a standalone Codex `visualize` marker. Export the artifact through the existing session-scoped attachment service from the working directory or the dated visualization directory owned by the same native thread. Preserve quoted examples as text.
+Assistant messages can reference interactive HTML with a standalone Codex `visualize` marker. Export the artifact through the existing session-scoped attachment service from the working directory or the dated visualization directory owned by the same native thread. Preserve quoted examples as text. Assistant Markdown image references can also export raster images from this thread’s dated visualization directory, including nested illustration folders. Preserve the original Markdown destination so the controller can display the image at its position in the reply and open it in the gallery.

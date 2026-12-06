@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -18,6 +19,14 @@ import (
 // of runtimeAgent. It exercises framing, reverse requests and process lifetime.
 func TestAgentProcessFixture(t *testing.T) {
 	protocol := os.Getenv("REIGN_AGENT_FIXTURE")
+	if protocol == "zcode" {
+		if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "login" {
+			serveZCodeLoginFixture(t)
+			return
+		}
+		serveZCodeFixture()
+		return
+	}
 	if protocol == "" {
 		return
 	}
@@ -45,6 +54,7 @@ func TestAgentProcessFixture(t *testing.T) {
 	effort := map[string]any{"type": "select", "id": "depth", "category": "thought_level", "name": "Thinking", "currentValue": "short", "options": []map[string]string{{"value": "short", "name": "Short"}, {"value": "deep", "name": "Deep"}}}
 	options = append(options, effort)
 	piLevel := "low"
+	piModelID := "model/two"
 	reader := bufio.NewScanner(os.Stdin)
 	reader.Buffer(make([]byte, 65536), 32<<20)
 	for reader.Scan() {
@@ -68,9 +78,13 @@ func TestAgentProcessFixture(t *testing.T) {
 			}
 			switch typ {
 			case "get_available_models":
-				reply(map[string]any{"models": []map[string]any{{"provider": "provider/one", "id": "model/two", "name": "Model", "input": []string{"text", "image"}}}})
+				write(map[string]any{"type": "extension_ui_request", "method": "notify", "message": os.Getenv("REIGNHUB_PI_TOOL_GATE")})
+				reply(map[string]any{"models": []map[string]any{
+					{"provider": "provider/one", "id": "model/two", "name": "Model", "input": []string{"text", "image"}},
+					{"provider": "provider/one", "id": "alternate", "name": "Alternate", "reasoning": true, "thinkingLevelMap": map[string]any{"off": nil, "minimal": nil, "medium": nil, "xhigh": "extra"}},
+				}})
 			case "get_state":
-				reply(map[string]any{"isStreaming": false, "model": map[string]string{"provider": "provider/one", "id": "model/two"}, "thinkingLevel": piLevel})
+				reply(map[string]any{"isStreaming": false, "model": map[string]string{"provider": "provider/one", "id": piModelID}, "thinkingLevel": piLevel})
 			case "get_available_thinking_levels":
 				reply(map[string]any{"levels": []string{"low", "high"}})
 			case "set_thinking_level":
@@ -83,16 +97,19 @@ func TestAgentProcessFixture(t *testing.T) {
 			case "get_messages":
 				reply(map[string]any{"messages": []map[string]any{{"role": "user", "content": []map[string]string{{"type": "text", "text": "old question"}}}, {"role": "assistant", "content": []map[string]string{{"type": "text", "text": "old answer"}}}}})
 			case "set_model":
-				if params["provider"] != "provider/one" || params["modelId"] != "model/two" {
+				if params["provider"] != "provider/one" || params["modelId"] != "model/two" && params["modelId"] != "alternate" {
 					os.Exit(3)
 				}
+				piModelID = params["modelId"].(string)
 				reply(nil)
 			case "prompt":
 				reply(map[string]any{"disposition": "accepted"})
 				go func() {
+					write(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant", "timestamp": int64(1744000000100)}})
 					write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]string{"type": "text_delta", "delta": "Hello 🌏\u2028"}})
 					time.Sleep(10 * time.Millisecond)
 					write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]string{"type": "text_delta", "delta": "world"}})
+					write(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "timestamp": int64(1744000000200)}})
 					write(map[string]any{"type": "agent_settled"})
 				}()
 			case "abort":
@@ -196,6 +213,12 @@ func fixtureProvider(t *testing.T, protocol, dir string, discover bool) *Provide
 		t.Fatal(err)
 	}
 	env := map[string]string{"REIGN_AGENT_FIXTURE": protocol}
+	if protocol == "pi" {
+		env["PI_CODING_AGENT_DIR"] = dir
+	}
+	if protocol == "zcode" {
+		env["REIGN_ZCODE_FIXTURE_DIR"] = dir
+	}
 	if discover {
 		env["REIGN_AGENT_DISCOVER"] = "1"
 	}
@@ -338,7 +361,8 @@ func TestACPDiscoverLazyHistoryAndCancel(t *testing.T) {
 	eventually(t, func() bool { tr, _ := p.Transcript(ctx, id, ""); return tr.Session.Status == "interrupted" })
 }
 func TestPiNativeRPC(t *testing.T) {
-	p := fixtureProvider(t, "pi", t.TempDir(), false)
+	dir := t.TempDir()
+	p := fixtureProvider(t, "pi", dir, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	s, err := p.Create(ctx, provider.CreateOptions{CWD: t.TempDir()})
@@ -346,9 +370,10 @@ func TestPiNativeRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	models, err := p.Models(ctx)
-	if err != nil || len(models) != 1 || !models[0].ImageInput {
+	if err != nil || len(models) != 2 || !models[0].ImageInput {
 		t.Fatalf("models=%v err=%v", models, err)
 	}
+	epoch, cursor := p.log.Position()
 	if err = p.SendWithModel(ctx, s.ID, "hi", models[0].ID); err != nil {
 		t.Fatal(err)
 	}
@@ -356,6 +381,39 @@ func TestPiNativeRPC(t *testing.T) {
 	tr, _ := p.Transcript(ctx, s.ID, "")
 	if got := tr.Turns[0].Items[1].Text; got != "Hello 🌏\u2028world" {
 		t.Fatalf("Pi text=%q", got)
+	}
+	ts := tr.Turns[0].Items[1].TimestampMS
+	if ts == nil || *ts != 1744000000200 {
+		t.Fatal("missing native reply time in saved history", ts)
+	}
+	batch, err := p.Watch(ctx, s.ID, epoch, cursor)
+	var stamps []int64
+	for _, ev := range batch.Events {
+		if ev.Kind == "item" && ev.Item.Role == "assistant" && ev.Item.TimestampMS != nil {
+			stamps = append(stamps, *ev.Item.TimestampMS)
+		}
+	}
+	if err != nil || len(stamps) != 2 || stamps[0] != 1744000000100 || stamps[1] != *ts {
+		t.Fatalf("stream timestamp updates = %v, err=%v", stamps, err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resumed := fixtureProvider(t, "pi", dir, false)
+	if _, err := resumed.SessionModels(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	one := provider.WithHistoryItems(ctx, 1)
+	page, err := resumed.Transcript(one, s.ID, "")
+	if err != nil || len(page.Turns) != 1 || page.PartialTurn != tr.Turns[0].ID || page.NextCursor == "" || len(page.Turns[0].Items) != 1 || page.Turns[0].Items[0].ID != tr.Turns[0].Items[1].ID {
+		t.Fatal("reopening changed the Pi turn identity or lost its page boundary", err)
+	}
+	older, err := resumed.Transcript(one, s.ID, page.NextCursor)
+	if err != nil || len(older.Turns) != 1 || older.PartialTurn != "" || len(older.Turns[0].Items) != 1 || older.Turns[0].Items[0].ID != tr.Turns[0].Items[0].ID {
+		t.Fatal("the split page did not recover the original user message", err)
+	}
+	if err := resumed.Steer(ctx, s.ID, tr.Turns[0].ID, "late"); !errors.Is(err, provider.ErrTurnChanged) {
+		t.Fatal("a completed turn accepted a follow-up", err)
 	}
 }
 func TestAgentExitFinishesPendingTurn(t *testing.T) {
@@ -371,7 +429,11 @@ func TestAgentExitFinishesPendingTurn(t *testing.T) {
 	eventually(t, func() bool { tr, _ := p.Transcript(ctx, s.ID, ""); return tr.Session.Status == "failed" })
 }
 func TestCatalogUsesRealTransports(t *testing.T) {
-	for id, def := range Catalog(nil) {
+	presets := Catalog(nil)
+	if _, present := presets["fx"]; present {
+		t.Fatal("fx is still advertised as a built-in Agent")
+	}
+	for id, def := range presets {
 		if err := Validate(id, def); err != nil {
 			t.Fatalf("%s: %v", id, err)
 		}
@@ -485,10 +547,10 @@ func TestSessionComposerChoicesByAgentAndModel(t *testing.T) {
 			}
 			initial := read()
 			if protocol == "pi" {
-				if len(initial) != 2 || initial["effort"] != "low" {
+				if len(initial) != 3 || initial["permission"] != "ask" || initial["effort"] != "low" {
 					t.Fatal(initial)
 				}
-				if err := set("permission", "full", ""); err == nil {
+				if err := set("permission", "auto", ""); err == nil {
 					t.Fatal("unsupported Pi permission accepted")
 				}
 				if err := set("effort", "high", "another-model"); err == nil {
@@ -524,5 +586,58 @@ func TestSessionComposerChoicesByAgentAndModel(t *testing.T) {
 				t.Fatal("removed reasoning choice accepted")
 			}
 		})
+	}
+}
+
+func TestPiProjectAlternateModelEffortBeforeFirstMessage(t *testing.T) {
+	p := fixtureProvider(t, "pi", t.TempDir(), false)
+	cwd := t.TempDir()
+	models, err := p.ProjectModels(t.Context(), cwd)
+	if err != nil || len(models) != 2 {
+		t.Fatalf("project models: %v %v", models, err)
+	}
+	m := models[1]
+	if m.Effort == nil || m.Default || m.Effort.Selected != "" {
+		t.Fatal("alternate model lacks its own unselected effort control")
+	}
+	var levels []string
+	for _, c := range m.Effort.Choices {
+		levels = append(levels, c.ID)
+	}
+	if strings.Join(levels, ",") != "low,high,xhigh" {
+		t.Fatal("unexpected available levels", levels)
+	}
+	s, err := p.Create(t.Context(), provider.CreateOptions{CWD: cwd, Model: m.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.ConfigureComposer(t.Context(), s.ID, provider.ComposerChange{Control: "effort", Value: "high", Model: m.ID})
+	if err != nil {
+		t.Fatal("setting effort before first send:", err)
+	}
+	controls, err := p.ComposerControls(t.Context(), s.ID, m.ID)
+	selected := map[string]string{}
+	for _, c := range controls {
+		selected[c.ID] = c.Selected
+	}
+	if err != nil || selected["model"] != m.ID || selected["effort"] != "high" {
+		t.Fatalf("wrong model or effort: %v %v", controls, err)
+	}
+}
+
+func TestACPPermissionSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		agent, category, id string
+		want                provider.PermissionMode
+	}{
+		{"claude-code", "mode", "default", provider.PermissionAsk}, {"claude-code", "mode", "auto", provider.PermissionAutoReview},
+		{"claude-code", "mode", "acceptEdits", provider.PermissionAcceptEdits}, {"gemini", "mode", "auto_edit", provider.PermissionAcceptEdits},
+		{"gemini", "mode", "yolo", provider.PermissionFull}, {"custom", "mode", "auto", ""}, {"custom", "mode", "plan", ""},
+		{"custom", "mode", "dontAsk", ""}, {"custom", "model", "yolo", ""},
+	} {
+		c := acpChoice(tc.agent, tc.category, tc.id, "Native")
+		if c.ID != tc.id || c.PermissionMode != tc.want || c.FullAccess != (tc.want == provider.PermissionFull) {
+			t.Fatalf("incorrect mapping for %+v: %+v", tc, c)
+		}
 	}
 }

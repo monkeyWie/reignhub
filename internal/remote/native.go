@@ -17,19 +17,22 @@ import (
 )
 
 type nativeState struct {
-	direct      atomic.Pointer[nativepath.Link]
-	negotiated  atomic.Bool
-	quicEnabled atomic.Bool
-	mu          sync.Mutex
-	agent       *ice.Agent
-	init        bool
-	credentials chan quicSignal
+	direct         atomic.Pointer[nativepath.Link]
+	negotiated     atomic.Bool
+	quicEnabled    atomic.Bool
+	mu             sync.Mutex
+	mappingNet     *iceMappingNet
+	remoteMappings connectivity.CandidateMappings
+	agent          *ice.Agent
+	init           bool
+	credentials    chan quicSignal
 }
 type quicSignal struct {
-	Type      string `json:"type"`
-	User      string `json:"user,omitempty"`
-	Password  string `json:"password,omitempty"`
-	Candidate string `json:"quicCandidate,omitempty"`
+	Type          string `json:"type"`
+	User          string `json:"user,omitempty"`
+	Password      string `json:"password,omitempty"`
+	Candidate     string `json:"quicCandidate,omitempty"`
+	MappingServer string `json:"mappingServer,omitempty"`
 }
 type icePackets struct {
 	*ice.Conn
@@ -56,10 +59,16 @@ func (w *wire) startQUIC(s quicSignal) {
 			for _, url := range server.URLs {
 				if parsed, err := stun.ParseURI(url); err == nil {
 					urls = append(urls, parsed)
+					w.progress("stun:"+url, "udp", "QUIC 直连的 STUN 节点", url, "info")
 				}
 			}
 		}
-		a, err := ice.NewAgent(&ice.AgentConfig{Urls: urls, NetworkTypes: []ice.NetworkType{ice.NetworkTypeUDP4, ice.NetworkTypeUDP6}, MulticastDNSMode: ice.MulticastDNSModeDisabled})
+		cfg := ice.AgentConfig{Urls: urls, NetworkTypes: []ice.NetworkType{ice.NetworkTypeUDP4, ice.NetworkTypeUDP6}, MulticastDNSMode: ice.MulticastDNSModeDisabled}
+		n.mappingNet = newICEMappingNet()
+		if n.mappingNet != nil {
+			cfg.Net = n.mappingNet
+		}
+		a, err := ice.NewAgent(&cfg)
 		if err != nil {
 			return
 		}
@@ -72,6 +81,10 @@ func (w *wire) startQUIC(s quicSignal) {
 	}
 	if s.Candidate != "" && len(s.Candidate) <= 2048 {
 		if c, err := ice.UnmarshalCandidate(s.Candidate); err == nil {
+			w.observeICE("peer", "UDP", c.Type().String(), c.Address(), c.Port(), s.MappingServer)
+			if c.Type() == ice.CandidateTypeServerReflexive {
+				n.remoteMappings.Remember(c.Address(), c.Port(), s.MappingServer)
+			}
 			_ = n.agent.AddRemoteCandidate(c)
 		}
 	}
@@ -97,7 +110,10 @@ func (w *wire) runQUIC(a *ice.Agent, credentials <-chan quicSignal) {
 	}
 	if err = a.OnCandidate(func(c ice.Candidate) {
 		if c != nil && setup.Err() == nil {
-			_ = send(quicSignal{Type: "native-quic", Candidate: c.Marshal()})
+			source := quicMapping(w.native.mappingNet, c)
+			w.observeICE("local", "UDP", c.Type().String(), c.Address(), c.Port(), source)
+			w.reportMapping(source)
+			_ = send(quicSignal{Type: "native-quic", Candidate: c.Marshal(), MappingServer: source})
 		}
 	}); err != nil {
 		return

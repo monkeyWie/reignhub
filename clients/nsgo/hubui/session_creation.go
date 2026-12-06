@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -17,13 +18,20 @@ import (
 
 const projectChoiceInset core.Points = 10
 
-type projectLocation struct{ Target, Provider, Path, Title string }
+type projectLocation struct {
+	Target, Provider, Path, Title, RepositoryKey string
+	NativeProjects                               map[string]string
+}
 
-type projectOrderKey struct{ target, agent, path string }
+type deviceProjectKey struct{ target, project string }
 
-// Rank host paths by the sidebar's tree traversal, including collapsed branches.
-func (s *State) sidebarProjectOrder() map[projectOrderKey]int {
-	order := map[projectOrderKey]int{}
+func (k deviceProjectKey) rowID() string {
+	return sessionFilterID("location", k.target+"\x00"+k.project)
+}
+
+// All branches containing the same device/project share its first sidebar rank.
+func (s *State) sidebarProjectOrder() map[deviceProjectKey]int {
+	order := map[deviceProjectKey]int{}
 	rank := 0
 	var visit func([]*sessionTreeNode)
 	visit = func(nodes []*sessionTreeNode) {
@@ -33,27 +41,11 @@ func (s *State) sidebarProjectOrder() map[projectOrderKey]int {
 				continue
 			}
 			rank++
-			agent := ""
-			if s.grouping == groupAgent {
-				agent = node.Provider
-			}
-			add := func(target, path string) {
-				key := projectOrderKey{target, agent, projectPath(path)}
-				if order[key] == 0 {
-					order[key] = rank
-				}
-				// Agents that can create here but have no sidebar branch share
-				// the first occurrence of this host directory.
-				key.agent = ""
-				if order[key] == 0 {
-					order[key] = rank
-				}
-			}
-			for _, dir := range node.Directories {
-				add(dir.Target, dir.Path)
-			}
 			for _, ss := range node.Sessions {
-				add(str(ss, "deviceId"), projectDirectory(ss).Path)
+				key := deviceProjectKey{str(ss, "deviceId"), node.Project}
+				if order[key] == 0 {
+					order[key] = rank
+				}
 			}
 		}
 	}
@@ -71,7 +63,7 @@ func (s *State) canCreateAt(target, agent string) bool {
 	if !s.connectionReady(target) {
 		return false
 	}
-	for _, p := range s.workspaces[target].providers {
+	for _, p := range s.workspace(target).providers {
 		if str(p, "id") == agent {
 			return p["enabled"] != false && providerReady(p) && flag(object(p["capabilities"]), "create")
 		}
@@ -79,59 +71,115 @@ func (s *State) canCreateAt(target, agent string) bool {
 	return false
 }
 
-// Project paths belong to their host. Any creation-capable Agent on that same
-// host can open the directory, including Agents with no session in it yet.
-func (s *State) projectChoices(scope *directoryRow, registered map[string][]Object, order map[projectOrderKey]int) []projectLocation {
-	type root struct{ target, path string }
-	dirs := map[root]Directory{}
-	add := func(target string, dir Directory) {
-		if dir.Path != "" {
-			dirs[root{target, dir.Key}] = dir
+type projectChoice struct {
+	directoryRow
+	// Only the owning Agent accepts a native project ID. Scope each ID to
+	// its checkout so switching Agents cannot attach a different project.
+	nativeIDs     map[string]map[string]string
+	repositoryKey string
+	multiRoot     bool
+	recent        int64
+	named         bool
+}
+
+func (c *projectChoice) addRecord(s *State, ss Object, dir Directory, nativeID string, session bool) {
+	if assignedProjectID(ss) != "" && hasMultipleProjectRoots(ss) {
+		c.multiRoot = true
+	}
+	if key := str(ss, "projectKey"); key != "" && !c.multiRoot {
+		c.repositoryKey = key
+	}
+	recent := sessionRecency(ss)
+	if c.Path == "" || recent > c.recent || recent == c.recent && dir.Path < c.Path {
+		c.Path, c.recent = dir.Path, recent
+	}
+	named := str(object(ss["project"]), "name") != ""
+	if c.Title == "" || named && !c.named || named == c.named && dir.Title < c.Title {
+		c.Title, c.named = dir.Title, named
+	}
+	c.Repositories, c.Directories = appendProjectDetails(c.Repositories, c.Directories, ss)
+	if session {
+		c.Count++
+		if s.sessionActive(ss) {
+			c.Active++
 		}
+	}
+	if nativeID != "" {
+		if c.nativeIDs == nil {
+			c.nativeIDs = map[string]map[string]string{}
+		}
+		path := dir.Key
+		if c.nativeIDs[path] == nil {
+			c.nativeIDs[path] = map[string]string{}
+		}
+		owner := s.sessionAgent(ss)
+		if old := c.nativeIDs[path][owner]; old == "" || nativeID < old {
+			c.nativeIDs[path][owner] = nativeID
+		}
+	}
+}
+
+func (s *State) projectChoices(scope *directoryRow, registered map[string][]Object, order map[deviceProjectKey]int) []projectChoice {
+	choices := map[deviceProjectKey]*projectChoice{}
+	// A registered directory may arrive without the Git identity known from history.
+	repositories := map[groupDirectory]string{}
+	for _, ss := range s.sessions {
+		if repo := str(ss, "projectKey"); repo != "" && !s.removedSessions[sessionIdentity(ss)] && !(assignedProjectID(ss) != "" && hasMultipleProjectRoots(ss)) {
+			k := groupDirectory{str(ss, "deviceId"), projectDirectory(ss).Key}
+			if repositories[k] == "" || repo < repositories[k] {
+				repositories[k] = repo
+			}
+		}
+	}
+	add := func(ss Object, registered bool, nativeID string) {
+		target := str(ss, "deviceId")
+		dir := projectDirectory(ss)
+		if assignedProjectID(ss) != "" {
+			dir.Path = cmp.Or(str(object(ss["project"]), "root"), projectRoots(ss)[0])
+			dir.Key = projectPath(dir.Path)
+		}
+		if dir.Path == "" {
+			return
+		}
+		if str(ss, "projectKey") == "" && (scope == nil || scope.Project != sessionProjectKey(ss)) {
+			if repo := repositories[groupDirectory{target, dir.Key}]; repo != "" {
+				ss = copyObject(ss)
+				ss["projectKey"] = repo
+			}
+		}
+		key := deviceProjectKey{target, sessionProjectKey(ss)}
+		if scope != nil && (scope.Project != key.project || scope.Target != "" && scope.Target != target || len(s.filters.Devices) > 0 && !s.filters.Devices[target]) {
+			return
+		}
+		c := choices[key]
+		if c == nil {
+			c = &projectChoice{directoryRow: directoryRow{ID: key.rowID(), Kind: "location", Target: target, Project: key.project}}
+			choices[key] = c
+		}
+		c.addRecord(s, ss, dir, nativeID, !registered)
 	}
 	for _, ss := range s.sessions {
-		if s.removedSessions[sessionIdentity(ss)] {
-			continue
-		}
-		target := str(ss, "deviceId")
-		if scope != nil && (scope.Project != sessionProjectKey(ss) || scope.Target != "" && scope.Target != target || len(s.filters.Devices) > 0 && !s.filters.Devices[target]) {
-			continue
-		}
-		add(target, projectDirectory(ss))
-	}
-	if scope == nil {
-		for target, projects := range registered {
-			for _, pr := range projects {
-				_, roots := appendProjectDetails(nil, nil, Object{"deviceId": target, "project": pr, "cwd": str(pr, "root")})
-				for _, r := range roots {
-					add(target, projectDirectory(Object{"cwd": r.Path, "project": pr}))
-				}
-			}
+		if !s.removedSessions[sessionIdentity(ss)] {
+			add(ss, false, assignedProjectID(ss))
 		}
 	}
-	var out []projectLocation
-	ranks := map[projectLocation]int{}
+	for target, records := range registered {
+		for _, pr := range records {
+			ss := Object{"deviceId": target, "providerId": str(pr, "providerId"), "project": pr, "cwd": str(pr, "root"), "projectAssigned": str(pr, "id") != ""}
+			add(ss, true, str(pr, "nativeCreateId"))
+		}
+	}
+	out := make([]projectChoice, 0, len(choices))
 	deviceIndex := map[string]int{}
 	for i, device := range s.devices {
-		target := str(device, "id")
-		deviceIndex[target] = i
-		for _, p := range s.workspaces[target].providers {
-			agent := str(p, "id")
-			if !flag(object(p["capabilities"]), "create") || scope != nil && (scope.Provider != "" && scope.Provider != agent || len(s.filters.Agents) > 0 && !s.filters.Agents[agent]) {
-				continue
-			}
-			for k, dir := range dirs {
-				if k.target == target {
-					loc := projectLocation{target, agent, dir.Path, dir.Title}
-					out = append(out, loc)
-					ranks[loc] = cmp.Or(order[projectOrderKey{target, agent, k.path}], order[projectOrderKey{target, "", k.path}], math.MaxInt)
-				}
-			}
-		}
+		deviceIndex[str(device, "id")] = i
 	}
-	slices.SortFunc(out, func(a, b projectLocation) int {
-		return cmp.Or(cmp.Compare(ranks[a], ranks[b]), cmp.Compare(a.Title, b.Title), cmp.Compare(deviceIndex[a.Target], deviceIndex[b.Target]),
-			cmp.Compare(a.Path, b.Path), cmp.Compare(a.Provider, b.Provider))
+	for _, c := range choices {
+		out = append(out, *c)
+	}
+	rank := func(c projectChoice) int { return cmp.Or(order[deviceProjectKey{c.Target, c.Project}], math.MaxInt) }
+	slices.SortFunc(out, func(a, b projectChoice) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.Title, b.Title), cmp.Compare(deviceIndex[a.Target], deviceIndex[b.Target]), cmp.Compare(a.Path, b.Path), cmp.Compare(a.ID, b.ID))
 	})
 	return out
 }
@@ -142,10 +190,9 @@ type projectPicker struct {
 	query, target      *core.Signal[string]
 	manual             *core.Signal[bool]
 	feedback           *core.Signal[string]
-	choices, locations *core.Memo[[]projectLocation]
-	details            func(projectLocation) directoryRow
+	choices, locations *core.Memo[[]projectChoice]
 	filters            filterMenuModel
-	create             func(projectLocation)
+	create             func(projectLocation, ...string)
 }
 
 func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.Node {
@@ -156,20 +203,15 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 	registered := map[string][]Object{}
 	version := core.NewSignal(cx, 0)
 	stamp := core.NewMemo(cx, func() uint64 { s.read(); return s.catalogueVersion })
-	order := core.NewMemoFunc(cx, func() map[projectOrderKey]int {
+	order := core.NewMemoFunc(cx, func() map[deviceProjectKey]int {
 		stamp.Get()
 		return core.Untracked(cx, s.sidebarProjectOrder)
 	}, nil)
-	p.details = func(loc projectLocation) directoryRow {
-		stamp.Get()
-		version.Get()
-		return s.projectLocationDetails(loc, registered[loc.Target])
-	}
-	all := core.NewMemoFunc(cx, func() []projectLocation {
+	all := core.NewMemoFunc(cx, func() []projectChoice {
 		stamp.Get()
 		version.Get()
 		return s.projectChoices(p.scope, registered, order.Get())
-	}, slices.Equal[[]projectLocation])
+	}, func(a, b []projectChoice) bool { return reflect.DeepEqual(a, b) })
 	p.locations = all
 	filterRevision := core.NewSignal(cx, 0)
 	p.filters = filterMenuModel{
@@ -177,10 +219,19 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 		read:           func() { filterRevision.Get() },
 		changed:        func() { filterRevision.Set(filterRevision.GetUntracked() + 1) },
 		options: func(dimension string) []sessionFilterOption {
+			stamp.Get()
 			devices, agents := map[string]bool{}, map[string]string{}
 			for _, loc := range all.Get() {
-				devices[loc.Target] = true
-				agents[loc.Provider] = s.providerName(loc.Target, loc.Provider)
+				if devices[loc.Target] {
+					continue
+				}
+				for _, agent := range s.workspaces[loc.Target].providers {
+					id := str(agent, "id")
+					if p.eligibleAgent(id, agent) {
+						devices[loc.Target] = true
+						agents[id] = s.providerName(loc.Target, id)
+					}
+				}
 			}
 			if dimension == "agent" {
 				return sortedAgentOptions(agents)
@@ -195,23 +246,27 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 			return options
 		},
 	}
-	p.choices = core.NewMemoFunc(cx, func() []projectLocation {
+	p.choices = core.NewMemoFunc(cx, func() []projectChoice {
 		q := strings.ToLower(strings.TrimSpace(p.query.Get()))
 		p.filters.read()
-		var matches []projectLocation
+		stamp.Get()
+		var matches []projectChoice
 		for _, loc := range all.Get() {
-			if p.filters.matches(loc.Target, loc.Provider) && (q == "" || strings.Contains(strings.ToLower(loc.Title+" "+loc.Path), q)) {
+			if p.projectAgent(loc.Target, false) == "" {
+				continue
+			}
+			if q == "" || strings.Contains(strings.ToLower(loc.Title+" "+loc.Path), q) || slices.ContainsFunc(loc.Directories, func(d groupDirectory) bool { return strings.Contains(strings.ToLower(d.Path), q) }) {
 				matches = append(matches, loc)
 			}
 		}
 		return matches
-	}, slices.Equal[[]projectLocation])
+	}, func(a, b []projectChoice) bool { return reflect.DeepEqual(a, b) })
 	if p.scope == nil {
 		p.loadProjects(ctx, cx, registered, version)
 	}
-	p.create = func(loc projectLocation) {
+	p.create = func(loc projectLocation, roots ...string) {
 		if loc.Path != "" && s.canCreateAt(loc.Target, loc.Provider) {
-			if draft := s.newProjectDraft(loc); draft != nil {
+			if draft := s.newProjectDraft(loc, roots...); draft != nil {
 				close()
 				s.selectSession(draft)
 			}
@@ -277,7 +332,10 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 }
 
 func (p *projectPicker) loadProjects(ctx context.Context, cx *core.Scope, result map[string][]Object, version *core.Signal[int]) {
-	type source struct{ target, agent string }
+	type source struct {
+		target, agent string
+		nativeCreate  bool
+	}
 	var sources []source
 	for _, d := range p.s.devices {
 		target := str(d, "id")
@@ -286,7 +344,7 @@ func (p *projectPicker) loadProjects(ctx context.Context, cx *core.Scope, result
 		}
 		for _, a := range p.s.workspaces[target].providers {
 			if providerReady(a) && flag(object(a["capabilities"]), "projectList") {
-				sources = append(sources, source{target, str(a, "id")})
+				sources = append(sources, source{target, str(a, "id"), flag(object(a["capabilities"]), "projectCreate")})
 			}
 		}
 	}
@@ -312,7 +370,14 @@ func (p *projectPicker) loadProjects(ctx context.Context, cx *core.Scope, result
 						p.feedback.Set(p.s.environmentName(src.target) + " · " + locales.For(cx).ProjectListUnavailable())
 						return
 					}
-					result[src.target] = append(result[src.target], objects(v)...)
+					for _, pr := range objects(v) {
+						record := copyObject(pr)
+						record["providerId"] = src.agent
+						if src.nativeCreate {
+							record["nativeCreateId"] = str(pr, "id")
+						}
+						result[src.target] = append(result[src.target], record)
+					}
 					version.Set(version.GetUntracked() + 1)
 				})
 			}
@@ -330,15 +395,31 @@ func (s *State) firstProjectAgent(target string) string {
 	return ""
 }
 
+func (p *projectPicker) eligibleAgent(id string, agent Object) bool {
+	return flag(object(agent["capabilities"]), "create") && (p.scope == nil || (p.scope.Provider == "" || p.scope.Provider == id) && (len(p.s.filters.Agents) == 0 || p.s.filters.Agents[id]))
+}
+
+// Filters choose the draft's initial Agent. The composer can change it until send.
+func (p *projectPicker) projectAgent(target string, ready bool) string {
+	p.filters.read()
+	for _, agent := range p.s.workspaces[target].providers {
+		id := str(agent, "id")
+		if p.eligibleAgent(id, agent) && p.filters.matches(target, id) && (!ready || p.s.canCreateAt(target, id)) {
+			return id
+		}
+	}
+	return ""
+}
+
 func (p *projectPicker) projectsView(cx *core.Scope) core.Node {
 	const rowEstimate = 54
 	l := locales.For(cx)
-	return core.View{StyleFunc: func() core.Style {
+	return core.View{TestID: "project-search-results", StyleFunc: func() core.Style {
 		height := min(core.Points(max(1, len(p.locations.Get())))*rowEstimate, cx.Env().Window().Height*.36)
 		return core.Style{Height: core.Pt(height), MinHeight: core.Pt(0)}
 	}, Children: []core.Node{
 		core.Show{When: func() bool { return len(p.choices.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
-			return core.List{TestID: "project-choices", Style: fill, Count: func() int { return len(p.choices.Get()) }, Key: func(i int) any { return p.choices.Get()[i] }, EstimatedSize: rowEstimate, Row: func(cx *core.Scope, r core.ListRow) core.Node {
+			return core.List{TestID: "project-choices", Style: fill, Count: func() int { return len(p.choices.Get()) }, Key: func(i int) any { return p.choices.Get()[i].ID }, EstimatedSize: rowEstimate, Row: func(cx *core.Scope, r core.ListRow) core.Node {
 				return core.Dynamic(func(cx *core.Scope) core.Node {
 					i := r.Index()
 					choices := p.choices.Get()
@@ -349,24 +430,45 @@ func (p *projectPicker) projectsView(cx *core.Scope) core.Node {
 					return core.Untracked(cx, func() core.Node { return p.projectRow(cx, loc) })
 				})
 			}}
-		}, Else: func(cx *core.Scope) core.Node { return label(cx, l.NoProjectMatches(), 13, true) }},
+		}, Else: func(cx *core.Scope) core.Node {
+			return emptySearchResults(cx, "project-search-empty", l.NoProjectMatches())
+		}},
 	}}
 }
 
-func (p *projectPicker) projectRow(cx *core.Scope, loc projectLocation) core.Node {
+func (p *projectPicker) projectRow(cx *core.Scope, loc projectChoice) core.Node {
 	s := p.s
-	id := projectChoiceID(loc)
+	id := loc.ID
 	devicePath := func() string {
 		s.read()
 		return s.environmentName(loc.Target) + " · " + loc.Path
 	}
 	trigger := core.View{TestID: id, Role: core.RoleButton,
 		LabelFunc: func() string {
-			return strings.Join([]string{loc.Title, devicePath(), s.providerName(loc.Target, loc.Provider)}, " · ")
+			return loc.Title + " · " + devicePath()
 		},
-		Disabled: func() bool { return !s.canCreateAt(loc.Target, loc.Provider) },
-		OnPress:  func(core.PressEvent) { p.create(loc) },
-		Style:    core.Style{Gap: 4, Padding: core.Symmetric(6, projectChoiceInset), MinHeight: core.Pt(52), CornerRadius: 8},
+		Disabled: func() bool { s.read(); return p.projectAgent(loc.Target, true) == "" },
+		OnPress: func(core.PressEvent) {
+			agent := p.projectAgent(loc.Target, true)
+			if agent == "" {
+				return
+			}
+			native := map[string]string{}
+			for _, pr := range s.workspaces[loc.Target].providers {
+				id := str(pr, "id")
+				if projectID := loc.nativeIDs[projectPath(loc.Path)][id]; projectID != "" && flag(object(pr["capabilities"]), "projectCreate") {
+					native[id] = projectID
+				}
+			}
+			var roots []string
+			if loc.multiRoot {
+				for _, dir := range loc.Directories {
+					roots = append(roots, dir.Path)
+				}
+			}
+			p.create(projectLocation{Target: loc.Target, Provider: agent, Path: loc.Path, Title: loc.Title, RepositoryKey: loc.repositoryKey, NativeProjects: native}, roots...)
+		},
+		Style: core.Style{Gap: 4, Padding: core.Symmetric(6, projectChoiceInset), MinHeight: core.Pt(52), CornerRadius: 8},
 		StyleFunc: func() core.Style {
 			st := pressStyle(cx)
 			st.Disabled = &core.Style{Opacity: core.Alpha(.5)}
@@ -374,21 +476,16 @@ func (p *projectPicker) projectRow(cx *core.Scope, loc projectLocation) core.Nod
 		},
 		Children: []core.Node{
 			singleLine(cx, func() string { return loc.Title }, 14, false),
-			s.deviceAgentLine(cx, id, loc.Target, loc.Provider, dynamicText(cx, devicePath, 11, true)),
+			s.deviceAgentLine(cx, id, loc.Target, "", dynamicText(cx, devicePath, 11, true)),
 		},
 	}
 	menu := core.NewSignal(cx, false)
 	return ui.ContextMenu{Trigger: trigger, Open: menu.Get, OnOpenChange: func(open bool, _ base.Reason) { menu.Set(open) },
 		Children: []core.Node{core.Show{When: menu.Get, Then: func(cx *core.Scope) core.Node {
-			item := core.NewMemoFunc(cx, func() directoryRow { return p.details(loc) }, nil)
-			return s.groupInfo(cx, item.Get, false)
+			return s.groupInfo(cx, func() directoryRow { return loc.directoryRow }, false)
 		}}},
 	}
 }
-func projectChoiceID(loc projectLocation) string {
-	return sessionFilterID("location", loc.Target+"\x00"+loc.Provider+"\x00"+loc.Path)
-}
-
 func (p *projectPicker) manualView(cx *core.Scope) core.Node {
 	l := locales.For(cx)
 	return core.Show{When: func() bool { return p.target.Get() != "" }, Then: func(cx *core.Scope) core.Node {

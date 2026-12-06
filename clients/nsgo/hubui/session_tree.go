@@ -240,16 +240,20 @@ type sessionTreeNode struct {
 }
 
 func (s *State) sessionTree(sessions []Object) []*sessionTreeNode {
+	return s.sessionTreeBy(sessions, s.grouping)
+}
+
+func (s *State) sessionTreeBy(sessions []Object, grouping string) []*sessionTreeNode {
 	root := &sessionTreeNode{}
 	for _, ss := range sessions {
 		target, p := str(ss, "deviceId"), s.sessionAgent(ss)
 		dir := projectDirectory(ss)
 		project := sessionProjectKey(ss)
 		levels := []sessionTreeNode{}
-		if s.grouping == groupDevice || s.grouping == groupAgent {
+		if grouping == groupDevice || grouping == groupAgent {
 			levels = append(levels, sessionTreeNode{Key: target, Title: s.environmentName(target), Kind: "device", Target: target})
 		}
-		if s.grouping == groupAgent {
+		if grouping == groupAgent {
 			levels = append(levels, sessionTreeNode{Key: p, Title: s.providerName(target, p), Kind: "agent", Target: target, Provider: p})
 		}
 		levels = append(levels, sessionTreeNode{Key: project, Project: project, Title: dir.Title, Kind: "project", Path: dir.Path, Target: target, Provider: p})
@@ -334,7 +338,8 @@ func (s *State) sidebarProjectSessions() []Object {
 }
 
 type sidebarRows struct {
-	browse, working []directoryRow
+	browse, working       []directoryRow
+	emptyID, emptyMessage string
 }
 
 func sessionDirectoryRow(section string, ss Object, depth int) directoryRow {
@@ -347,9 +352,9 @@ func (s *State) directoryRows() sidebarRows {
 	var result sidebarRows
 	if len(sessions) == 0 {
 		if strings.TrimSpace(s.sessionSearch) != "" {
-			result.browse = []directoryRow{{ID: "search-empty", Kind: "empty", Title: locales.For(s.cx).NoSessionSearchResults()}}
+			result.emptyID, result.emptyMessage = "search-empty", locales.For(s.cx).NoSessionSearchResults()
 		} else if s.filters.count() > 0 {
-			result.browse = []directoryRow{{ID: "all-filter-empty", Kind: "empty", Title: locales.For(s.cx).NoFilterMatches()}}
+			result.emptyID, result.emptyMessage = "all-filter-empty", locales.For(s.cx).NoFilterMatches()
 		}
 		return result
 	}
@@ -439,7 +444,7 @@ func (s *State) updateSelectedSummary() {
 					continue
 				}
 				// Cached history can arrive after current owner discovery.
-				if k != "deviceId" && k != "codexOwnerUnreachable" && k != "codexOwnerCheckPending" {
+				if k != "deviceId" && k != "writeAccess" {
 					next[k] = v
 				}
 			}

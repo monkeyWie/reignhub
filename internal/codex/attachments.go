@@ -170,7 +170,13 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 				return ast.WalkContinue, nil
 			}
 			rootDir := cwd
-			if !beneath(cwd, path) {
+			threadRoot, artifact := visualizationThreadRoot(session, path)
+			switch {
+			case artifact && threadRoot == "":
+				return ast.WalkContinue, nil
+			case artifact && n.Type == "agentMessage" && inline && isRasterImagePath(path):
+				rootDir = threadRoot
+			case !beneath(cwd, path):
 				rootDir = p.assets.Root
 				if !beneath(rootDir, path) {
 					rootDir = ""
@@ -210,29 +216,47 @@ func visualizationRoot(session, cwd, path string) string {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !strings.EqualFold(filepath.Ext(path), ".html") {
 		return ""
 	}
-	base := filepath.Join(codexProjectHome(), "visualizations")
-	rel, err := filepath.Rel(base, path)
-	if err == nil && filepath.IsLocal(rel) {
-		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) != 5 || parts[3] != session {
-			return ""
-		}
-		if _, err := time.Parse("2006/01/02", strings.Join(parts[:3], "/")); err != nil {
-			return ""
-		}
-		dir := filepath.Dir(path)
-		// Do not follow directory aliases into another thread's artifact root.
-		resolved, err := filepath.EvalSymlinks(dir)
-		canonical, e := filepath.EvalSymlinks(base)
-		if err != nil || e != nil || resolved != filepath.Join(canonical, filepath.Dir(rel)) || !beneath(dir, path) {
-			return ""
-		}
-		return dir
+	if root, artifact := visualizationThreadRoot(session, path); artifact {
+		return root
 	}
 	if beneath(cwd, path) {
 		return cwd
 	}
 	return ""
+}
+
+// The dated thread directory is the export boundary, including for references
+// to files in subdirectories. Recognize the namespace even for rejected paths
+// so a broader workspace or command directory cannot grant cross-thread access.
+func visualizationThreadRoot(session, path string) (string, bool) {
+	base := filepath.Join(codexProjectHome(), "visualizations")
+	rel, err := filepath.Rel(base, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) < 5 || parts[3] != session {
+		return "", true
+	}
+	if _, err := time.Parse("2006/01/02", strings.Join(parts[:3], "/")); err != nil {
+		return "", true
+	}
+	thread := filepath.Join(parts[:4]...)
+	root := filepath.Join(base, thread)
+	canonical, err := filepath.EvalSymlinks(base)
+	resolved, resolveErr := filepath.EvalSymlinks(root)
+	if err != nil || resolveErr != nil || resolved != filepath.Join(canonical, thread) || !beneath(root, path) {
+		return "", true
+	}
+	return root, true
+}
+
+func isRasterImagePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	}
+	return false
 }
 
 // Match the whole reported owner path, including its extension. A similarly

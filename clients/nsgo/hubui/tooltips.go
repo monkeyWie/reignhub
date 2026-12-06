@@ -97,10 +97,7 @@ func (s *State) groupInfo(cx *core.Scope, item func() directoryRow, compact bool
 			}
 		}, func() string { return item().Title }, true),
 		core.Show{When: func() bool { return item().Kind == "location" }, Then: func(cx *core.Scope) core.Node {
-			return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
-				infoRow(cx, "project-info-device", func() *core.SVG { return s.hostIcon(cx, item().Target) }, func() string { s.read(); return s.environmentName(item().Target) }, false),
-				infoRow(cx, "project-info-agent", func() *core.SVG { return agentIcon(item().Provider) }, func() string { s.read(); return s.providerName(item().Target, item().Provider) }, false),
-			}}
+			return infoRow(cx, "project-info-device", func() *core.SVG { return s.hostIcon(cx, item().Target) }, func() string { s.read(); return s.environmentName(item().Target) }, false)
 		}},
 		infoRow(cx, "group-info-count", lucide.MessageCircle, func() string {
 			v := item()

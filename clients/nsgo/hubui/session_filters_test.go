@@ -94,8 +94,8 @@ func TestSessionHoverContextMenuAndFilters(t *testing.T) {
 	if !app.Exists(local) || !app.Exists(remote) {
 		t.Fatal("reset did not restore sessions")
 	}
-	if app.Exists("id:filter-menu-project") {
-		t.Fatal("project dropdown is still visible")
+	if !app.Exists("id:filter-menu-project") || app.Exists("id:project-filter-search") {
+		t.Fatal("the project filter should be collapsed in the main menu")
 	}
 	closeSectionFilters(app)
 	app.Post(func() { s.cx.Post(func() { s.setAppearance("dark") }) })
@@ -211,6 +211,51 @@ func TestSessionFilterIdentityAndMembership(t *testing.T) {
 	})
 }
 
+func TestProjectFilterFollowsNativeRootChanges(t *testing.T) {
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s := sidebarInteractionFixture(cx)
+		project := Object{"id": "game", "name": "Game", "root": "/game"}
+		codex := Object{"id": "editor", "providerId": "codex-app", "deviceId": "local", "projectAssigned": true, "project": project, "projectDir": "/game", "projectKey": "game-repo"}
+		same := copyObject(codex)
+		same["id"], same["cwd"] = "art", "/assets"
+		pi := Object{"id": "pi", "deviceId": "remote", "providerId": "pi", "cwd": "/another/game", "projectKey": "game-repo"}
+		s.sessions = []Object{codex, same, pi}
+		for _, step := range []struct {
+			roots           []string
+			groups, members int
+		}{
+			{[]string{"/game"}, 1, 3}, {[]string{"/game", "/assets"}, 2, 2}, {[]string{"/game"}, 1, 3},
+		} {
+			project["roots"] = step.roots
+			s.filters = sessionFilters{}
+			opts := s.projectFilterOptions()
+			if len(opts) != step.groups || len(s.sessionTreeBy(s.sessions, groupProject)) != step.groups {
+				t.Fatal("tree/filter groups", step, opts)
+			}
+			key := sessionProjectKey(codex)
+			s.filters.Projects = map[string]bool{key: true}
+			if len(s.filteredSessions()) != step.members {
+				t.Fatal("filter members", step)
+			}
+			if step.groups == 2 {
+				for _, field := range []string{"deviceId", "providerId"} {
+					other := copyObject(codex)
+					other[field] = "other"
+					if sessionProjectKey(other) == key {
+						t.Fatal("native id crossed", field)
+					}
+				}
+				legacy := copyObject(codex)
+				delete(legacy, "projectAssigned")
+				if sessionProjectKey(legacy) != sessionProjectKey(pi) {
+					t.Fatal("unconfirmed membership claimed a multi-root group")
+				}
+			}
+		}
+		return core.View{}
+	})
+}
+
 func TestPinnedFiltersKeepOrderAndWorkspace(t *testing.T) {
 	var s *State
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -280,7 +325,8 @@ func TestPinnedFilterSheetReturnsAndClears(t *testing.T) {
 	app.Press("id:reset-session-filters")
 	app.WaitUntil(time.Second, func() bool { return app.Exists("id:working-section") })
 	app.Screenshot("pinned-filter-sheet")
-	closeSectionFilters(app)
+	app.DragAt("id:filter-sheet-handle", core.Point{X: 100, Y: 5}, core.Point{Y: 12}, core.Point{Y: 40}, core.Point{Y: 84})
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:session-filter-panel") })
 }
 
 func TestFilterMenuKeyboardSelection(t *testing.T) {
@@ -307,4 +353,100 @@ func TestFilterMenuKeyboardSelection(t *testing.T) {
 	app.Key("enter")
 	app.WaitFor("id:filter-agent-all", time.Second)
 	closeSectionFilters(app)
+}
+
+func TestProjectFilterSearchAndMultiSelect(t *testing.T) {
+	for _, phone := range []bool{false, true} {
+		if phone && nsgotest.Target() == "macos" || !phone && nsgotest.Target() == "android" {
+			continue
+		}
+		t.Run(choose(phone, "phone", "desktop"), func(t *testing.T) {
+			width := core.Points(1000)
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}
+			if phone {
+				width = 360
+				env.OS, env.Idiom = core.OSAndroid, core.IdiomPhone
+			}
+			var s *State
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				s = sidebarInteractionFixture(cx)
+				if phone {
+					s.setAppearance("dark")
+				}
+				for i := range 22 {
+					s.sessions = append(s.sessions, Object{"id": fmt.Sprint("extra-", i), "deviceId": "remote", "providerId": "pi", "cwd": fmt.Sprintf("/work/archive-%02d", i)})
+				}
+				return s.directory(cx)
+			}, nsgotest.Size(width, 800), nsgotest.Environment(env))
+			openSessionFilters(app)
+			proj := app.Find("id:filter-menu-project").Bounds()
+			if proj.Origin.Y >= app.Find("id:filter-menu-device").Bounds().Origin.Y {
+				t.Fatal("project must precede device")
+			}
+			openFilterDimension(app, "project")
+			search := "id:project-filter-search"
+			shared := "id:" + sessionFilterID("project", sessionProjectKey(s.sessions[0]))
+			design := "id:" + sessionFilterID("project", sessionProjectKey(s.sessions[2]))
+			if b := app.Find("id:project-filter-results").Bounds(); b.Size.Height > 231 || b.Size.Height < 100 {
+				t.Fatal("unbounded or collapsed results", b)
+			}
+			app.Type(search, "/SRV/ReIgN")
+			if !app.Exists(shared) || app.Exists(design) {
+				t.Fatal("project lookup must match paths case-insensitively")
+			}
+			app.Advance(400 * time.Millisecond)
+			app.Settle()
+			app.Press(shared)
+			if !app.Find(shared).Props.Checked || len(s.filteredSessions()) != 2 {
+				t.Fatal("a shared project should include sessions across devices")
+			}
+			app.Advance(400 * time.Millisecond)
+			app.Settle()
+			app.Press(search + "-clear")
+			app.WaitUntil(2*time.Second, func() bool { return app.Find(search).Text == "" })
+			app.Type(search, "design")
+			app.Press(design)
+			if !app.Find(design).Props.Checked || len(s.filteredSessions()) != 3 {
+				t.Fatal("changing the search lost the earlier selection")
+			}
+			app.Advance(400 * time.Millisecond)
+			app.Settle()
+			app.Press(search + "-clear")
+			app.WaitUntil(2*time.Second, func() bool { return app.Find(search).Text == "" })
+			app.Type(search, "no-such-project")
+			app.WaitFor("text:没有匹配的项目", time.Second)
+			assertSearchMessageCentered(t, app, "project-filter-empty", "没有匹配的项目")
+			app.Screenshot(choose(phone, "project-filter-empty-phone", "project-filter-empty-desktop"))
+			app.Advance(400 * time.Millisecond)
+			app.Settle()
+			app.Press(search + "-clear")
+			app.WaitUntil(2*time.Second, func() bool { return app.Find(search).Text == "" })
+			if phone && nsgotest.Target() == "" {
+				env.KeyboardHeight = 300
+				app.SetEnvironment(env)
+			}
+			app.Settle()
+			app.Screenshot("project-filter-" + choose(phone, "phone-dark", "desktop-light"))
+			if phone {
+				app.Press("id:back-filter-menu-project")
+			} else {
+				app.Focus("id:filter-project-all")
+				leaveFilterDimension(app, "project")
+			}
+			openFilterDimension(app, "device")
+			app.Press("id:" + sessionFilterID("device", "remote"))
+			if got := s.filteredSessions(); len(got) != 1 || str(got[0], "id") != "review" {
+				t.Fatal("project and device filters must intersect")
+			}
+			if phone {
+				app.Press("id:back-filter-menu-device")
+			} else {
+				leaveFilterDimension(app, "device")
+			}
+			app.Press("id:reset-session-filters")
+			if s.filters.count() != 0 || len(s.filteredSessions()) != 25 {
+				t.Fatal("reset did not restore the full directory")
+			}
+		})
+	}
 }

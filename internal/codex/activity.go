@@ -11,7 +11,7 @@ func toolActivities(raw json.RawMessage) []provider.Activity {
 	var i struct {
 		Type, Command, Server, Tool, Namespace, Path, Query, Text string
 		CommandActions                                            []struct{ Type, Command, Name, Path, Query string }
-		Changes                                                   []struct{ Path, Diff string }
+		Changes                                                   []struct{ Path string }
 		Action                                                    struct {
 			Type, Query, URL, Pattern string
 			Queries                   []string
@@ -53,7 +53,7 @@ func toolActivities(raw json.RawMessage) []provider.Activity {
 	case "fileChange":
 		var out []provider.Activity
 		for _, c := range i.Changes {
-			out = append(out, provider.Activity{Kind: "edit", Title: "编辑 " + c.Path, Detail: c.Diff})
+			out = append(out, provider.Activity{Kind: "edit", Title: "编辑 " + c.Path, Detail: ""})
 		}
 		if len(out) == 0 {
 			return activity("edit", "修改文件", "")

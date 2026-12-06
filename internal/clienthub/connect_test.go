@@ -36,13 +36,21 @@ func TestOfflineHostFailsBeforeRequestingApproval(t *testing.T) {
 	var stages []string
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	ctx = connectivity.WithProgress(ctx, func(p connectivity.Progress) { stages = append(stages, p.Stage) })
+	var presence string
+	ctx = connectivity.WithProgress(ctx, func(p connectivity.Progress) {
+		if p.State == "running" {
+			stages = append(stages, p.Stage)
+		}
+		if p.Stage == "directory-device" {
+			presence = p.Detail
+		}
+	})
 	_, err = h.Connect(ctx, server.URL, "654321", "", "", "Pixel", false)
 	if err == nil || !strings.Contains(err.Error(), "离线") || pairRequests != 0 {
 		t.Fatalf("offline connection: %v requests=%d", err, pairRequests)
 	}
-	if strings.Join(stages, ",") != "service,resolve" {
-		t.Fatalf("wrong progress %v", stages)
+	if strings.Join(stages, ",") != "service,resolve" || presence != "offline" {
+		t.Fatalf("wrong progress %v, presence %q", stages, presence)
 	}
 }
 

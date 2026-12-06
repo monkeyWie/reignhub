@@ -1,6 +1,7 @@
 package hubui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -43,7 +44,11 @@ func closeSectionFilters(app *nsgotest.App) {
 		if !app.Exists("id:session-filter-panel") {
 			break
 		}
-		app.Key("Escape")
+		if nsgotest.Target() == "android" {
+			app.Back()
+		} else {
+			app.Key("Escape")
+		}
 		app.Settle()
 	}
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:session-filter-panel") })
@@ -93,7 +98,7 @@ func TestSidebarFooterAccountAndActions(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		return s.directory(cx)
-	}, nsgotest.Size(340, 900))
+	}, nsgotest.Size(340, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	if app.Exists("id:theme-toggle") || app.Exists("id:server-settings") || app.Exists("id:account-menu") {
 		t.Fatal("secondary controls remain outside the menu")
 	}
@@ -133,7 +138,16 @@ func TestSidebarFooterAccountAndActions(t *testing.T) {
 			s.changed()
 		})
 	})
-	app.WaitFor("text:Example account", time.Second)
+	app.WaitFor("id:account-avatar >> text:E", time.Second)
+	if app.Exists("text:Example account") || !strings.Contains(app.Find("id:sidebar-menu").Props.Label, "Example account") {
+		t.Fatal("the resting footer should expose the full name only to assistive technology")
+	}
+	if nsgotest.Target() == "" {
+		app.Hover("id:sidebar-menu")
+		app.Advance(450 * time.Millisecond)
+		app.WaitFor("text:Example account", time.Second)
+		app.HoverOut()
+	}
 	app.Screenshot("sidebar-account-footer")
 	ensureSidebarMenu(app)
 	app.Find("id:server-settings")

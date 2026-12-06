@@ -83,7 +83,7 @@ func TestActivitySnapshotsPreserveToolLifecycleAndStructuredActions(t *testing.T
 	if turn.Items[1].Status != "failed" || turn.Items[1].Activities[0] != (provider.Activity{Kind: "command", Title: "运行命令", Detail: "go test"}) {
 		t.Fatal("failed command lost")
 	}
-	if turn.Items[2].Status != "inProgress" || turn.Items[2].Activities[0].Detail != "+new line" {
+	if turn.Items[2].Status != "inProgress" || len(turn.Items[2].FileChanges) != 1 || turn.Items[2].FileChanges[0].Path != "main.go" {
 		t.Fatal("edit lost")
 	}
 	if turn.Items[3].Activities[0].Title != "调用 docs.search" || turn.Items[4].Activities[0].Title != "调用 custom.fetch" {

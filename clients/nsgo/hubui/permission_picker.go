@@ -16,6 +16,8 @@ func permissionIcon(id string, full bool) func() *core.SVG {
 		return lucide.Eye
 	case id == "ask":
 		return lucide.Hand
+	case id == "accept-edits":
+		return lucide.Pencil
 	case id == "auto":
 		return lucide.ShieldCheck
 	default:
@@ -34,7 +36,7 @@ func permissionGlyph(size core.Points, ink func() core.Color) core.Node {
 		Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: 0}, StyleFunc: ui.Colored(ink)}
 }
 
-func permissionPicker(cx *core.Scope, id, title, selected string, options []chat.Option, fullIDs map[string]bool, fullSelected, compact bool, change func(string)) core.Node {
+func permissionPicker(cx *core.Scope, id, title, selected string, options []chat.Option, modes map[string]string, fullIDs map[string]bool, fullSelected, compact bool, change func(string)) core.Node {
 	open := core.NewSignal(cx, false)
 	warning := func() core.Color { return cx.Palette().Warning }
 	textColor := func() core.Color { return palette(cx).foreground }
@@ -49,7 +51,11 @@ func permissionPicker(cx *core.Scope, id, title, selected string, options []chat
 		if fullIDs[opt.ID] {
 			ink, secondary, check = warning, warning, warning
 		}
-		icon := permissionIcon(opt.ID, fullIDs[opt.ID])
+		mode := modes[opt.ID]
+		if mode == "" {
+			mode = opt.ID
+		}
+		icon := permissionIcon(mode, fullIDs[opt.ID])
 		lines := []core.Node{ui.Text(opt.Label, 13, ui.Medium, ink)}
 		if opt.Description != "" {
 			lines = append(lines, ui.Text(opt.Description, 12, ui.Regular, secondary))

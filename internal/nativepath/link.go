@@ -91,12 +91,13 @@ type stream interface {
 	SetWriteDeadline(time.Time) error
 }
 type Link struct {
-	Network string
-	done    chan struct{}
-	lanes   []stream
-	mu      [2]sync.Mutex
-	once    sync.Once
-	close   func()
+	Network                   string
+	LocalAddress, PeerAddress string
+	done                      chan struct{}
+	lanes                     []stream
+	mu                        [2]sync.Mutex
+	once                      sync.Once
+	close                     func()
 }
 
 func (l *Link) Done() <-chan struct{} { return l.done }
@@ -168,5 +169,5 @@ func (l *Link) Receive(fn func(byte, []byte) error) {
 	workers.Wait()
 }
 func TCPLink(c net.Conn) *Link {
-	return &Link{done: make(chan struct{}), Network: "TCP", lanes: []stream{c}, close: func() { _ = c.Close() }}
+	return &Link{done: make(chan struct{}), Network: "TCP", LocalAddress: c.LocalAddr().String(), PeerAddress: c.RemoteAddr().String(), lanes: []stream{c}, close: func() { _ = c.Close() }}
 }

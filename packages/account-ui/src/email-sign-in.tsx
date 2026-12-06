@@ -102,7 +102,7 @@ export function EmailSignIn({
     methods.includes("email") ? "send" : "password",
   );
   const [error, setError] = useState("");
-  const [sent, setSent] = useState(false);
+  const inFlight = useRef(false);
   const [working, setWorking] = useState("");
   const validEmail =
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) &&
@@ -112,33 +112,33 @@ export function EmailSignIn({
     setError("");
     setOtp("");
     setPassword("");
-    setSent(false);
   }
-  async function submit(action: typeof step) {
+  async function submit(action: typeof step, code = otp) {
     if (
+      inFlight.current ||
       busy ||
       !validEmail ||
-      (action === "verify" && otp.length !== codeLength) ||
+      (action === "verify" && code.length !== codeLength) ||
       (action === "password" && !password)
     )
       return;
     setError("");
-    setSent(false);
+    inFlight.current = true;
     setBusy(true);
     setWorking(action);
     try {
       await request(
         action,
         email.trim(),
-        action === "password" ? password : otp,
+        action === "password" ? password : code,
       );
       if (action === "send") {
         changeStep("verify");
-        setSent(true);
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "请求失败，请重试。");
     } finally {
+      inFlight.current = false;
       setWorking("");
       setBusy(false);
     }
@@ -172,6 +172,7 @@ export function EmailSignIn({
             onChange={(value) => {
               setOtp(value);
               setError("");
+              if (value.length === codeLength) void submit("verify", value);
             }}
           />
         </>
@@ -217,34 +218,42 @@ export function EmailSignIn({
           {error}
         </p>
       )}
-      {sent && (
-        <p className="muted" role="status">
-          验证码已发送，请查看邮箱。
-        </p>
-      )}
-      <Button
-        type="submit"
-        variant="primary"
-        aria-busy={Boolean(working)}
-        disabled={
-          busy ||
-          !validEmail ||
-          (step === "verify" && otp.length !== codeLength) ||
-          (step === "password" && !password)
-        }
-      >
-        {working === "send"
-          ? "发送中…"
-          : working
-            ? "登录中…"
-            : step === "send"
-              ? "发送验证码"
-              : "登录"}
-      </Button>
-      {step === "verify" ? (
-        <Button variant="ghost" disabled={busy} onClick={() => submit("send")}>
-          重新发送
+      {step !== "verify" && (
+        <Button
+          type="submit"
+          variant="primary"
+          aria-busy={Boolean(working)}
+          disabled={busy || !validEmail || (step === "password" && !password)}
+        >
+          {working === "send"
+            ? "发送中…"
+            : working
+              ? "登录中…"
+              : step === "send"
+                ? "发送验证码"
+                : "登录"}
         </Button>
+      )}
+      {step === "verify" ? (
+        <div className="sign-in-methods">
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() => submit("send")}
+          >
+            重新发送
+          </Button>
+          {(working === "verify" || (error && otp.length === codeLength)) && (
+            <Button
+              type="submit"
+              variant="ghost"
+              disabled={busy}
+              aria-busy={working === "verify"}
+            >
+              {working === "verify" ? "登录中…" : "重试"}
+            </Button>
+          )}
+        </div>
       ) : (
         <div className="sign-in-methods">
           {step === "send" && (

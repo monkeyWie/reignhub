@@ -15,6 +15,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/monkeyWie/reignhub/internal/provider"
+	"github.com/monkeyWie/reignhub/pkg/codediff"
 )
 
 type acpRuntime struct {
@@ -125,7 +126,7 @@ func acpModels(options []acp.SessionConfigOption) []provider.Model {
 		if v == nil || !(string(v.Id) == "model" || v.Category != nil && string(*v.Category) == "model") {
 			continue
 		}
-		for _, choice := range selectChoices(v, "model") {
+		for _, choice := range selectChoices(v, "", "model") {
 			out = append(out, provider.Model{ID: choice.ID, Name: choice.Label, Default: choice.ID == string(v.CurrentValue)})
 		}
 	}
@@ -312,11 +313,21 @@ func (r *acpRuntime) SessionUpdate(ctx context.Context, n acp.SessionNotificatio
 	if u.AgentMessageChunk != nil {
 		r.host.text(r.localID, acpContentText(u.AgentMessageChunk.Content))
 	}
-	if t := u.ToolCall; t != nil {
-		r.host.tool(r.localID, string(t.ToolCallId), t.Title, string(t.Status), string(t.Kind))
+	if item, ok := acpToolItem(u); ok {
+		r.host.updateTool(r.localID, item)
 	}
-	if t := u.ToolCallUpdate; t != nil {
-		title, status, kind := "", "", ""
+	if u.SessionInfoUpdate != nil {
+		r.host.metadata(r.localID, u.SessionInfoUpdate.Title, u.SessionInfoUpdate.UpdatedAt)
+	}
+	return nil
+}
+func acpToolItem(u acp.SessionUpdate) (provider.Item, bool) {
+	var id, title, status, kind string
+	var content []acp.ToolCallContent
+	if t := u.ToolCall; t != nil {
+		id, title, status, kind, content = string(t.ToolCallId), t.Title, string(t.Status), string(t.Kind), t.Content
+	} else if t := u.ToolCallUpdate; t != nil {
+		id, content = string(t.ToolCallId), t.Content
 		if t.Title != nil {
 			title = *t.Title
 		}
@@ -326,14 +337,32 @@ func (r *acpRuntime) SessionUpdate(ctx context.Context, n acp.SessionNotificatio
 		if t.Kind != nil {
 			kind = string(*t.Kind)
 		}
-		r.host.tool(r.localID, string(t.ToolCallId), title, status, kind)
+	} else {
+		return provider.Item{}, false
 	}
-	if u.SessionInfoUpdate != nil {
-		r.host.metadata(r.localID, u.SessionInfoUpdate.Title, u.SessionInfoUpdate.UpdatedAt)
+	var files []codediff.File
+	if content != nil {
+		files = []codediff.File{}
+		for _, c := range content {
+			if d := c.Diff; d != nil && codediff.ValidPath(d.Path) {
+				old := ""
+				if d.OldText != nil {
+					old = *d.OldText
+				}
+				files = append(files, codediff.Compare(d.Path, old, d.NewText))
+			}
+		}
 	}
-	return nil
+	return toolItem(id, title, status, kind, codediff.Bounded(files)), id != ""
 }
+
 func appendReplay(turns []provider.Turn, u acp.SessionUpdate) []provider.Turn {
+	if item, ok := acpToolItem(u); ok {
+		if len(turns) > 0 {
+			upsertTool(&turns[len(turns)-1], item)
+		}
+		return turns
+	}
 	role, text := "", ""
 	if u.UserMessageChunk != nil {
 		role = "user"

@@ -27,6 +27,10 @@ After committing a pairing request, the service sends a server-originated `direc
 
 The account service wakes the host when an account binding needs acknowledgment and pushes removals immediately. Worker signal renewal compares the committed directory revision and current admission policy with the previous lease. A change triggers a snapshot even when notification delivery failed after a database commit. Online presence follows the host signal socket, and the service coarsens stored last-seen updates to five minutes.
 
+A native host can request route-plan updates with `hostPlans=1` on its signal upgrade. A supporting Worker includes the host's role-bound `routePlan` in its own lease response. The host falls back to HTTP before a managed node ticket expires. An empty or private assignment is checked over HTTP at most once per six hours in steady operation. Each controller race reads fresh routes at setup. After setup only a live managed node link needs further route ticket reads.
+
+For P2P-only service, a supporting host and a controller offering `idleSignal=1` can receive `idleSignal: true` in the welcome. They keep the hibernatable heartbeat and can defer periodic signaling renewals. The service checks ownership, pairing and entitlement again before forwarding an expired signaling leg. A host holding account-derived peer keys continues normal renewal so a missed removal notification is repaired. Other peers keep their normal lease schedule.
+
 The room injects authenticated controller identity and signed grant into forwarded frames. Caller-supplied identity/grants are ignored. Signal sockets accept only hello, signal and renewal; business frames cannot be moved onto that free ingress. Signal size and rate are bounded. Idle heartbeat replies bypass Durable Object JavaScript; client-driven lease renewal wakes it only periodically.
 
 The encrypted `network` response includes the host's optional `platform`
@@ -43,13 +47,15 @@ An account-enabled control may return an opaque `accountBinding` from authentica
 
 Both native peers advertise the `native` and `quic` capabilities in the encrypted hello. The host responds with their intersection. Native direct paths prefer QUIC over a UDP ICE candidate pair, then authenticated TCP. ICE credentials and candidates travel in encrypted signals. Direct QUIC uses mutually pinned TLS 1.3 identities derived from the fresh pairing session. Peers without native negotiation retain WebRTC and authorized WebSocket relay. A healthy direct session can survive signaling loss while its authorization remains valid.
 
-A paired native controller races saved direct addresses, its assigned Go node and online signaling. It verifies the pairing secret and completes an encrypted network RPC. An authenticated `peer.select` request binds the chosen peer to an increasing generation in the logical connection carried by the hello. New requests use the selected peer. Pending replies drain on the original peer. Relay-only mode omits direct candidates. Browsers race the control WebSocket relay, the assigned Go WSS relay and WebRTC negotiation through either reachable service. Paired browsers store their own enrollment in IndexedDB. The first verified peer serves requests immediately. Healthy P2P peers take precedence. Peers in the same class compete on smoothed end-to-end network RPC time, with a switching margin of 20% and at least 12 ms. Two failed health probes allow a healthy relay to take over. Probes run on path changes, timeouts and periodic active use.
+A paired native controller races saved direct addresses, its assigned Go node and online signaling. It verifies the pairing secret and completes an encrypted network RPC. An authenticated `peer.select` request binds the chosen peer to an increasing generation in the logical connection carried by the hello. New requests use the selected peer. Pending replies drain on the original peer. Relay-only mode omits direct candidates. The controller can change this preference during approval or transport setup. Only transport selection restarts, and a previously verified pool built for a different mode cannot be resumed. Browsers race the control WebSocket relay, the assigned Go WSS relay and WebRTC negotiation through either reachable service. Paired browsers store their own enrollment in IndexedDB. The first selected peer serves requests immediately and starts a 30-second selection window. Healthy P2P peers take precedence during that window. Peers in the same class compete on smoothed end-to-end network RPC time, with a switching margin of 20% and at least 12 ms. At the deadline the controller retires every alternative and closes its peer after outstanding requests finish. While the selection window is open a healthy standby can take over after two failed health probes. After the window closes, active use and explicit connectivity hints check only the retained peer. A lost connection can start a fresh selection window on reconnect. Controller diagnostics read this pool and existing directory observations locally. Displaying connection status adds no service endpoint, wire fields or network probes.
 
 Go and Worker accept authenticated `POST /p2p/v2/routes` with the target host ID. The reply includes a scoped connection grant and, when permitted, a pinned node endpoint and a membership key bound to service namespace, operator issuer, host, device and role. Only control and node hold the parent credential. A private self-hosted grant carries the `offline` scope and zero expiry. Access still requires the current host pairing secret on every connection. The host checks local authorization at dispatch and before sending results. Local revocation disconnects the controller and persists its pairing generation for conditional notification when control returns.
 
 The Go node listens for QUIC and TLS/TCP using ALPN `reign-native/3`. A host registers once per assigned node. New admissions prove possession against a fresh node challenge. The node delivers controller invitations to that registration and pairs each controller with an independently authenticated host leg. TCP, QUIC and WebSocket legs can be mixed. The Go listener accepts binary WebSocket records at `/p2p/v2/node` with subprotocol `reign.node.v3`. A browser-origin socket can present only a controller role. On WSS the client verifies an Ed25519 signature covering its fresh challenge with the enrolled node pin before sending its membership proof. A reverse proxy may terminate public TLS. The service WebSocket bearer credential is scoped to its own origin. The node forwards opaque records. An operator-managed membership additionally pins the service grant issuer and requires a current, role-bound relay grant on each leg. The node consumes renewals on lane 2 and closes an expired leg. The host independently verifies the controller’s device key. Managed grants refresh over HTTPS or the configured HTTP service origin. Signal socket availability does not gate renewal.
 
 Managed discovery may include two `alternates` in addition to the primary node. Both endpoints receive the same bounded set, and the host registers on each. Managed nodes read the optional `relayUsageUrl` from a verified operator grant. Before forwarding business data the node signs an HTTPS admission request with its node key. The operator counts distinct host/controller pairs across transports. A forwarding holder releases on standby or close. A lost release expires after 60 seconds. Probe and setup traffic is bounded to 64 KiB per minute per candidate before admission. Private nodes require only local enrollment. Route probe chunks use record type 3 on independent links or the `probe` flag on WebSocket frames. A controller can demote a relay with record 4 or a `standby` frame.
+
+Encrypted ICE and TCP candidate signals may include an optional public `mappingServer` (host and port) for a server-reflexive candidate. An authenticated TCP dialer may report its selected advertised destination with a `tcp-selected` signal. The recipient resolves it against its own advertised candidates. Older peers can omit this diagnostic information. Services forward these signals as opaque frames.
 
 Native peers prepare the configured node transports in parallel through the membership challenge. The host submits one registration or invitation acceptance proof at a time. A candidate becomes usable when the node acknowledges admission. A stalled confirmation yields to another prepared transport within the setup budget. A lone candidate keeps the full budget. Controller attempts through alternate transports use distinct peer IDs so late invitations cannot claim another attempt.
 
@@ -111,11 +117,14 @@ Built-in Providers hold the long poll through unrelated traffic. On Android a
 background task uses this scoped watch and reconciles on reset or heartbeat
 with `turn.status`. Codex requests turn headers for that read. Plain user
 messages do not trigger a history snapshot.
-An immediate Codex watch probe can return `codexWriterReady: true` after the
-host checks the selected session's writer route. The controller can then enable
-its composer before directory reconciliation completes. The confirmation
-belongs to that live subscription. A watch failure, confirmed lock or removal
-invalidates it. Hosts that omit the field confirm access through the directory.
+Session summaries and immediate watch probes can carry `writeAccess` with the
+values `writable`, `readOnly` or `unknown`. A live directory row with an
+omitted value uses the Provider's normal write route. A successful empty
+probe supplies no writer confirmation. Only observations from the current
+host connection authorize the composer. A lock or removal supersedes a
+previous probe. The typed `SESSION_READ_ONLY` rejection means the host
+refused the mutation before submission. Rechecking access uses a read probe.
+A `TURN_CHANGED` rejection means the requested follow-up never reached its target turn. The controller refreshes history and preserves the submitted draft for an explicit send.
 History is reread for initial loading, replay-epoch gaps, explicit older pages,
 and attachment import events that require an authoritative snapshot.
 
@@ -253,7 +262,7 @@ A mapping listens only on the controller's loopback interface. It prefers the so
 An Agent advertising `capabilities.projectList` accepts a read-only `projects`
 request and returns its registered project names and roots. Controllers also use
 project roots in the device's session catalogue. A project choice identifies
-one device, Agent and host path. It uses the existing `create` request.
+one device, Agent and host path. Providers advertising `capabilities.projectCreate` accept an optional native `options.projectId` on `create`. The host reads the selected project’s current roots and validates the chosen path before starting a session.
 
 Hosts expose folder browsing with `capabilities.directoryBrowse`. Older hosts accept a typed working directory through the existing create request.
 
@@ -277,11 +286,10 @@ adds its environment ID locally for routing and grouping; it is not a Provider I
 or a caller-selected replacement for the authenticated remote host.
 
 Optional `project` metadata includes `id`, `name`, primary `root` and associated
-`roots` (absolute directory strings on the owning device). Optional `gitInfo`
+`roots` (absolute directory strings on the owning device). A true `projectAssigned` confirms native membership. Controllers group an assigned project with multiple distinct roots by device, Provider and project ID. Otherwise they use the repository key or the device and full project path. Optional `gitInfo`
 contains `repository` (sanitized host/path, without credentials/query/fragment),
 `branch` (actual execution checkout's local branch), or `commit` (full detached
-HEAD object ID). Unknown values are omitted. These are display metadata, not
-new grouping identities or activity timestamps. Older hosts omit them; clients
+HEAD object ID). Unknown values are omitted. Git details are display metadata. Older hosts omit them; clients
 hide unavailable details and never inspect local paths for remote sessions.
 
 Local controllers use the same request and receipt semantics through an in-process
@@ -305,7 +313,14 @@ Each chunk starts at 4 KiB and adapts up to 48 KiB to observed acknowledgements.
 Each attempt is bounded to 15 seconds, with at most three attempts per operation;
 removal cancels work and makes a bounded best-effort abort. Progress measures
 acknowledged bytes, stays below 100% until confirmation and does not bypass
-content integrity validation. Host finish hashes/copies once before publication.
+content integrity validation. The host verifies the staged file against its declared
+size and SHA-256, then renames it to the named session input and commits its
+scope and per-range hashes. A retry can finish publishing an already-renamed
+input after a restart. The Agent and its transcript echo use the same source.
+Reads verify its ranges and reject changed bytes. Authorized workspace exports
+also reference the source. Scoped inputs and workspace references remain usable
+when the separate snapshot store for temporary Provider files is full.
+The host derives image thumbnails on request for these references.
 
 Services continue forwarding opaque encrypted frames: these RPC/cache changes
 require no Go device-service or Worker public API changes. Native and browser

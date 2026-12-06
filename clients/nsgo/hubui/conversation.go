@@ -2,6 +2,7 @@ package hubui
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 	bindBrowserMessageSelectAll(cx)
 	children := []core.Node{}
 	floatingHeader := s.width.GetUntracked() < compactBreakpoint
-	anchor := &messageScrollAnchor{following: true, atBottom: core.NewSignal(cx, true)}
+	anchor := &messageScrollAnchor{following: true, atBottom: core.NewSignal(cx, true), questionEditor: core.NewSignal(cx, focusedQuestion{})}
 	s.timeline = anchor
 	cx.Cleanup(func() {
 		if s.timeline == anchor {
@@ -32,8 +33,41 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 		}
 	})
 	listRef := &anchor.list
-	historyHeader, historyFooter, checkHistory, scrollHistory := s.historyScroll(cx, anchor, choose(floatingHeader, core.Points(88), core.Points(0)))
+	headerMin := core.NewSignal(cx, core.Points(0))
+	historyHeader, historyFooter, checkHistory, scrollHistory := s.historyScroll(cx, anchor, choose(floatingHeader, core.Points(88), core.Points(0)), headerMin.Get)
 	viewport := core.NewSignal(cx, core.Size{})
+	editingQuestion := core.NewMemo(cx, func() bool {
+		return anchor.questionEditor.Get().bar != nil && cx.Env().KeyboardHeight() > 0
+	})
+	// An early question can have too little history above it to reach the
+	// keyboard. Supply only the missing scroll room while that editor is active.
+	var cancelReveal func()
+	cx.Effect(func() {
+		if cancelReveal != nil {
+			cancelReveal()
+			cancelReveal = nil
+		}
+		if !editingQuestion.Get() {
+			headerMin.Set(0)
+			return
+		}
+		question := anchor.questionEditor.Get()
+		editor := question.bar
+		room := viewport.Get().Height
+		if b, ok := editor.Bounds(); ok {
+			if h, ok := historyHeader.Ref.Bounds(); ok {
+				afterHeader := b.Origin.Y + b.Size.Height - h.Origin.Y - h.Size.Height
+				headerMin.Set(max(0, room-afterHeader-questionKeyboardGap))
+			}
+			// Pin the question row to the bottom. The list keeps its target
+			// through later row measurements as the answer wraps.
+			cancelReveal = cx.RequestAnimationFrame(func(time.Time) {
+				if anchor.questionEditor.GetUntracked().bar == editor && editingQuestion.GetUntracked() && !anchor.dragging {
+					listRef.ScrollToIndexAt(question.index, 1, 0, false)
+				}
+			})
+		}
+	})
 	// A native resize may finish with the last pre-resize offset. Wait for
 	// two quiet layout frames before one absolute alignment; never combine it
 	// with the List's relative correction in the same layout/scroll callback.
@@ -43,13 +77,13 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 			cancelAlignment()
 			cancelAlignment = nil
 		}
-		if !anchor.following || !anchor.restoring || anchor.dragging {
+		if editingQuestion.GetUntracked() || !anchor.following || !anchor.restoring || anchor.dragging {
 			return
 		}
 		cancelAlignment = cx.RequestAnimationFrame(func(time.Time) {
 			cancelAlignment = cx.RequestAnimationFrame(func(time.Time) {
 				cancelAlignment = nil
-				if anchor.following && anchor.restoring && !anchor.dragging {
+				if !editingQuestion.GetUntracked() && anchor.following && anchor.restoring && !anchor.dragging {
 					anchor.list.ScrollToEnd(false)
 				}
 			})
@@ -225,7 +259,7 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 				if key, ok := strings.CutPrefix(id, "approval:"); ok {
 					for _, a := range s.approvals {
 						if str(a, "id") == key {
-							return s.approvalCard(cx, a)
+							return s.approvalCard(cx, a, r.Index)
 						}
 					}
 					return nil
@@ -248,6 +282,9 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 	// Android finds selectable text through the frontmost native view. Keep
 	// the scrollbar's hit area at the edge instead of covering every row.
 	list.HideIndicator = cx.Env().OS() == core.OSAndroid
+	if isMobile(cx) {
+		list.Behavior.KeyboardShouldPersistTaps = core.KeyboardTapsHandled
+	}
 	messageList := core.Func(func(cx *core.Scope) core.Node {
 		theme := *cx.Theme()
 		theme.Light.Text = theme.Light.Colors["reading-foreground"]
@@ -258,7 +295,7 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 		}
 		return list
 	})
-	timelineChildren := []core.Node{messageList, s.emptyTranscript(cx), s.syncIndicator(cx), core.Show{When: func() bool { return !s.narrowLayout() }, Then: func(cx *core.Scope) core.Node { return s.messageNavigation(cx, rows, viewport, navigate) }}, core.Show{When: func() bool { s.read(); return s.reading != nil || !anchor.atBottom.Get() }, Then: func(cx *core.Scope) core.Node {
+	timelineChildren := []core.Node{messageList, s.emptyTranscript(cx), s.syncIndicator(cx), core.Show{When: func() bool { return !s.narrowLayout() }, Then: func(cx *core.Scope) core.Node { return s.messageNavigation(cx, rows, viewport, navigate) }}, core.Show{When: func() bool { s.read(); return !editingQuestion.Get() && (s.reading != nil || !anchor.atBottom.Get()) }, Then: func(cx *core.Scope) core.Node {
 		v := button(cx, "jump-to-latest", "", lucide.ArrowDown, "outline", func() { s.latestPage(); anchor.jumpToLatest() }).(core.View)
 		outline := v.StyleFunc
 		v.StyleFunc = func() core.Style {
@@ -281,7 +318,16 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 		timelineChildren = append(timelineChildren, s.compactConversationHeader(cx, narrow))
 	}
 	children = append(children, core.View{TestID: "timeline", Style: fill, Children: timelineChildren})
-	children = append(children, s.composer(cx))
+	var composer core.Node = core.View{Children: []core.Node{s.changeChip(cx, s.latestChanges), s.composer(cx)}}
+	if isMobile(cx) {
+		composer = core.View{StyleFunc: func() core.Style {
+			if editingQuestion.Get() {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{}
+		}, Children: []core.Node{composer}}
+	}
+	children = append(children, composer)
 	return core.View{TestID: "conversation", Style: fill, StyleFunc: func() core.Style {
 		st := s.workspaceSurface(cx)
 		// The workspace already reserves the bottom safe area. Give the
@@ -311,7 +357,7 @@ func (s *State) compactConversationHeader(cx *core.Scope, menu bool) core.Node {
 	}
 	buttons := []core.Node{}
 	if menu {
-		buttons = append(buttons, pill(s.mobileMenuButton(cx)))
+		buttons = append(buttons, pill(s.mobileMenuButton(cx), s.compactHistoryButtons(cx)))
 	}
 	trailing := pill(s.restorePreviewButton(cx), s.conversationConnectionIndicator(cx), s.compactConversationActions(cx, actionsOpen))
 	trailing.StyleFunc = func() core.Style {
@@ -377,6 +423,18 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 				return l.TurnContextLimit()
 			case "modelNotFound":
 				return l.TurnModelMissing()
+			case "sessionBusy":
+				return l.TurnSessionBusy()
+			case "sendUnconfirmed":
+				return l.TurnSendUnconfirmed()
+			case "replyDisconnected":
+				return l.TurnReplyDisconnected()
+			case "agentLoginExpired":
+				return l.TurnAgentLoginExpired()
+			case "credentialLocked":
+				return l.TurnCredentialLocked()
+			case "planUnavailable":
+				return l.TurnPlanUnavailable()
 			default:
 				return l.TurnFailed()
 			}
@@ -387,6 +445,9 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 	if m.Role == "compaction" {
 		icon := core.Icon{SVG: lucide.FoldVertical(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }}
 		return core.View{TestID: "message-" + m.ID, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(8, 0)}, Children: []core.Node{icon, label(cx, locales.For(cx).ContextCompacted(), 13, true)}}
+	}
+	if m.Role == "changes" {
+		return s.changeChip(cx, func() turnChanges { return get().Changes })
 	}
 	if m.Role == "work" {
 		return s.workSummary(cx, get)
@@ -428,12 +489,23 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 		RenderDiagram: func(cx *core.Scope, block textview.CodeBlock) core.Node {
 			return messageDiagram(cx, block, func() bool { return get().Live })
 		}, RenderImage: func(cx *core.Scope, im textview.Image) core.Node {
-			for _, a := range get().Attachments {
-				if str(a, "source") == im.Src {
-					return s.imageTile(cx, get, func() Object { return a })
+			// Inline spans can mount before the scoped attachment metadata arrives.
+			// Keep the resource reactive even when the Markdown text stays identical.
+			resource := core.NewMemoFunc(cx, func() Object {
+				for _, a := range get().Attachments {
+					if str(a, "source") == im.Src {
+						return a
+					}
 				}
-			}
-			return label(cx, choose(im.Alt != "", im.Alt, "图片不可用"), 13, true)
+				return nil
+			}, func(a, b Object) bool { return reflect.DeepEqual(a, b) })
+			return core.Dynamic(func(cx *core.Scope) core.Node {
+				a := resource.Get()
+				if a == nil {
+					return label(cx, choose(im.Alt != "", im.Alt, "图片不可用"), 13, true)
+				}
+				return s.imageTile(cx, get, resource.Get)
+			})
 		}, Selectable: true, OpenLinks: false, OnLinkPress: func(e textview.LinkPressEvent) {
 			if linkPoint == nil {
 				linkPoint = downloadOrigin(bubbleRef)
@@ -502,7 +574,7 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 		return core.Style{}
 	}, Children: []core.Node{bodyContent}}
 	if customWindow(cx) {
-		messageSelectionCopy(cx, &bubble)
+		bindSelectionCopy(cx, &bubble, core.KeyAuto)
 	}
 	var bubbleContent core.Node = bubble
 	if user {
@@ -561,24 +633,24 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 	return core.View{TestID: "message-" + m.ID, OnMouseEnter: func(core.MouseEvent) { hover.Set(true) }, OnMouseLeave: func(core.MouseEvent) { hover.Set(false) }, Style: core.Style{AlignItems: choose(user, core.AlignEnd, core.AlignStretch), Padding: core.Edges{Top: 10, Bottom: 10}, Width: core.Pct(100), MinWidth: core.Pt(0)}, Children: content}
 }
 
-// Bind copy only for the lifetime of this bubble's native text selection.
-func messageSelectionCopy(cx *core.Scope, bubble *core.View) {
+// Bind copy only for the lifetime of the native text selection.
+func bindSelectionCopy(cx *core.Scope, area *core.View, when core.KeyWhen) {
 	var selected string
 	hasSelection := core.NewSignal(cx, false)
-	bubble.OnTextSelection = func(selection core.TextSelection) {
+	area.OnTextSelection = func(selection core.TextSelection) {
 		selected = selection.Text
 		hasSelection.Set(selected != "")
 	}
 	cx.Effect(func() {
 		if hasSelection.Get() {
-			cx.OnKey("mod+c", func() { cx.SetClipboard(selected) })
+			cx.OnKeyWith("mod+c", core.KeyOptions{When: when}, func() { cx.SetClipboard(selected) })
 		}
 	})
 	// An application handler takes precedence over the platform's selection menu.
 	if !needsMessageSelectionMenu {
 		return
 	}
-	bubble.OnContextMenu = func(event core.ContextMenuEvent) {
+	area.OnContextMenu = func(event core.ContextMenuEvent) {
 		text := selected
 		if text == "" {
 			return
@@ -692,7 +764,8 @@ func (s *State) editableComposer(cx *core.Scope) core.Node {
 	disabled := func() bool { s.read(); return !s.connected() || !s.draftReady() }
 	compact := s.width.GetUntracked() < compactBreakpoint
 	editing := core.NewSignal(cx, false)
-	expanded := core.NewMemo(cx, func() bool { return compact && (editing.Get() || s.draft.Get() != "") })
+	modelOpen := core.NewSignal(cx, false)
+	expanded := core.NewMemo(cx, func() bool { return compact && (modelOpen.Get() || editing.Get() || s.draft.Get() != "") })
 	activate := func() {
 		if compact {
 			editing.Set(true)
@@ -752,7 +825,7 @@ func (s *State) editableComposer(cx *core.Scope) core.Node {
 		return v
 	}}
 	action := s.composerActionButton(cx, running)
-	model := s.composerModelPicker(cx, running)
+	model := s.composerModelPicker(cx, running, modelOpen)
 	var body core.Node
 	if compact {
 		// The first programmatic focus is for hardware keyboards. Only an
@@ -840,9 +913,9 @@ func (s *State) composerActionButton(cx *core.Scope, running func() bool) core.N
 	}
 }
 
-func (s *State) approvalCard(cx *core.Scope, a Object) core.Node {
+func (s *State) approvalCard(cx *core.Scope, a Object, rowIndex func() int) core.Node {
 	if len(objects(a["questions"])) > 0 {
-		return s.questionCard(cx, a)
+		return s.questionCard(cx, a, rowIndex)
 	}
 	params := object(a["params"])
 	options := objects(params["options"])

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,7 +130,7 @@ func TestAccountHostsConnectConcurrentlyAndAggregateWithoutSelection(t *testing.
 	app.Press("id:remote-devices")
 	app.WaitFor("id:device-first", 5*time.Second)
 	app.WaitFor("id:device-second", time.Second)
-	app.Press("id:dialog-devices-close")
+	app.Back()
 	app.WaitUntil(3*time.Second, func() bool { return len(f.started) == 2 })
 	if a, b := <-f.started, <-f.started; a == b {
 		t.Fatal("duplicate account handshake", a)
@@ -167,10 +168,59 @@ func TestSignedInPhoneOpensAccountDirectory(t *testing.T) {
 	app.Press("id:remote-devices")
 	app.WaitFor("id:device-first", 5*time.Second)
 	app.WaitFor("id:device-second", time.Second)
-	app.Press("id:dialog-devices-close")
+	app.Back()
 	if app.Exists("id:welcome-connect") {
 		t.Fatal("signed-in phone still prompted for manual pairing")
 	}
 	close(f.gates["first"])
 	app.WaitFor(sessionSelector("first", "codex-app", "same"), 5*time.Second)
+}
+
+type combinedDirectoryFixture struct {
+	*accountDirectoryFixture
+	snapshots, lists, presence atomic.Int32
+}
+
+func (f *combinedDirectoryFixture) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	switch method {
+	case "host.account.status":
+		f.snapshots.Add(1)
+		return Object{"linked": true, "devices": []Object{}, "directoryWatch": true}, nil
+	case "host.account.watch":
+		<-ctx.Done()
+		return nil, ctx.Err()
+	case "host.account.devices":
+		f.lists.Add(1)
+	case "client.presence":
+		f.presence.Add(1)
+	}
+	return f.accountDirectoryFixture.Call(ctx, method, p, target, r)
+}
+
+func TestHealthyDirectoryUsesCombinedSnapshotsAndSkipsConnectedPresence(t *testing.T) {
+	f := &combinedDirectoryFixture{accountDirectoryFixture: &accountDirectoryFixture{environmentFixture: &environmentFixture{demoAPI: newDemoAPI()}}}
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, f)
+		s.refreshAccountStatus()
+		return core.View{}
+	})
+	app.WaitUntil(2*time.Second, func() bool { return s.accountWatchOrigin != "" && !s.accountStatusLoading })
+	app.Post(func() {
+		s.accountWatchReady = true
+		s.devices = []Object{{"id": "a", "connected": true}, {"id": "b", "connected": true}, {"id": "c", "connected": true}}
+		// Run each scheduled presence check across one day of stable transports.
+		for range 24 * 60 * 2 {
+			s.directoryChecked = time.Time{}
+			s.refreshDevicePresence()
+		}
+		if s.accountRefreshInterval() != 6*time.Hour {
+			t.Errorf("healthy watch scheduled status after %v", s.accountRefreshInterval())
+		}
+		s.stopAccountWatch()
+	})
+	app.Settle()
+	if f.snapshots.Load() != 1 || f.lists.Load() != 0 || f.presence.Load() != 0 {
+		t.Fatalf("snapshot=%d list=%d presence=%d", f.snapshots.Load(), f.lists.Load(), f.presence.Load())
+	}
 }

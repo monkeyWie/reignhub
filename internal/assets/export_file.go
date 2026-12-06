@@ -14,8 +14,8 @@ import (
 	"github.com/monkeyWie/reignhub/pkg/attachmentmime"
 )
 
-// When the snapshot store is full, an exported workspace file can supply
-// verified ranges. Only the host retains this Provider-authorized location.
+// Session inputs and workspace exports supply verified ranges from their source.
+// Only the host retains the Provider-authorized location.
 type exportFile struct {
 	Root   string   `json:"root"`
 	Path   string   `json:"path"`
@@ -24,24 +24,19 @@ type exportFile struct {
 
 var errExportChanged = errors.New("附件源文件已更改，请重新导出")
 
-func (s *Store) indexExport(ctx context.Context, r *record, root, path string) error {
-	rel, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(rel) {
+func indexFile(ctx context.Context, r *record, file *os.File, root, rel string) error {
+	if !filepath.IsLocal(rel) {
 		return errors.New("无效的附件路径")
 	}
-	root, err = filepath.Abs(root)
+	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenInRoot(root, rel)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != r.Meta.Size {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxFileSize {
 		return errExportChanged
 	}
+	r.Meta.Size = info.Size()
 	source := &exportFile{Root: root, Path: rel}
 	sum := sha256.New()
 	block := make([]byte, ChunkSize)
@@ -62,11 +57,14 @@ func (s *Store) indexExport(ctx context.Context, r *record, root, path string) e
 			}
 		}
 	}
-	if hex.EncodeToString(sum.Sum(nil)) != r.Meta.SHA256 {
-		return errExportChanged
+	r.Meta.SHA256 = hex.EncodeToString(sum.Sum(nil))
+	if r.Meta.Kind == "image" {
+		if cfg, ok := thumbnailConfig(io.NewSectionReader(file, 0, r.Meta.Size)); ok {
+			r.Meta.Width, r.Meta.Height, r.Meta.Thumbnail = cfg.Width, cfg.Height, true
+		}
 	}
 	r.File = source
-	return s.archive(*r)
+	return nil
 }
 
 type contentReader interface {

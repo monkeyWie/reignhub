@@ -9,69 +9,26 @@ import (
 	"time"
 )
 
-func TestProjectsResolveWorktreesAndRespectExplicitAssignment(t *testing.T) {
-	root := t.TempDir()
-	repo := filepath.Join(root, "gopeed")
-	work := filepath.Join(root, "workspaces", "feature")
-	gitDir := filepath.Join(repo, ".git")
-	workGit := filepath.Join(gitDir, "worktrees", "feature")
-	for _, dir := range []string{workGit, filepath.Join(work, "src")} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
+func TestProjectsRequireExplicitAssignment(t *testing.T) {
+	roots := []string{"/project/game", "/project/assets"}
+	project := codexProject{ID: "game", Name: "Game"}
+	for _, root := range roots {
+		project.Roots = append(project.Roots, struct{ Path string }{root})
+	}
+	p := &Provider{projects: newProjectIndex([]codexProject{project})}
+	for _, cwd := range roots {
+		plain := p.session(thread{Cwd: cwd})
+		if plain.ProjectAssigned || plain.Project != nil {
+			t.Fatal("directory implied native membership", plain.Project)
+		}
+		explicit := p.session(thread{Cwd: cwd, ProjectID: "game"})
+		if !explicit.ProjectAssigned || explicit.Project.Root != roots[0] || !slices.Equal(explicit.Project.Roots, roots) || explicit.CWD != cwd {
+			t.Fatal("lost multi-root membership", explicit.Project)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(work, ".git"), []byte("gitdir: "+workGit+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(workGit, "commondir"), []byte("../..\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	projects := []codexProject{{ID: "gopeed", Name: "Gopeed"}, {ID: "other", Name: "Other"}}
-	projects[0].Roots = append(projects[0].Roots, struct{ Path string }{repo})
-	projects[0].Roots = append(projects[0].Roots, struct{ Path string }{filepath.Join(root, "docs")})
-	p := &Provider{projects: newProjectIndex(projects)}
-	for _, cwd := range []string{repo, work, filepath.Join(work, "src")} {
-		session := p.session(thread{Cwd: cwd})
-		if session.Project == nil || session.Project.ID != "gopeed" || session.Project.Name != "Gopeed" || session.Project.Root != repo || session.CWD != cwd {
-			t.Fatalf("lost project/execution directory: %+v", session)
-		}
-		if !slices.Equal(session.Project.Roots, []string{repo, filepath.Join(root, "docs")}) {
-			t.Fatal("project dropped an associated directory", session.Project)
-		}
-	}
-	explicit := p.session(thread{Cwd: work, ProjectID: "other"})
-	if explicit.Project.ID != "other" {
-		t.Fatal("cwd overrode explicit Agent assignment")
-	}
-	unknown := p.session(thread{Cwd: work, ProjectID: "not-listed"})
-	if unknown.Project.ID != "not-listed" {
-		t.Fatal("unresolved project assignment was discarded")
-	}
-	unrelated := p.session(thread{Cwd: filepath.Join(root, "elsewhere", "gopeed")})
-	if unrelated.Project != nil {
-		t.Fatal("unrelated same-name directory was merged")
-	}
-}
-
-func TestProjectRootMatchingPrefersNestedProjectAndHandlesSymlink(t *testing.T) {
-	root := t.TempDir()
-	nested := filepath.Join(root, "nested")
-	if err := os.Mkdir(nested, 0700); err != nil {
-		t.Fatal(err)
-	}
-	alias := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(root, alias); err != nil {
-		t.Skip(err)
-	}
-	outer, inner := codexProject{ID: "outer", Name: "Outer"}, codexProject{ID: "inner", Name: "Inner"}
-	outer.Roots = append(outer.Roots, struct{ Path string }{alias})
-	inner.Roots = append(inner.Roots, struct{ Path string }{nested})
-	index := newProjectIndex([]codexProject{outer, inner})
-	if got := index.forDirectory(filepath.Join(alias, "nested")); got == nil || got.ID != "inner" {
-		t.Fatalf("nested project lost: %+v", got)
-	}
-	if got := index.forDirectory(root + "-other"); got != nil {
-		t.Fatal("matched a partial path prefix")
+	unknown := p.session(thread{ProjectID: "not-listed"})
+	if !unknown.ProjectAssigned || unknown.Project.ID != "not-listed" {
+		t.Fatal("lost explicit membership without metadata")
 	}
 }
 

@@ -251,7 +251,7 @@ func (s *State) acceptConnection(id string, devices []Object) {
 	s.presenceGeneration++
 	s.presencePolling = false
 	s.cancelTargetCatalogue(id)
-	s.catalogue(id).codexAccess = nil
+	s.catalogue(id).writeAccess = nil
 	// Concurrent handshakes can deliver their full snapshots out of order.
 	// Only this peer is authoritative until the next presence poll.
 	if s.deviceListReady {
@@ -329,7 +329,8 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 			params = Object{"code": str(device, "connectionId"), "service": str(device, "service"), "public": device["public"], "name": s.clientName, "relayOnly": device["relayOnly"], "accountMember": device["accountMember"], "automatic": automatic}
 		}
 	}
-	a := &connectAttempt{params: params, target: id, savedPairing: pair, cancel: cancel, active: true, started: time.Now(), stepStarted: time.Now()}
+	ctx, mode := connectivity.WithRouteMode(ctx, s.preferredRelayOnly(id))
+	a := &connectAttempt{mode: mode, params: params, target: id, savedPairing: pair, cancel: cancel, active: true, started: time.Now()}
 	a.inherit(h.attempt)
 	reason := "手动重新连接"
 	detail := "用户发起重新连接"
@@ -357,22 +358,6 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 			}
 		})
 	})
-	go func() {
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				s.cx.Post(func() {
-					if h.attempt == a && a.active {
-						s.changed()
-					}
-				})
-			}
-		}
-	}()
 	s.changed()
 	go func() {
 		method, request := "client.reconnect", Object{"id": id}
@@ -396,7 +381,7 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 					h.startupResumed = false
 				}
 				h.retryFailures++
-				s.retrying[id] = time.Now().Add(min(15*time.Second, time.Second<<min(h.retryFailures, 4)))
+				s.retrying[id] = time.Now().Add(connectivity.RetryJitter(min(5*time.Minute, time.Second<<min(h.retryFailures, 9))))
 			}
 			s.setConnectionIssue(id, "reconnect", err)
 			if err != nil {
@@ -404,6 +389,7 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 			}
 			if err == nil {
 				s.acceptConnection(id, objects(v))
+				s.reconcileRouteMode(id, a, s.networkDevice(id))
 				if id == s.target {
 					s.startSessionWatch()
 				}

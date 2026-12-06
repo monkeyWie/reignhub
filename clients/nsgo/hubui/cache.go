@@ -248,7 +248,7 @@ func (s *State) applyCachedTranscript(cached Object) {
 	s.transcriptLoading = false
 	if cached != nil && s.transcript == nil {
 		s.openingRow = firstHistoryRow(cached)
-		s.applyTranscript(cached, false)
+		s.applyTranscript(cached, false, true)
 		// A disk baseline may arrive after the initial watch was launched.
 		// Resume only before any remote baseline or snapshot has started.
 		if resume := object(cached["resume"]); str(resume, "epoch") != "" && s.stream != nil && s.stream.current() && !s.stream.baseline && !s.stream.snapshotInFlight {

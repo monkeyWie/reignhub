@@ -15,7 +15,7 @@ func QUICConfig() *quic.Config {
 	return &quic.Config{MaxIncomingStreams: 2, MaxIncomingUniStreams: -1, KeepAlivePeriod: 15 * time.Second, MaxIdleTimeout: 45 * time.Second, DisablePathMTUDiscovery: true}
 }
 func QUICLink(ctx context.Context, c *quic.Conn, accept bool) (*Link, error) {
-	l := &Link{done: make(chan struct{}), Network: "QUIC", close: func() { _ = c.CloseWithError(0, "") }}
+	l := &Link{done: make(chan struct{}), Network: "QUIC", LocalAddress: c.LocalAddr().String(), PeerAddress: c.RemoteAddr().String(), close: func() { _ = c.CloseWithError(0, "") }}
 	d, _ := ctx.Deadline()
 	for i := range 2 {
 		var s *quic.Stream

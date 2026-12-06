@@ -41,7 +41,7 @@ func (s *State) sidebarHeading(cx *core.Scope) core.Node {
 			s.read()
 			return !s.api.CanHost() && s.narrowLayout() && s.selected == nil && len(s.accountDevices) > 0
 		}, Then: func(cx *core.Scope) core.Node {
-			return row(s.restorePreviewButton(cx), s.downloadButton(cx))
+			return row(s.compactHistoryButtons(cx), s.restorePreviewButton(cx), s.downloadButton(cx))
 		}}, core.Show{When: func() bool { return !s.mobileClient && s.narrowLayout() }, Then: func(cx *core.Scope) core.Node {
 			v := labelledIconButton(cx, "close-mobile-sidebar", locales.For(cx).HideSidebar(), lucide.PanelLeftClose, s.closeMobileSidebar).(core.View)
 			v.Style.Width, v.Style.Height, v.Style.MinHeight = core.Pt(44), core.Pt(44), core.Pt(44)
@@ -66,8 +66,14 @@ func (s *State) directory(cx *core.Scope) core.Node {
 				s.sessionFiltersButton(cx),
 			}},
 			core.View{TestID: "sidebar-session-area", Style: fill.Merge(core.Style{FlexBasis: core.Pt(0), Overflow: core.Hidden}), Children: []core.Node{
-				s.emptyCatalogue(cx),
-				s.directoryList(cx, "session-list", func() []directoryRow { return rows.Get().browse }),
+				core.Show{When: func() bool { return rows.Get().emptyID != "" }, Then: func(cx *core.Scope) core.Node {
+					return core.Dynamic(func(cx *core.Scope) core.Node {
+						result := rows.Get()
+						return emptySearchResults(cx, result.emptyID, result.emptyMessage)
+					})
+				}, Else: func(cx *core.Scope) core.Node {
+					return core.Group{s.emptyCatalogue(cx), s.directoryList(cx, "session-list", func() []directoryRow { return rows.Get().browse })}
+				}},
 				s.workingSection(cx, func() []directoryRow { return rows.Get().working }),
 			}},
 			core.View{TestID: "sidebar-footer", Style: core.Style{Padding: core.Symmetric(8, 12)}, Children: []core.Node{row(
@@ -117,9 +123,6 @@ func (s *State) directoryList(cx *core.Scope, id string, rows func() []directory
 		return core.Dynamic(func(cx *core.Scope) core.Node {
 			key.Get()
 			data := core.Untracked(cx, item)
-			if data.Kind == "empty" {
-				return core.View{TestID: data.ID, Style: core.Style{Padding: core.Symmetric(8, 14)}, Children: []core.Node{label(cx, data.Title, 12, true)}}
-			}
 			var row core.Node
 			if data.Header {
 				row = s.treeHeader(cx, item, brake)
@@ -144,11 +147,10 @@ const workingRowHeight core.Points = 80
 
 func (s *State) workingSection(cx *core.Scope, rows func() []directoryRow) core.Node {
 	count := core.NewMemo(cx, func() int { return len(rows()) })
-	expanded := core.NewSignal(cx, false)
 	return core.Show{When: func() bool { return count.Get() > 0 }, Then: func(cx *core.Scope) core.Node {
 		visible := func() []directoryRow {
 			list := rows()
-			if expanded.Get() {
+			if s.workingExpanded.Get() {
 				return list
 			}
 			return list[:min(workingPreviewCount, len(list))]
@@ -156,8 +158,8 @@ func (s *State) workingSection(cx *core.Scope, rows func() []directoryRow) core.
 		const headingHeight core.Points = 40
 		title := locales.For(cx).WorkingSessions()
 		header := core.View{TestID: "section:working", LabelFunc: func() string { return fmt.Sprintf("%s · %d", title, count.Get()) },
-			Role: core.RoleButton, Expanded: expanded.Get,
-			OnPress: func(core.PressEvent) { expanded.Set(!expanded.GetUntracked()) },
+			Role: core.RoleButton, Expanded: s.workingExpanded.Get,
+			OnPress: func(core.PressEvent) { s.workingExpanded.Set(!s.workingExpanded.GetUntracked()) },
 			Style:   core.Style{Height: core.Pt(headingHeight), FlexShrink: 0, Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 14, Right: sessionRowInset + sessionAgentInset(cx)}, Gap: 6, CornerRadius: 7},
 			StyleFunc: func() core.Style {
 				st := pressStyle(cx)
@@ -166,7 +168,7 @@ func (s *State) workingSection(cx *core.Scope, rows func() []directoryRow) core.
 			},
 			Children: []core.Node{label(cx, title, 13, true), spacer(), dynamicText(cx, func() string { return fmt.Sprint(count.Get()) }, 12, true),
 				core.Icon{TestID: "working-disclosure", SVGFunc: func() *core.SVG {
-					if expanded.Get() {
+					if s.workingExpanded.Get() {
 						return lucide.ChevronRight()
 					}
 					return lucide.ChevronDown()
@@ -272,9 +274,11 @@ func (s *State) deviceAgentLine(cx *core.Scope, id, target, agent string, captio
 	host := s.hostGlyph(cx, target, 12)
 	host.TestID = "platform-" + id
 	caption.Style.FlexGrow, caption.Style.FlexShrink, caption.Style.MinWidth = 1, 1, core.Pt(0)
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, MinWidth: core.Pt(0)}, Children: []core.Node{
-		host, caption, agentGlyph(cx, agent, 12),
-	}}
+	children := []core.Node{host, caption}
+	if agent != "" {
+		children = append(children, agentGlyph(cx, agent, 12))
+	}
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, MinWidth: core.Pt(0)}, Children: children}
 }
 
 func (s *State) sessionRow(cx *core.Scope, item func() directoryRow, brake *listTouchBrake) core.Node {

@@ -11,6 +11,19 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func TestSessionAgentBrand(t *testing.T) {
+	for provider, brand := range map[string]string{
+		"zcode": "zcode", "antigravity": "antigravity", "grok-build": "grok", "kiro": "kiro", "muse-code": "muse",
+	} {
+		if want := brandLogos[brand]; want == nil || sessionIcon(Object{"providerId": provider})() != want {
+			t.Errorf("session for %s did not use the %s logo", provider, brand)
+		}
+	}
+	if sessionIcon(Object{"providerId": "custom-zcode", "title": "ZCode"})() != lucide.Bot() {
+		t.Error("custom Agent inherited a product logo from its name")
+	}
+}
+
 func TestControllerPlatformAndDisplay(t *testing.T) {
 	for _, tc := range []struct {
 		info             Object

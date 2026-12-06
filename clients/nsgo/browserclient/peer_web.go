@@ -6,6 +6,11 @@ import (
 	"context"
 	"errors"
 	"github.com/coder/websocket"
+	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/pion/ice/v4"
+	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall/js"
@@ -21,13 +26,14 @@ func pingSocket(ctx context.Context, ws *websocket.Conn) (bool, error) {
 func closeSocket(ws *websocket.Conn) error { return ws.Close(websocket.StatusNormalClosure, "") }
 
 type jsPeer struct {
-	client         *Client
-	pc, dc         js.Value
-	callbacks      []js.Func
-	direct, closed atomic.Bool
-	mu             sync.Mutex
-	remote         bool
-	candidates     []js.Value
+	client                        *Client
+	pc, dc                        js.Value
+	callbacks                     []js.Func
+	direct, closed                atomic.Bool
+	mu                            sync.Mutex
+	remote                        bool
+	candidates                    []js.Value
+	localMappings, remoteMappings connectivity.CandidateMappings
 }
 
 func Await(p js.Value) (js.Value, error) {
@@ -85,10 +91,21 @@ func newPeer(c *Client, urls []string) (result peer, err error) {
 	p.bind(p.pc, "onicecandidate", func(e js.Value) {
 		candidate := e.Get("candidate")
 		if candidate.Truthy() {
+			sourceAddress := ""
+			if source := candidate.Get("url"); source.Type() == js.TypeString && candidate.Get("type").String() == "srflx" {
+				sourceAddress = connectivity.NodeAddress(source.String())
+				rememberJSCandidate(&p.localMappings, candidate, sourceAddress)
+				c.note("stun:"+source.String(), "udp", "STUN 节点已返回公网映射", source.String(), "success")
+			}
+			p.observeCandidate("local", candidate.Get("candidate").String(), sourceAddress)
 			c.note("candidate:"+candidate.Get("candidate").String(), "udp", "发现 WebRTC 直连候选", candidate.Get("candidate").String(), "info")
 			var v Object
 			_ = jsonUnmarshal([]byte(js.Global().Get("JSON").Call("stringify", candidate.Call("toJSON")).String()), &v)
-			go func() { _ = c.signal(Object{"type": "candidate", "candidate": v}) }()
+			signal := Object{"type": "candidate", "candidate": v}
+			if sourceAddress != "" {
+				signal["mappingServer"] = sourceAddress
+			}
+			go func() { _ = c.signal(signal) }()
 		}
 	})
 	p.bind(p.pc, "onconnectionstatechange", func(js.Value) {
@@ -175,6 +192,10 @@ func (p *jsPeer) Signal(v Object) error {
 			return errors.New("无效 ICE candidate")
 		}
 		candidate := jsObject(raw)
+		source, _ := v["mappingServer"].(string)
+		if text, ok := raw["candidate"].(string); ok {
+			p.observeCandidate("peer", text, source)
+		}
 		if p.remote {
 			_, e := Await(p.pc.Call("addIceCandidate", candidate))
 			return e
@@ -227,4 +248,66 @@ func (p *jsPeer) Close() {
 	for _, f := range p.callbacks {
 		f.Release()
 	}
+}
+
+func (p *jsPeer) observeCandidate(side, text, source string) {
+	c, err := ice.UnmarshalCandidate(strings.TrimPrefix(text, "candidate:"))
+	if err != nil {
+		return
+	}
+	if side == "peer" && c.Type() == ice.CandidateTypeServerReflexive {
+		p.remoteMappings.Remember(c.Address(), c.Port(), source)
+	}
+	p.client.addresses.Observe(connectivity.CandidateAddress{Side: side, Protocol: strings.ToUpper(c.NetworkType().NetworkShort()), Kind: c.Type().String(), Address: net.JoinHostPort(c.Address(), strconv.Itoa(c.Port())), Server: source}, p.client.progress)
+}
+
+func jsEndpoint(c js.Value) string {
+	ip, port := c.Get("address"), c.Get("port")
+	if ip.Type() != js.TypeString || port.Type() != js.TypeNumber {
+		return ""
+	}
+	return net.JoinHostPort(ip.String(), strconv.Itoa(port.Int()))
+}
+func rememberJSCandidate(m *connectivity.CandidateMappings, candidate js.Value, server string) {
+	if candidate.Get("type").String() == "srflx" && candidate.Get("port").Type() == js.TypeNumber {
+		m.Remember(candidate.Get("address").String(), candidate.Get("port").Int(), server)
+	}
+}
+func jsCandidateSource(m *connectivity.CandidateMappings, c js.Value) string {
+	if c.Get("type").String() != "srflx" {
+		return ""
+	}
+	if url := c.Get("url"); url.Type() == js.TypeString && url.String() != "" {
+		return connectivity.NodeAddress(url.String())
+	}
+	if port := c.Get("port"); port.Type() == js.TypeNumber {
+		return m.Lookup(c.Get("address").String(), port.Int())
+	}
+	return ""
+}
+func (p *jsPeer) Mapping() connectivity.Mapping {
+	if !p.Direct() {
+		return connectivity.Mapping{}
+	}
+	transport := p.pc.Get("sctp")
+	if !transport.Truthy() {
+		return connectivity.Mapping{}
+	}
+	dtls := transport.Get("transport")
+	if !dtls.Truthy() {
+		return connectivity.Mapping{}
+	}
+	ice := dtls.Get("iceTransport")
+	if !ice.Truthy() || ice.Get("getSelectedCandidatePair").Type() != js.TypeFunction {
+		return connectivity.Mapping{}
+	}
+	pair := ice.Call("getSelectedCandidatePair")
+	if !pair.Truthy() {
+		return connectivity.Mapping{}
+	}
+	local, remote := pair.Get("local"), pair.Get("remote")
+	if !local.Truthy() || !remote.Truthy() {
+		return connectivity.Mapping{}
+	}
+	return connectivity.Mapping{LocalAddress: jsEndpoint(local), PeerAddress: jsEndpoint(remote), HostPair: local.Get("type").String() == "host" && remote.Get("type").String() == "host", Local: jsCandidateSource(&p.localMappings, local), Remote: jsCandidateSource(&p.remoteMappings, remote)}
 }

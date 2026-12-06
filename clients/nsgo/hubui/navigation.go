@@ -28,7 +28,7 @@ func (s *State) brand(cx *core.Scope, size core.Points, icon bool) core.Node {
 	} else if s.api.CanHost() {
 		brand.Role, brand.Label = core.RoleButton, "ReignHub · "+locales.For(cx).WorkspaceHome()
 		brand.Tooltip = tooltipCard(cx, label(cx, locales.For(cx).WorkspaceHome(), 12, false))
-		brand.OnPress = func(core.PressEvent) { s.showHome() }
+		brand.OnPress = func(core.PressEvent) { s.navigation.record(nil); s.showHome() }
 		brand.StyleFunc = func() core.Style {
 			return core.Style{Hover: &core.Style{Opacity: core.Alpha(.8)}, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: palette(cx).focus}}
 		}
@@ -36,9 +36,14 @@ func (s *State) brand(cx *core.Scope, size core.Points, icon bool) core.Node {
 	return brand
 }
 
-// Overlays receive Back first. Compact content is the workspace root, with
-// Android's second-Back confirmation; it never pops a conversation route.
 func (s *State) workspaceBack() bool {
+	if s.dismissWorkspaceLayer() || s.moveWorkspace(-1) {
+		return true
+	}
+	return s.rootBack()
+}
+
+func (s *State) dismissWorkspaceLayer() bool {
 	if s.mobileSidebarOpen.GetUntracked() {
 		s.closeMobileSidebar()
 		return true
@@ -47,22 +52,15 @@ func (s *State) workspaceBack() bool {
 		s.previewFraction.Set(0)
 		return true
 	}
-	if s.narrowLayout() {
-		return s.rootBack()
-	}
-	if s.selected != nil {
-		s.showHome()
-	}
-	return true
+	return false
 }
 
-const rootBackHint = "再返回一次退出应用"
 const rootBackInterval = 2 * time.Second
 
 func (s *State) clearRootBack() {
-	s.rootBackDeadline = time.Time{}
-	if s.notice == rootBackHint {
-		s.showNotice("")
+	if !s.rootBackDeadline.IsZero() {
+		s.rootBackDeadline = time.Time{}
+		s.changed()
 	}
 }
 
@@ -78,11 +76,24 @@ func (s *State) rootBack() bool {
 	}
 	deadline := now.Add(rootBackInterval)
 	s.rootBackDeadline = deadline
-	s.showNotice(rootBackHint)
+	s.changed()
 	s.cx.AfterFunc(rootBackInterval, func() {
 		if s.rootBackDeadline == deadline {
 			s.clearRootBack()
 		}
 	})
 	return true
+}
+
+func (s *State) exitHintOverlay(cx *core.Scope) core.Node {
+	return core.Show{When: func() bool { s.read(); return !s.rootBackDeadline.IsZero() }, Then: func(cx *core.Scope) core.Node {
+		message := label(cx, locales.For(cx).ExitBackHint(), 14, false)
+		message.Role = core.RoleStatus
+		message.StyleFunc = func() core.Style { return core.Style{Color: palette(cx).background} }
+		return core.Overlay{Topmost: true, PointerEvents: core.PointerEventsNone,
+			Style: core.Style{Left: core.Pt(0), Top: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+			Children: []core.Node{core.View{TestID: "exit-hint", Style: core.Style{Padding: core.Symmetric(10, 18), CornerRadius: 12},
+				StyleFunc: func() core.Style { return core.Style{Background: palette(cx).foreground} }, Children: []core.Node{message}}},
+		}
+	}}
 }

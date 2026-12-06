@@ -65,7 +65,7 @@ func TestRunningSessionsShareRotation(t *testing.T) {
 	app.Advance(200 * time.Millisecond)
 	app.Post(func() { s.cx.Post(func() { shown.Set(true) }) })
 	app.Settle()
-	app.Press("id:section:working")
+	// The expanded group survives a sidebar remount.
 	app.Find(first)
 	if nsgotest.Target() == "" {
 		env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN", ReduceMotion: true}

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
@@ -21,6 +24,9 @@ type draftState struct {
 }
 
 type State struct {
+	reviewChanges            turnChanges
+	cacheWriteMu             sync.RWMutex
+	cacheGeneration          atomic.Uint64
 	portMappings             []portMapping
 	pendingPorts             map[*portMapping]context.CancelFunc
 	previewWindows           map[*core.Window]servicePreview
@@ -31,6 +37,7 @@ type State struct {
 	composerControls         []Object
 	composerControlsRevision uint64
 	composerContentRevision  uint64
+	composerControlsResolved bool
 	composerControlsModel    string
 	composerWrites           map[string]bool
 	confirmedRowKeys         map[string]string
@@ -67,10 +74,15 @@ type State struct {
 	host, selected, transcript, scanned                     Object
 	accountLogin, accountStatus                             Object
 	accountStatusLoading                                    bool
+	accountGeneration                                       uint64
 	accountDevices, savedDevices                            []Object
 	accountOrigin                                           string
 	accountChecked                                          time.Time
 	accountRefreshPending                                   bool
+	accountWatchCancel                                      context.CancelFunc
+	accountWatchOrigin                                      string
+	accountWatchReady                                       bool
+	accountReadFailures                                     int
 	deviceListReady                                         bool
 	target, error, notice, model                            string
 	modelBase                                               string
@@ -89,6 +101,7 @@ type State struct {
 	draft                                                   *core.Signal[string]
 	sessionWidth                                            *core.Signal[core.Points]
 	sidebarHidden                                           *core.Signal[bool]
+	workingExpanded                                         *core.Signal[bool]
 	collapsed                                               map[string]bool
 	models                                                  []Object
 	messageRows                                             []Message
@@ -115,6 +128,7 @@ type State struct {
 	devicePresence                                          map[string]Object
 	directoryChecking                                       bool
 	directoryChecked                                        time.Time
+	directoryDelay                                          time.Duration
 	directoryCancel                                         context.CancelFunc
 	timezone                                                *time.Location
 	timeline                                                *messageScrollAnchor
@@ -167,6 +181,7 @@ type State struct {
 
 	appearance, dialogReturn, settingsSection string
 	rootBackDeadline                          time.Time
+	navigation                                workspaceHistory
 }
 
 func newState(cx *core.Scope, api API) *State {
@@ -185,6 +200,7 @@ func newState(cx *core.Scope, api API) *State {
 	s.loadingMotion = newLoadingMotion(cx)
 	s.mobileSidebarOpen = core.NewSignal(cx, false)
 	s.sidebarHidden = core.NewSignal(cx, false)
+	s.workingExpanded = core.NewSignal(cx, false)
 	s.loadSidebarPreferences()
 	s.loadProjectDrafts()
 	s.loadLastSession()
@@ -358,7 +374,7 @@ func (s *State) poll() {
 	if s.ctx.Err() != nil {
 		return
 	}
-	if s.ready && !s.accountStatusLoading && time.Since(s.accountChecked) >= 30*time.Second && (s.accountStatus == nil || flag(s.accountStatus, "linked") || s.accountLogin != nil) {
+	if s.ready && !s.accountStatusLoading && time.Since(s.accountChecked) >= s.accountRefreshInterval() && (s.accountStatus == nil || flag(s.accountStatus, "linked") || s.accountLogin != nil) {
 		s.refreshAccountStatus()
 	}
 	s.pollPresence()
@@ -461,12 +477,20 @@ func (s *State) selectSession(session Object) {
 	if str(session, "providerId") == projectDraftProvider && s.projectDraft(session) == nil {
 		return
 	}
+	if str(session, "deviceId") == "" {
+		session = copyObject(session)
+		session["deviceId"] = s.target
+	}
+	s.clearRootBack()
+	s.navigation.record(session)
+	s.enterSession(session)
+	s.changed()
+}
+
+func (s *State) enterSession(session Object) {
 	s.cancelSessionEntry()
 	s.restoreSession = nil
 	target := str(session, "deviceId")
-	if target == "" {
-		target = s.target
-	}
 	if s.key() == target+"|"+str(session, "providerId")+"|"+str(session, "id") {
 		s.markSessionRead(session)
 		s.closeMobileSidebar()
@@ -508,6 +532,7 @@ func (s *State) openSession(session Object, target string, cached *sessionOpenin
 	s.approvals = nil
 	s.rebuildMessages()
 	s.models = nil
+	s.composerControlsResolved = false
 	s.composerControls = s.loadSessionPermissions(target, str(session, "providerId"), str(session, "id"))
 	s.composerContentRevision++
 	s.model = str(session, "model")
@@ -585,12 +610,12 @@ func (s *State) startSessionWatch() {
 	}
 	go w.run(epoch, cursor)
 }
-func (s *State) setTranscript(t Object) { s.applyTranscript(t, true) }
+func (s *State) setTranscript(t Object) { s.applyTranscript(t, true, true) }
 
-func (s *State) applyTranscript(t Object, live bool) {
+func (s *State) applyTranscript(t Object, live, keepLiveTail bool) {
 	s.transcriptLoading = false
 	s.restoreOutgoing(t)
-	s.transcript = persistence.Align(s.transcript, mergeLatest(s.transcript, t))
+	s.transcript = persistence.Align(s.transcript, mergeHistory(s.transcript, t, keepLiveTail))
 	summary := copyObject(object(s.transcript["session"]))
 	summary["recencyAt"] = transcriptRecency(s.transcript)
 	s.transcript["session"] = summary
@@ -720,7 +745,8 @@ func (s *State) send(method string) {
 		s.bindProjectDraft(d)
 		return
 	}
-	body := strings.TrimSpace(s.draft.Get())
+	draftText := s.draft.Get()
+	body := strings.TrimSpace(draftText)
 	sent := append([]*Upload{}, s.uploads...)
 	ids := []string{}
 	for _, u := range sent {
@@ -739,15 +765,26 @@ func (s *State) send(method string) {
 	if method != "interrupt" {
 		outgoing = s.queueOutgoing(body, sent)
 	}
-	s.submitMessage(method, extra, outgoing)
+	key := s.key()
+	restore := func() bool {
+		if outgoing == nil || s.key() != key || s.submittedDraftSession != key || s.draft.GetUntracked() != "" || len(s.uploads) > 0 {
+			return false
+		}
+		s.beginDraftEdit()
+		s.draft.Set(draftText)
+		s.uploads = sent
+		s.persistDraft()
+		return true
+	}
+	s.submitToSession(s.selected, s.target, method, extra, outgoing, restore)
 }
 
 // Initial sends and explicit retries share completion, session isolation and
 // delivery tracking. Retrying never consumes the current composer's draft.
 func (s *State) submitMessage(method string, extra Object, outgoing *outgoingMessage) {
-	s.submitToSession(s.selected, s.target, method, extra, outgoing)
+	s.submitToSession(s.selected, s.target, method, extra, outgoing, nil)
 }
-func (s *State) submitToSession(session Object, target, method string, extra Object, outgoing *outgoingMessage) {
+func (s *State) submitToSession(session Object, target, method string, extra Object, outgoing *outgoingMessage, restoreDraft func() bool) {
 	p, id := str(session, "providerId"), str(session, "id")
 	key := target + "|" + p + "|" + id
 	if s.pendingSends == nil {
@@ -765,11 +802,22 @@ func (s *State) submitToSession(session Object, target, method string, extra Obj
 			}
 			delete(s.pendingSends, key)
 			confirmed := outgoing != nil && outgoing.Status == "confirmed"
-			if err != nil && !confirmed {
+			code := control.ErrorCode(err)
+			staleTurn := method == "steer" && code == control.TurnChanged
+			readOnly := code == control.SessionReadOnly && s.connectionReady(target)
+			if err != nil && !confirmed && readOnly {
+				s.cancelTargetCatalogue(target)
+				s.recordWriteAccess(target, p, id, writeLocked)
+			} else if err != nil && !confirmed {
 				if s.key() == key {
 					failure.cause = err
 					s.error, s.failure = err.Error(), failure
 				}
+			}
+			if !confirmed && (staleTurn || readOnly) && restoreDraft != nil && restoreDraft() {
+				s.markOutgoingRemoved(outgoing.ID)
+				s.replaceOutgoingAnchor(outgoing.ID, outgoing.Anchors)
+				s.outgoing[key] = slices.DeleteFunc(s.outgoing[key], func(m *outgoingMessage) bool { return m == outgoing })
 			}
 			if outgoing != nil {
 				outgoing.FinishedAt = time.Now()
@@ -778,6 +826,7 @@ func (s *State) submitToSession(session Object, target, method string, extra Obj
 				}
 				if err != nil && !confirmed {
 					outgoing.Status, outgoing.Error = "failed", err.Error()
+					outgoing.KeepForRetry = staleTurn
 					if control.OutcomeUnknown(err) {
 						outgoing.Status = "uncertain"
 					}
@@ -795,8 +844,8 @@ func (s *State) submitToSession(session Object, target, method string, extra Obj
 					cached["localMessages"] = s.outgoing[key]
 					s.writeSnapshot(target, p, id, cached)
 				}
-				if (err == nil || control.OutcomeUnknown(err)) && s.key() == key && s.connected() {
-					s.refreshAfterSend(key, target, p, id, control.OutcomeUnknown(err))
+				if (err == nil || control.OutcomeUnknown(err) || staleTurn) && s.key() == key && s.connected() {
+					s.refreshAfterSend(key, target, p, id, control.OutcomeUnknown(err) || staleTurn)
 				}
 			}
 			s.releaseFirstCodexHistory(key)

@@ -109,7 +109,9 @@ func Post(ctx context.Context, service, token, path string, in, out any) error {
 }
 func Register(ctx context.Context, service string, i Identity, host bool) (Identity, error) {
 	var r struct{ ID, ConnectionID, Token string }
-	if e := Post(ctx, service, "", "/p2p/v2/devices/register", map[string]any{"name": i.Name, "public": i.Public, "isHost": host}, &r); e != nil {
+	e := Post(ctx, service, "", "/p2p/v2/devices/register", map[string]any{"name": i.Name, "public": i.Public, "isHost": host}, &r)
+	ReportService(ctx, e)
+	if e != nil {
 		return i, e
 	}
 	i.ID = r.ID

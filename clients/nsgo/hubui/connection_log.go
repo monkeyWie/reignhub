@@ -2,9 +2,11 @@ package hubui
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -48,6 +50,9 @@ func appendDiagnostic(events []connectionStep, p connectivity.Progress) []connec
 	return events
 }
 func (s *State) logConnection(id, stage, message, detail, state string) {
+	if stage == "address" {
+		return
+	}
 	h := s.connection(id)
 	h.diagnostics = appendDiagnostic(h.diagnostics, connectivity.Progress{Stage: stage, Message: message, Detail: detail, State: state})
 }
@@ -69,7 +74,7 @@ func (s *State) observeTransports() {
 func (s *State) connectionLog(id string, a *connectAttempt) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ReignHub connection diagnostics\nRuntime: %s/%s %s\nClient: %s\nDevice: %s\nStatus: %s\n", runtime.GOOS, runtime.GOARCH, runtime.Version(), s.clientName, id, s.connectionTitle(id))
-	if id == "" && s.api.CanHost() {
+	if (id == "" || id == "local") && a == nil && s.api.CanHost() {
 		network := object(s.host["network"])
 		fmt.Fprintf(&b, "Host: %s\nName: %s\nService: %s\nHost transport: %s\n", safeDiagnostic(str(s.host, "deviceId")), safeDiagnostic(str(s.host, "name")), safeDiagnostic(str(s.host, "serviceUrl")), safeDiagnostic(str(network, "state")))
 	}
@@ -80,6 +85,32 @@ func (s *State) connectionLog(id string, a *connectAttempt) string {
 		if str(d, "id") == id {
 			fmt.Fprintf(&b, "Name: %s\nService: %s\nTransport: connected=%t path=%s\n", safeDiagnostic(deviceName(d)), safeDiagnostic(str(d, "service")), flag(d, "connected"), str(d, "path"))
 		}
+	}
+	overview := s.networkOverview(id, a)
+	fmt.Fprintf(&b, "Control server: %s\nSignaling: %s\nDevice presence: %s\n", overview.service, overview.signal, overview.device)
+	for _, node := range overview.relayNodes {
+		fmt.Fprintf(&b, "Go relay: %s = %s\n", strings.ReplaceAll(relayNodeAddresses(node), "\n", ", "), str(node, "state"))
+	}
+	for _, path := range slices.Sorted(maps.Keys(overview.paths)) {
+		fmt.Fprintf(&b, "Route: %s = %s\n", path, str(overview.paths, path))
+	}
+	routeLines := make([]string, 0, len(overview.routes))
+	for _, route := range overview.routes {
+		line := fmt.Sprintf("Candidate: %s %s %s = %s", str(route, "path"), str(route, "via"), safeDiagnostic(str(route, "endpoint")), str(route, "state"))
+		if local, peer := str(route, "localSTUN"), str(route, "peerSTUN"); local != "" || peer != "" {
+			line += fmt.Sprintf(" localSTUN=%s peerSTUN=%s", local, peer)
+		}
+		if ms := number(route, "latencyMs"); ms > 0 {
+			line += fmt.Sprintf(" (%d ms)", ms)
+		}
+		routeLines = append(routeLines, line)
+	}
+	slices.Sort(routeLines)
+	for _, line := range routeLines {
+		fmt.Fprintln(&b, line)
+	}
+	for _, node := range slices.Sorted(maps.Keys(overview.probes)) {
+		fmt.Fprintf(&b, "Discovery: %s = %s\n", safeDiagnostic(node), str(overview.probes, node))
 	}
 	if summary := s.networkSummary(id); summary != "" {
 		fmt.Fprintf(&b, "Network:\n%s\n", summary)

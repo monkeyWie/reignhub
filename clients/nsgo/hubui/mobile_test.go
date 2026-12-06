@@ -45,7 +45,10 @@ func testMobileDeviceAndScanner(t *testing.T, os core.OS, scan bool) {
 	if !scan {
 		app.Screenshot("mobile-devices")
 	}
-	app.Press("id:dialog-devices-close")
+	if app.Exists("id:dialog-devices-close") {
+		t.Fatal("phone device sheet has a close button")
+	}
+	app.DragAt("id:dialog-devices", core.Point{X: 140, Y: 8}, core.Point{Y: 16}, core.Point{Y: 60}, core.Point{Y: 100})
 	app.WaitFor(sessionSelector("second", "codex-app", "demo-chat"), time.Second)
 	app.Press(sessionSelector("second", "codex-app", "demo-chat"))
 	app.WaitFor("id:chat-input", time.Second)

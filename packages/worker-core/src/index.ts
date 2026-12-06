@@ -3,7 +3,14 @@ export { handleConsole } from "./console";
 import { stunServers } from "./stun-servers";
 import { drizzle } from "drizzle-orm/d1";
 import { and, eq, gt, inArray } from "drizzle-orm";
-import { APIError, PROTOCOL, routes, type Device } from "@reignhub/protocol";
+import {
+  APIError,
+  PROTOCOL,
+  routes,
+  type Device,
+  type Role,
+  type Decision,
+} from "@reignhub/protocol";
 import { devices, grants, pairings, type DeviceRow } from "./schema";
 import { enrollNodes } from "./external-relay";
 import { issueGrant, hash, id, random, serviceIdentity, un64 } from "./crypto";
@@ -12,6 +19,45 @@ export * from "./schema";
 export * from "./types";
 export { issueGrant, serviceIdentity, hash, id, random } from "./crypto";
 export { ReignHubRoom, RelayRoom } from "./room";
+export async function routePlan(
+  env: CoreEnv,
+  policy: Policy,
+  hostID: string,
+  deviceID: string,
+  role: Role,
+  decision: Decision,
+) {
+  // Managed, metered entitlements remain subject to their live policy.
+  const durable = policy.deployment === "self-hosted";
+  const signed = await issueGrant(
+    env,
+    hostID,
+    deviceID,
+    role,
+    decision,
+    durable ? "private" : "managed",
+    durable ? undefined : policy.relayUsageUrl?.(env),
+  );
+  const identity = await serviceIdentity(env);
+  const nodes = decision.limits.allowRelay
+    ? await enrollNodes(
+        env,
+        identity.serviceId,
+        durable ? "" : identity.public,
+        hostID,
+        deviceID,
+        role,
+        signed.ticket,
+        decision.limits.relayNodes,
+      )
+    : [];
+  return {
+    grant: signed.ticket,
+    expires: signed.expires,
+    node: nodes[0],
+    alternates: nodes.length > 1 ? nodes.slice(1) : undefined,
+  };
+}
 export function json(value: unknown, status = 200): Response {
   return Response.json(value, {
     status,
@@ -330,36 +376,9 @@ export async function handleCore(
               "connect",
               role,
             );
-            // Managed, metered entitlements remain subject to their live policy.
-            const durable = policy.deployment === "self-hosted";
-            const signed = await issueGrant(
-              env,
-              hostID,
-              device.id,
-              role,
-              decision,
-              durable ? "private" : "managed",
-              durable ? undefined : policy.relayUsageUrl?.(env),
+            result = json(
+              await routePlan(env, policy, hostID, device.id, role, decision),
             );
-            const identity = await serviceIdentity(env);
-            const nodes = decision.limits.allowRelay
-              ? await enrollNodes(
-                  env,
-                  identity.serviceId,
-                  durable ? "" : identity.public,
-                  hostID,
-                  device.id,
-                  role,
-                  signed.ticket,
-                  decision.limits.relayNodes,
-                )
-              : [];
-            result = json({
-              grant: signed.ticket,
-              expires: signed.expires,
-              node: nodes[0],
-              alternates: nodes.length > 1 ? nodes.slice(1) : undefined,
-            });
             result.headers.set("Cache-Control", "no-store");
             break;
           }
@@ -543,6 +562,15 @@ export async function handleCore(
               .get();
             if (!entry)
               throw new APIError("PAIRING_EXPIRED", "配对申请已过期", 404);
+            // A committed pairing may outlive its first directory hint. Recover from
+            // the waiting controller's result reads while an idle host is asleep.
+            const remaining = entry.expires - now;
+            if (
+              entry.state === "pending" &&
+              remaining <= 105 &&
+              remaining % 30 < 3
+            )
+              await notifyDirectory(env, entry.host);
             result = json(entry);
             break;
           }

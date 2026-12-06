@@ -19,10 +19,12 @@ import (
 const projectDraftProvider = "reignhub-draft"
 
 type projectDraft struct {
-	ID, Target, Agent, Path, Model, Effort string
-	ProjectKey, ProjectName                string
-	CreatedAt                              int64
-	Creating                               bool
+	ID, Target, Agent, Path, Model, Effort           string
+	ProjectKey, ProjectName, ProjectID, ProjectAgent string
+	ProjectRoots                                     []string
+	NativeProjects                                   map[string]string `json:",omitempty"`
+	CreatedAt                                        int64
+	Creating                                         bool
 }
 
 func (d *projectDraft) key() string { return d.Target + "|" + projectDraftProvider + "|" + d.ID }
@@ -67,8 +69,27 @@ func (s *State) saveProjectDrafts() bool {
 	}
 	return true
 }
+func (d *projectDraft) nativeProjectID() string {
+	if len(d.NativeProjects) > 0 {
+		return d.NativeProjects[d.Agent]
+	}
+	if d.ProjectAgent == d.Agent {
+		return d.ProjectID
+	}
+	return ""
+}
+
 func (s *State) draftSummary(d *projectDraft) Object {
-	return Object{"deviceId": d.Target, "providerId": projectDraftProvider, "id": d.ID, "title": locales.For(s.cx).NewSession(), "cwd": d.Path, "createdAt": d.CreatedAt, "projectKey": d.ProjectKey, "project": Object{"name": d.ProjectName}}
+	row := Object{"deviceId": d.Target, "providerId": projectDraftProvider, "id": d.ID, "title": locales.For(s.cx).NewSession(), "cwd": d.Path, "createdAt": d.CreatedAt, "projectKey": d.ProjectKey, "project": Object{"name": d.ProjectName}}
+	if d.ProjectID != "" || len(d.NativeProjects) > 0 {
+		if id := d.nativeProjectID(); id != "" {
+			row["projectAssigned"], row["draftAgent"] = true, d.Agent
+			row["project"] = Object{"id": id, "name": d.ProjectName, "roots": d.ProjectRoots}
+		} else {
+			delete(row, "project")
+		}
+	}
+	return row
 }
 func (s *State) appendProjectDrafts(rows []Object) []Object {
 	for _, id := range slices.Sorted(maps.Keys(s.projectDrafts)) {
@@ -79,13 +100,17 @@ func (s *State) appendProjectDrafts(rows []Object) []Object {
 	}
 	return rows
 }
-func (s *State) newProjectDraft(loc projectLocation) Object {
+func (s *State) newProjectDraft(loc projectLocation, roots ...string) Object {
 	d := &projectDraft{ID: device.Random(), Target: loc.Target, Agent: loc.Provider, Path: loc.Path, CreatedAt: time.Now().UnixMilli()}
-	d.ProjectName = loc.Title
-	for _, row := range s.workspace(loc.Target).sessions {
-		if str(row, "projectKey") != "" && projectDirectory(row).Key == projectPath(loc.Path) {
-			d.ProjectKey = str(row, "projectKey")
-			break
+	d.ProjectName, d.ProjectKey = loc.Title, loc.RepositoryKey
+	d.ProjectRoots = roots
+	d.NativeProjects = loc.NativeProjects
+	if d.ProjectKey == "" {
+		for _, row := range s.workspace(loc.Target).sessions {
+			if str(row, "projectKey") != "" && projectDirectory(row).Key == projectPath(loc.Path) {
+				d.ProjectKey = str(row, "projectKey")
+				break
+			}
 		}
 	}
 	s.projectDrafts[d.ID] = d
@@ -105,7 +130,12 @@ func (s *State) selectProjectAgent(d *projectDraft, agent string) {
 	}
 	d.Agent, d.Model, d.Effort = agent, "", ""
 	s.model, s.modelBase, s.models, s.composerControls = "", "", nil, nil
+	s.composerControlsResolved = false
 	s.saveProjectDrafts()
+	if d.ProjectID != "" || len(d.NativeProjects) > 0 {
+		s.selected = s.draftSummary(d)
+	}
+	s.publishWorkspaces()
 	s.catalogueVersion++
 	s.startSessionWatch()
 	for _, u := range s.uploads {
@@ -146,6 +176,7 @@ func (s *State) loadProjectModels(d *projectDraft) {
 }
 func (s *State) updateProjectEffort(d *projectDraft) {
 	s.composerControls = nil
+	s.composerControlsResolved = true
 	s.composerControlsModel = s.model
 	for _, m := range s.models {
 		if str(m, "id") != s.model {
@@ -177,16 +208,20 @@ func (s *State) bindProjectDraft(d *projectDraft) {
 	}
 	s.pendingSends[d.key()] = "prepare"
 	first := draftState{Text: s.draft.GetUntracked(), Model: s.model, Uploads: slices.Clone(s.uploads)}
-	target, agent, path, model := d.Target, d.Agent, d.Path, d.Model
+	target, agent := d.Target, d.Agent
+	options := Object{"cwd": d.Path, "model": d.Model}
+	if id := d.nativeProjectID(); id != "" {
+		options["projectId"] = id
+	}
 	s.runActionResult(s.ctx, "bind:"+d.key(), true, func(ctx context.Context) (any, error) {
-		return rpc(ctx, s.api, target, agent, "", "create", Object{"options": Object{"cwd": path, "model": model}})
+		return rpc(ctx, s.api, target, agent, "", "create", Object{"options": options})
 	}, func(v any, err error) {
 		delete(s.pendingSends, d.key())
 		if s.projectDrafts[d.ID] != d {
 			return
 		}
 		session := copyObject(object(v))
-		if err != nil || str(session, "providerId") != agent || str(session, "id") == "" {
+		if err != nil || str(session, "providerId") != agent || str(session, "id") == "" || str(options, "projectId") != "" && assignedProjectID(session) != str(options, "projectId") {
 			unknown := err == nil || control.OutcomeUnknown(err) || transportError(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 			d.Creating = unknown
 			s.saveProjectDrafts()
@@ -229,7 +264,13 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 		}
 		s.firstCodexTurns[key] = true
 	}
-	oldIdentity := sessionIdentity(s.draftSummary(d))
+	draft := s.draftSummary(d)
+	for i, route := range s.navigation.routes {
+		if sameDestination(route.session, draft) {
+			s.navigation.routes[i].session = session
+		}
+	}
+	oldIdentity := sessionIdentity(draft)
 	if rank := s.pinned[oldIdentity]; rank != 0 {
 		delete(s.pinned, oldIdentity)
 		s.pinned[sessionIdentity(session)] = rank
@@ -345,5 +386,5 @@ func (s *State) sendFirstMessage(session Object, first draftState) {
 		}
 		s.writeSnapshot(target, agent, id, Object{"_deliveryOnly": true, "localMessages": s.outgoing[key]})
 	}
-	s.submitToSession(session, target, "send", extra, m)
+	s.submitToSession(session, target, "send", extra, m, nil)
 }

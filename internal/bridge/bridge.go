@@ -132,6 +132,7 @@ func CallContext(parent context.Context, raw string) string {
 	}
 	var p struct {
 		Service, Code, Public, Password, Name, ID, Provider, Email, OTP string
+		IDs                                                             []string
 		RelayOnly, Automatic                                            bool
 	}
 	if len(in.Params) > 0 {
@@ -168,14 +169,14 @@ func CallContext(parent context.Context, raw string) string {
 		case "client.assetCache.clear":
 			e = h.Assets.Clear(in.Target)
 		}
-	case "client.account.start", "client.account.poll", "client.account.password", "client.account.send", "client.account.verify", "client.account.status", "client.account.devices":
+	case "client.account.start", "client.account.poll", "client.account.password", "client.account.send", "client.account.verify", "client.account.status", "client.account.watch", "client.account.devices", "client.account.logout":
 		out, e = h.Account(ctx, p.Service, p.Name, strings.TrimPrefix(in.Method, "client.account."), device.AccountRequest{Email: p.Email, OTP: p.OTP, Password: p.Password, ID: p.ID, Provider: p.Provider})
 	case "client.list":
 		out, e = h.List()
 	case "client.checkConnection":
 		h.CheckPaths(in.Target)
 	case "client.presence":
-		out, e = h.Presence(ctx)
+		out, e = h.Presence(ctx, p.IDs...)
 	case "client.connect":
 		_, e = h.Connect(ctx, p.Service, p.Code, p.Public, p.Password, p.Name, p.RelayOnly)
 		if e == nil {
@@ -262,10 +263,10 @@ func CallContext(parent context.Context, raw string) string {
 			e = embedded.Call(ctx, r, &out)
 		}
 	}
-	if e == nil && (in.Method == "client.account.devices" || in.Method == "host.account.devices") {
-		dir, _ := out.(map[string]any)
+	dir, _ := out.(map[string]any)
+	if e == nil && (in.Method == "client.account.devices" || in.Method == "host.account.devices" || (in.Method == "client.account.status" || in.Method == "host.account.status") && dir["devices"] != nil) {
 		origin := p.Service
-		if in.Method == "host.account.devices" {
+		if strings.HasPrefix(in.Method, "host.account.") {
 			origin, _ = dir["service"].(string)
 		}
 		self, _ := dir["self"].(string)

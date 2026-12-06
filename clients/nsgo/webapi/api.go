@@ -77,6 +77,10 @@ func (a *API) list() (any, error) {
 		r := clone(d)
 		delete(r, "key")
 		delete(r, "routes")
+		var routes relay.Routes
+		if raw, err := json.Marshal(d["routes"]); err == nil && json.Unmarshal(raw, &routes) == nil {
+			r["relayNodes"] = routes.DiagnosticNodes(nil)
+		}
 		c := a.clients[str(d, "id")]
 		r["path"] = "离线"
 		r["connected"] = false
@@ -106,7 +110,9 @@ func (a *API) loadIdentity(ctx context.Context, service, name string) (Object, e
 	if v != nil {
 		i := clone(obj(v))
 		if name != "" && name != str(i, "name") {
-			if _, e = post(ctx, service, str(i, "token"), "/p2p/v2/devices/profile", Object{"name": name}); e != nil {
+			_, e = post(ctx, service, str(i, "token"), "/p2p/v2/devices/profile", Object{"name": name})
+			device.ReportService(ctx, e)
+			if e != nil {
 				return nil, e
 			}
 			i["name"] = name
@@ -130,6 +136,7 @@ func (a *API) loadIdentity(ctx context.Context, service, name string) (Object, e
 	}
 	pub := hex.EncodeToString(k.PublicKey().Bytes())
 	r, e := post(ctx, service, "", "/p2p/v2/devices/register", Object{"name": name, "public": pub, "isHost": false})
+	device.ReportService(ctx, e)
 	if e != nil {
 		return nil, e
 	}
@@ -183,6 +190,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 			}
 		}
 		r, e = post(ctx, service, token, "/p2p/v2/devices/resolve", Object{"connectionId": p["code"], "accountAccess": accountAccess})
+		device.ReportLookup(ctx, e, r["online"] == true)
 		if e != nil {
 			return nil, e
 		}
@@ -259,6 +267,11 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		if _, e = post(ctx, service, token, "/p2p/v2/pairings/request", Object{"id": request, "host": d["id"], "envelope": envelope}); e != nil {
 			return nil, e
 		}
+		message := "请在被控电脑的 ReignHub 中允许此次连接"
+		if p["password"] != "" && p["password"] != nil {
+			message = "正在等待被控电脑验证访问密码"
+		}
+		connectivity.Report(ctx, "approval", message, connectivity.ApprovalTimeout)
 		approvalCtx, stopApproval := context.WithTimeout(ctx, connectivity.ApprovalTimeout)
 		defer stopApproval()
 		var result Object
@@ -327,41 +340,43 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		}
 		return fresh, err
 	}
-	pairing := browserclient.Pairing{Relay: strings.Replace(service, "http", "ws", 1), Host: hostID, Key: str(s, "key"), Token: token, RelayOnly: p["relayOnly"] == true}
-	if !pairing.RelayOnly {
-		entry, _ := a.store.Get("network:" + service)
-		policy := obj(obj(entry)["policy"])
-		pairing.ICE = browserclient.STUN(policy)
-		if num(obj(entry), "at") < time.Now().Add(-10*time.Minute).Unix() {
-			ready := make(chan struct{})
-			var refreshed []string
-			// Start discovery alongside dialing. A cold ICE attempt waits briefly for
-			// local STUN settings; independent relay connections never wait for HTTP.
-			go func() {
-				defer close(ready)
-				next, err := post(ctx, service, "", "/p2p/v2/config", Object{})
-				if err == nil {
-					refreshed = browserclient.STUN(next)
-					_ = a.store.Put("network:"+service, Object{"policy": next, "at": time.Now().Unix()})
-				}
-			}()
-			fallback := pairing.ICE
-			pairing.ICEServers = func(setup context.Context) []string {
-				timer := time.NewTimer(time.Second)
-				defer timer.Stop()
-				select {
-				case <-ready:
-					if refreshed != nil {
-						return refreshed
+	c, relayOnly, e := connectivity.DialRoutes(ctx, p["relayOnly"] == true, func(ctx context.Context, relayOnly bool) (*browserclient.Client, error) {
+		pairing := browserclient.Pairing{Relay: strings.Replace(service, "http", "ws", 1), Host: hostID, Key: str(s, "key"), Token: token, RelayOnly: relayOnly}
+		if !pairing.RelayOnly {
+			entry, _ := a.store.Get("network:" + service)
+			policy := obj(obj(entry)["policy"])
+			pairing.ICE = browserclient.STUN(policy)
+			if num(obj(entry), "at") < time.Now().Add(-10*time.Minute).Unix() {
+				ready := make(chan struct{})
+				var refreshed []string
+				// Start discovery alongside dialing. A cold ICE attempt waits briefly for
+				// local STUN settings; independent relay connections never wait for HTTP.
+				go func() {
+					defer close(ready)
+					next, err := post(ctx, service, "", "/p2p/v2/config", Object{})
+					if err == nil {
+						refreshed = browserclient.STUN(next)
+						_ = a.store.Put("network:"+service, Object{"policy": next, "at": time.Now().Unix()})
 					}
-				case <-timer.C:
-				case <-setup.Done():
+				}()
+				fallback := pairing.ICE
+				pairing.ICEServers = func(setup context.Context) []string {
+					timer := time.NewTimer(time.Second)
+					defer timer.Stop()
+					select {
+					case <-ready:
+						if refreshed != nil {
+							return refreshed
+						}
+					case <-timer.C:
+					case <-setup.Done():
+					}
+					return fallback
 				}
-				return fallback
 			}
 		}
-	}
-	c, e := browserclient.ConnectRoutes(ctx, pairing, deviceID, routes, fetch)
+		return browserclient.ConnectRoutes(ctx, pairing, deviceID, routes, fetch)
+	}, (*browserclient.Client).Close)
 	if e != nil {
 		return nil, e
 	}
@@ -375,7 +390,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		s["platform"] = platform
 	}
 	s["name"], s["connectionId"] = d["name"], d["connectionId"]
-	s["relayOnly"] = p["relayOnly"] == true
+	s["relayOnly"] = relayOnly
 	s["reconnectDisabled"] = false
 	e = a.store.SaveEnvironment(ctx, s)
 	published = e == nil
@@ -406,18 +421,13 @@ func (a *API) client(id string) *browserclient.Client {
 }
 func (a *API) Call(ctx context.Context, method string, p Object, target string, command Object) (any, error) {
 	if strings.HasPrefix(method, "client.account.") {
-		paths := map[string]string{"start": "/api/account/device-login/start", "poll": "/api/account/device-login/poll", "status": "/api/account/device-status", "devices": "/api/account/device-list"}
-		path, ok := paths[strings.TrimPrefix(method, "client.account.")]
-		if !ok {
-			return nil, errors.New("无效账号操作")
-		}
 		service := strings.TrimRight(str(p, "service"), "/")
 		i, err := a.loadIdentity(ctx, service, str(p, "name"))
 		if err != nil {
 			return nil, err
 		}
-		result, err := post(ctx, service, str(i, "token"), path, Object{"id": p["id"]})
-		if err == nil && method == "client.account.devices" {
+		result, err := device.AccountAction(ctx, service, str(i, "token"), strings.TrimPrefix(method, "client.account."), device.AccountRequest{ID: str(p, "id")})
+		if err == nil && (method == "client.account.devices" || method == "client.account.status" && result["devices"] != nil) {
 			return device.AccountDirectory(ctx, result, service, "", a.store.Route)
 		}
 		return result, err
@@ -445,13 +455,29 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 			return nil, err
 		}
 		targets := []device.PresenceTarget{}
+		ids := map[string]bool{}
+		switch values := p["ids"].(type) {
+		case []string:
+			for _, id := range values {
+				ids[id] = true
+			}
+		case []any:
+			for _, v := range values {
+				if id, ok := v.(string); ok {
+					ids[id] = true
+				}
+			}
+		}
 		for _, s := range saved {
+			if len(ids) > 0 && !ids[str(s, "id")] {
+				continue
+			}
 			identity, _ := a.store.LoadIdentity(ctx, str(s, "service"))
 			targets = append(targets, device.PresenceTarget{ID: str(s, "id"), Service: str(s, "service"), Host: str(s, "host"), Token: str(obj(identity), "token")})
 		}
 		out := []Object{}
 		for _, status := range device.Presence(ctx, targets) {
-			item := Object{"id": status.ID, "host": status.Host, "name": status.Name, "checkedAt": status.CheckedAt, "online": nil}
+			item := Object{"id": status.ID, "host": status.Host, "name": status.Name, "checkedAt": status.CheckedAt, "serviceCheckedAt": status.ServiceCheckedAt, "serviceState": status.ServiceState, "online": nil}
 			if status.Online != nil {
 				item["online"] = *status.Online
 			}
@@ -476,12 +502,14 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 				if s["reconnectDisabled"] == true || str(s, "key") == "" || (num(s, "expires") > 0 && num(s, "expires") <= time.Now().Unix()) {
 					return nil, errors.New("自动重连已停止或授权已过期，请手动连接")
 				}
-				if old := a.client(str(s, "id")); old != nil {
+				old := a.client(str(s, "id"))
+				savedMode := s["relayOnly"] == true
+				if old != nil && connectivity.RequestedRelayOnly(ctx, savedMode) == savedMode {
 					connectivity.Report(ctx, "resume", "正在恢复原有连接", connectivity.StageTimeout)
 					probe, stop := context.WithTimeout(ctx, connectivity.ResumeTimeout)
 					err := old.Resume(probe)
 					stop()
-					if err == nil {
+					if err == nil && connectivity.RequestedRelayOnly(ctx, savedMode) == savedMode {
 						info := device.ClientInfoFrom(ctx)
 						if info.Name != "" {
 							publishClientInfo(old, info)
@@ -491,6 +519,8 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
+				}
+				if old != nil {
 					old.Close()
 				}
 				params := Object{"service": service, "code": s["connectionId"], "public": s["public"], "relayOnly": s["relayOnly"], "reconnectOnly": true, "cached": s}

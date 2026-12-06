@@ -17,33 +17,50 @@ import (
 )
 
 func isMissing(err error) bool { return errors.Is(err, sql.ErrNoRows) }
+func userAgentBinDirs() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return nil
+	}
+	return []string{filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"), filepath.Join(home, ".bun", "bin"), filepath.Join(home, "bin")}
+}
+
 func resolveExecutable(command string) (string, error) {
 	if command == "" {
 		return "", errors.New("请配置 Agent 可执行程序")
+	}
+	if !strings.ContainsAny(command, "/\\") {
+		if path := executableIn(loginShellDirs(), command); path != "" {
+			return path, nil
+		}
 	}
 	if path, err := exec.LookPath(command); err == nil {
 		return path, nil
 	}
 	if !strings.ContainsAny(command, "/\\") {
-		home, _ := os.UserHomeDir()
-		for _, dir := range []string{filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"), filepath.Join(home, ".bun", "bin"), "/opt/homebrew/bin", "/usr/local/bin"} {
-			if path, err := exec.LookPath(filepath.Join(dir, command)); err == nil {
-				return path, nil
-			}
+		if path := executableIn(agentInstallDirs(), command); path != "" {
+			return path, nil
 		}
 	}
 	return "", fmt.Errorf("未找到可执行程序 %s", command)
 }
 
+func executableIn(dirs []string, command string) string {
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, command)); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
 func resolveAgentExecutable(def config.Agent) (string, error) {
 	if search, ok := def.Env["PATH"]; ok && !strings.ContainsAny(def.Command, "/\\") {
-		for _, dir := range filepath.SplitList(search) {
-			if dir == "" {
-				continue
-			}
-			if path, err := exec.LookPath(filepath.Join(dir, def.Command)); err == nil {
-				return path, nil
-			}
+		if path := executableIn(filepath.SplitList(search), def.Command); path != "" {
+			return path, nil
 		}
 		return "", fmt.Errorf("在配置的 PATH 中未找到 %s", def.Command)
 	}
@@ -60,24 +77,11 @@ type process struct {
 }
 
 func spawn(parent context.Context, def config.Agent, extra []string, cwd string) (*process, error) {
-	path, err := resolveAgentExecutable(def)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateExecutable(path); err != nil {
-		return nil, err
-	}
 	life, cancel := context.WithCancel(parent)
-	cmd := exec.CommandContext(life, path, append(append([]string{}, def.Args...), extra...)...)
-	isolateProcess(cmd)
-	cmd.Dir = cwd
-	cmd.Env = os.Environ()
-	for key, value := range def.Env {
-		if strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
-			cancel()
-			return nil, errors.New("Agent 环境配置无效")
-		}
-		cmd.Env = append(cmd.Env, key+"="+value)
+	cmd, err := agentCommand(life, def, extra, cwd)
+	if err != nil {
+		cancel()
+		return nil, err
 	}
 	// stderr never shares the JSON-RPC channel and is not retained without a
 	// bound or exposed through the provider status (it can contain credentials).
@@ -123,9 +127,41 @@ func (p *Provider) newRuntime(ctx context.Context, id string) (runtimeAgent, err
 	switch p.def.Protocol {
 	case "acp":
 		return newACP(ctx, p, id)
+	case "zcode":
+		rt, err := newZCode(ctx, p, id)
+		if err != nil {
+			return nil, err
+		}
+		return rt, nil
 	case "pi":
-		return newPi(ctx, p, id)
+		return newPi(ctx, p, id, false)
 	default:
 		return nil, fmt.Errorf("不支持的 Agent 协议 %q", p.def.Protocol)
 	}
+}
+
+func agentCommand(life context.Context, def config.Agent, extra []string, cwd string) (*exec.Cmd, error) {
+	if _, explicit := def.Env["PATH"]; !explicit {
+		if err := waitForLoginPath(life); err != nil {
+			return nil, err
+		}
+	}
+	path, err := resolveAgentExecutable(def)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateExecutable(path); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(life, path, append(append([]string{}, def.Args...), extra...)...)
+	isolateProcess(cmd)
+	cmd.Dir = cwd
+	cmd.Env = agentEnvironment()
+	for key, value := range def.Env {
+		if strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
+			return nil, errors.New("Agent 环境配置无效")
+		}
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	return cmd, nil
 }

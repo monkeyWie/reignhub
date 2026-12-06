@@ -8,20 +8,49 @@ import (
 )
 
 // Filters are temporary view state. An empty dimension includes everything;
-// choices within it are ORed, while the two dimensions are ANDed.
+// choices within it are ORed, while dimensions are ANDed.
 type sessionFilters struct {
-	Devices, Agents map[string]bool
+	Devices, Agents, Projects map[string]bool
 }
 
 func (f sessionFilters) matches(device, agent string) bool {
 	return (len(f.Devices) == 0 || f.Devices[device]) && (len(f.Agents) == 0 || f.Agents[agent])
 }
 
-func (f sessionFilters) count() int { return len(f.Devices) + len(f.Agents) }
+func (f sessionFilters) count() int { return len(f.Devices) + len(f.Agents) + len(f.Projects) }
+
+func assignedProjectID(ss Object) string {
+	if flag(ss, "projectAssigned") {
+		return str(object(ss["project"]), "id")
+	}
+	return ""
+}
+
+// Only an explicit project spanning distinct host directories needs its own group.
+func hasMultipleProjectRoots(ss Object) bool {
+	first := ""
+	for _, root := range projectRoots(ss) {
+		path := projectPath(root)
+		if path == "" {
+			continue
+		}
+		if first != "" && first != path {
+			return true
+		}
+		first = path
+	}
+	return false
+}
 
 func sessionProjectKey(ss Object) string {
 	identity := []string{"repository", str(ss, "projectKey")}
-	if identity[1] == "" {
+	if id := assignedProjectID(ss); id != "" && hasMultipleProjectRoots(ss) {
+		agent := str(ss, "providerId")
+		if agent == projectDraftProvider {
+			agent = str(ss, "draftAgent")
+		}
+		identity = []string{"native", str(ss, "deviceId"), agent, id}
+	} else if identity[1] == "" {
 		identity = []string{"directory", str(ss, "deviceId"), projectDirectory(ss).Key}
 	}
 	b, _ := json.Marshal(identity)
@@ -39,6 +68,7 @@ func (s *State) sessionsMatching(f sessionFilters) []Object {
 			continue
 		}
 		if f.matches(str(ss, "deviceId"), s.sessionAgent(ss)) &&
+			(len(f.Projects) == 0 || f.Projects[sessionProjectKey(ss)]) &&
 			(query == "" || strings.Contains(strings.ToLower(str(ss, "title")), query)) {
 			filtered = append(filtered, ss)
 		}

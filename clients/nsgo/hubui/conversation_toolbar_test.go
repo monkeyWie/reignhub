@@ -28,7 +28,7 @@ func TestConversationToolbarDetailsPreserveWorkspace(t *testing.T) {
 	if app.Exists("id:connection-status-local") {
 		t.Fatal("local conversation exposes a remote connection indicator")
 	}
-	for _, id := range []string{"conversation-title-control", "conversation-toolbar-actions", "attachment-cache"} {
+	for _, id := range []string{"conversation-title-control", "conversation-toolbar-actions", "ports"} {
 		if app.Find("id:"+id).Props.WindowDrag != core.WindowDragOff {
 			t.Fatal("toolbar control can drag the window", id)
 		}
@@ -57,9 +57,10 @@ func TestConversationToolbarDetailsPreserveWorkspace(t *testing.T) {
 	sidebarMenuAction(app, "theme-toggle")
 	app.Press("id:conversation-details")
 	app.Screenshot("conversation-details-dark")
-	app.Press("id:attachment-cache")
-	app.Find("id:dialog-clear-cache")
-	app.Press("id:dialog-clear-cache-close")
+	if app.Exists("id:attachment-cache") {
+		t.Fatal("device cache is in the conversation toolbar")
+	}
+	app.Press("id:conversation-details")
 	if app.Find("id:chat-input").ID != input || app.Find("id:chat-input").Text != "Keep the draft while inspecting details" {
 		t.Fatal("toolbar action reset the editor")
 	}
@@ -110,6 +111,6 @@ func TestConversationToolbarDetailsPreserveWorkspace(t *testing.T) {
 		t.Fatal("compact local conversation retained a remote connection indicator")
 	}
 	app.Press("id:conversation-more")
-	app.Find("id:attachment-cache")
+	app.Find("id:downloads")
 	app.Screenshot("conversation-toolbar-local-compact")
 }

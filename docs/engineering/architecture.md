@@ -59,10 +59,12 @@ a draft on visibility changes. Existing bounded read/retry policies still apply
 in the background. Quitting the application cancels its owned work; visibility
 does not keep the screen awake or override OS background limits.
 
-The controller verifies an in-use data path even when it is the only route.
-Two consecutive unanswered peer checks trigger selection of a healthy standby.
-If none responds, the controller reports the connection loss and starts eligible
-automatic recovery. Android network changes, returning to the foreground and
+The controller serves requests on the first verified path and compares alternatives
+for 30 seconds from that first selection. It then keeps the selected path and
+closes other verified peers once their outstanding requests finish. Active use
+or a connectivity hint checks the selected peer. Two consecutive unanswered
+checks withdraw it. Eligible devices then reconnect with a fresh selection window.
+Android network changes, returning to the foreground and
 editing a draft while session write access is unconfirmed can request an early
 check. Repeated hints are coalesced per device. Retry delays apply after a failed
 reconnect and clear on a successful handshake.
@@ -144,7 +146,7 @@ Normalize vendor data into `Session`, `Turn`, `Item`, `Approval` and implemented
 The host supplies `projectDir`, optional opaque `projectKey`, actual execution directory `cwd`, and creation/update timestamps in Unix milliseconds. Separate `recencyAt` records
 the latest user submission or successful reply completion; metadata and streaming
 updates must not advance it. Missing timing stays unknown. The same boundary
-metadata travels in session summaries, turns and turn events. Controllers group matching repository project keys across devices, falling back to device plus `projectDir || cwd`. Names and vendor project IDs are not directory identity. A controller must not inspect its own filesystem to infer a remote project. Explicit project roots and worktree resolution follow the [Provider reference](../platform/agent-providers.md).
+metadata travels in session summaries, turns and turn events. Controllers give explicitly assigned multi-root projects a device- and Provider-scoped native group. Other sessions group by matching repository project keys across devices, falling back to device plus `projectDir || cwd`. A controller must not inspect its own filesystem to infer a remote project. Explicit project roots and worktree resolution follow the [Provider reference](../platform/agent-providers.md).
 
 Document vendor-specific discovery, ownership transfer, local protocols and backend selection beside the relevant Provider code.
 

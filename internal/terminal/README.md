@@ -4,8 +4,7 @@
 an `io.ReadWriteCloser`. Neither depends on NSGo. Desktop composition injects
 the official NSGo engine from `clients/nsgo/terminalengine` through the native
 bridge and embedded runtime. The root service alone does not advertise terminal
-support. Web and iOS use the NSGo terminal view with the same remote connection to a
-paired desktop. Android requires upstream terminal renderer support.
+support. Web, iOS and Android arm64 (API 29 or later) use the NSGo terminal view with the same remote connection to a paired desktop.
 
 ## Ownership and lifetime
 

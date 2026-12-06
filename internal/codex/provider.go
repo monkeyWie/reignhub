@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/monkeyWie/reignhub/internal/workspace"
 	"github.com/monkeyWie/reignhub/pkg/appdb"
 	"os"
 	"path/filepath"
@@ -104,7 +105,7 @@ func (p *Provider) Status(ctx context.Context) provider.Status {
 	p.mu.Lock()
 	c, b, last, endpoint := p.client, p.ipc, p.lastError, p.endpoint
 	p.mu.Unlock()
-	s := provider.Status{ID: "codex-app", Name: "Codex", State: "unavailable", Installed: app != "" || cli != "", Running: len(instances) > 0, InstallPath: app, Instances: instances, LastError: last, Capabilities: provider.Capabilities{ComposerSettings: true, SessionRemoval: "archive", SessionFork: true, ProjectList: true, Streaming: true, History: true, Create: true, Send: true, Steer: true, Interrupt: true, Approvals: true, Desktop: true, ImageInput: true, FileInput: true}}
+	s := provider.Status{ID: "codex-app", Name: "Codex", State: "unavailable", Installed: app != "" || cli != "", Running: len(instances) > 0, InstallPath: app, Instances: instances, LastError: last, Capabilities: provider.Capabilities{ComposerSettings: true, SessionRemoval: "archive", SessionFork: true, ProjectList: true, ProjectCreate: true, Streaming: true, History: true, Create: true, Send: true, Steer: true, Interrupt: true, Approvals: true, Desktop: true, ImageInput: true, FileInput: true}}
 	if appErr != nil {
 		s.LastError = appErr.Error()
 	}
@@ -155,10 +156,13 @@ func (p *Provider) AutoConnect(ctx context.Context) error {
 func (p *Provider) session(t thread) provider.Session {
 	s := t.session()
 	s.Project = p.sessionProject(t)
+	s.ProjectAssigned = s.Project != nil
 	// Keep the existing identity for pins, preferences and attachment scopes.
 	s.ProviderID = "codex-app"
 	if b := p.appBridge(); b != nil {
-		s.CodexOwnerUnreachable = b.ownerUnreachable(t.ID)
+		if b.ownerUnreachable(t.ID) {
+			s.WriteAccess = provider.WriteReadOnly
+		}
 	}
 	return s
 }
@@ -367,6 +371,9 @@ func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.
 			}
 		}
 		p.attachments(ctx, id, metadata.Thread.Cwd, &normalized, attachmentItems)
+		if anchor == nil || !anchor.SplitTurn || anchor.Turn != normalized.ID {
+			p.appendTurnDiff(id, &normalized)
+		}
 		out.Turns = append(out.Turns, normalized)
 		out.Session.RecencyAt = max(out.Session.RecencyAt, provider.ConversationRecency([]provider.Turn{normalized}))
 		progress := out
@@ -408,10 +415,7 @@ func normalizeTurn(raw json.RawMessage) provider.Turn {
 			Content, Input                json.RawMessage
 			RestoreMessage                struct{ CreatedAt *int64 }
 			Summary                       []string
-			Changes                       []struct {
-				Path, Diff string
-				Kind       json.RawMessage
-			}
+			Changes                       []nativeFileChange
 		}
 		if json.Unmarshal(raw, &i) != nil {
 			continue
@@ -468,6 +472,9 @@ func normalizeTurn(raw json.RawMessage) provider.Turn {
 			item.Status = i.Status
 			item.DurationMS = i.DurationMS
 			item.Activities = toolActivities(raw)
+			if i.Type == "fileChange" {
+				item.FileChanges = codexFileChanges(i.Changes)
+			}
 		}
 		// Keep recorded message times; turn boundaries are an explicit fallback
 		// for older history without item timestamps, never the sync clock.
@@ -505,6 +512,34 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	if err := selection.apply(params); err != nil {
 		return provider.Session{}, err
 	}
+	if o.ProjectID != "" {
+		var out struct{ Project codexProject }
+		if err := p.call(ctx, "project/read", map[string]string{"projectId": o.ProjectID}, &out); err != nil {
+			return provider.Session{}, err
+		}
+		project := out.Project
+		roots := make([]string, 0, len(project.Roots))
+		for _, root := range project.Roots {
+			roots = append(roots, root.Path)
+		}
+		if project.ID != o.ProjectID || len(roots) == 0 {
+			return provider.Session{}, errors.New("所选 Codex 项目或目录已不可用")
+		}
+		cwd := workspace.CanonicalPath(o.CWD)
+		if o.CWD != "" && !slices.ContainsFunc(roots, func(root string) bool { return workspace.CanonicalPath(root) == cwd }) {
+			return provider.Session{}, errors.New("所选目录已不属于这个 Codex 项目")
+		}
+		if o.CWD == "" {
+			params["cwd"] = roots[0]
+		}
+		params["projectId"], params["runtimeWorkspaceRoots"] = project.ID, roots
+		session, err := p.createThread(ctx, params, "")
+		if err != nil {
+			return provider.Session{}, err
+		}
+		session.Project = &provider.Project{ID: project.ID, Name: project.Name, Root: roots[0], Roots: roots}
+		return session, nil
+	}
 	return p.createThread(ctx, params, "")
 }
 
@@ -527,7 +562,8 @@ func (p *Provider) createThread(ctx context.Context, params map[string]any, sour
 		return provider.Session{}, provider.ErrUnavailable
 	}
 	var out struct {
-		Thread thread
+		Thread                thread
+		RuntimeWorkspaceRoots []string
 		codexSettings
 	}
 	var createdRaw json.RawMessage
@@ -539,6 +575,12 @@ func (p *Provider) createThread(ctx context.Context, params map[string]any, sour
 	}
 	if out.Thread.ID == "" || out.Thread.ID == source {
 		return provider.Session{}, serverWriteError(method, errors.New("Codex did not return a new thread ID"))
+	}
+	if id, ok := params["projectId"].(string); ok {
+		roots := params["runtimeWorkspaceRoots"].([]string)
+		if out.Thread.ProjectID != id || !slices.Equal(out.RuntimeWorkspaceRoots, roots) {
+			return provider.Session{}, serverWriteError(method, errors.New("Codex 未确认新会话的项目和工作目录"))
+		}
 	}
 	p.mu.Lock()
 	b := p.ipc

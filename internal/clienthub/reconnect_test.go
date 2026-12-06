@@ -3,6 +3,7 @@ package clienthub
 import (
 	"context"
 	"encoding/json"
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -105,6 +106,22 @@ func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 	}
 	if resolves.Load() != 1 {
 		t.Fatalf("full discovery fallback count: %d", resolves.Load())
+	}
+	modeCtx, mode := connectivity.WithRouteMode(setup, false)
+	for _, forced := range []bool{false, true} {
+		mode.Set(forced)
+		previous := h.connections[id]
+		changed, err := h.Reconnect(modeCtx, id)
+		if err != nil || changed.RelayOnly != forced || h.connections[id] == previous {
+			t.Fatal("switching a live pool", forced, err)
+		}
+		if forced {
+			for _, r := range h.connections[id].Metrics()["routes"].([]map[string]any) {
+				if !strings.HasPrefix(r["path"].(string), "Relay") {
+					t.Fatal("direct route in forced mode", r)
+				}
+			}
+		}
 	}
 	saved.ReconnectDisabled = true
 	if err = h.DB.SaveEnvironment(id, saved); err != nil {

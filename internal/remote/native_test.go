@@ -43,6 +43,18 @@ func TestNativeDirectQUIC(t *testing.T) {
 	if client.Path() != "P2P · QUIC" {
 		t.Fatal(client.Path())
 	}
+	mapping := client.wire.mapping(client.Path())
+	_, hostRoutes := status.LocalSnapshot()
+	if len(hostRoutes) != 1 || mapping.LocalAddress == "" || mapping.PeerAddress == "" || hostRoutes[0]["localAddress"] != mapping.PeerAddress || hostRoutes[0]["peerAddress"] != mapping.LocalAddress {
+		t.Fatalf("host and controller selected pair mismatch: %+v, %+v", mapping, hostRoutes)
+	}
+	sides := map[string]bool{}
+	for _, address := range client.wire.addresses.Snapshot() {
+		sides[address["side"].(string)] = true
+	}
+	if !sides["local"] || !sides["peer"] {
+		t.Fatal("missing gathered or signaled candidates")
+	}
 	var netState control.NetworkStatus
 	if err := client.Call(ctx, control.Request{Method: "network"}, &netState); err != nil || len(netState.Peers) != 1 || netState.Peers[0].Path != "P2P · QUIC" {
 		t.Fatal(netState, err)

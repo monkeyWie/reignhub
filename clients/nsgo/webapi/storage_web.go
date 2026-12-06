@@ -7,13 +7,15 @@ import (
 	"errors"
 	"sync"
 	"syscall/js"
+	"time"
 )
 
 // Store keeps connection metadata, transcript snapshots and bounded attachment
 // caches in IndexedDB. No attachment bytes or credentials go into localStorage.
 type Store struct {
-	mu sync.Mutex
-	db js.Value
+	mu            sync.Mutex
+	db            js.Value
+	downloadSweep time.Time
 }
 
 func request(r js.Value) (js.Value, error) {

@@ -18,6 +18,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type portMapping struct {
@@ -418,7 +419,7 @@ func (s *State) portsDialog(cx *core.Scope) core.Node {
 	if !local {
 		fields = append(fields, entry("local-port", locales.For(s.cx).PortOnController(), localPort))
 	}
-	fields = append(fields, button(cx, "add-port", choose(local, locales.For(s.cx).SharePort(), locales.For(s.cx).ForwardAndOpen()), lucide.Plus, "outline", add))
+	submit := button(cx, "add-port", choose(local, locales.For(s.cx).SharePort(), locales.For(s.cx).ForwardAndOpen()), lucide.Plus, "outline", add)
 	list := core.Dynamic(func(cx *core.Scope) core.Node {
 		s.read()
 		children := []core.Node{}
@@ -468,6 +469,17 @@ func (s *State) portsDialog(cx *core.Scope) core.Node {
 		}
 		return core.View{Style: core.Style{Gap: 6}, Children: children}
 	})
+	title := locales.For(cx).PortsLabel() + " · " + choose(local, locales.For(cx).LocalDevice(), deviceName(s.device()))
+	if ui.Touch(cx) {
+		return modalDialog(cx, ui.Dialog{TestID: "ports-panel", Title: title, Open: func() bool { return true },
+			OnOpenChange: func(open bool, _ base.Reason) {
+				if !open {
+					s.closeDialog()
+				}
+			}, Children: append([]core.Node{list}, fields...), Footer: []core.Node{submit}}, s.closeDialog)
+	}
+	portList := core.Scroll{Style: core.Style{MaxHeight: core.Pt(240)}, Children: []core.Node{list}}
+	fields = append(fields, submit)
 	return base.Dialog{TestID: "ports-panel", Label: locales.For(s.cx).Ports(), Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
 		if !open {
 			s.closeDialog()
@@ -475,5 +487,5 @@ func (s *State) portsDialog(cx *core.Scope) core.Node {
 	},
 		PopupStyle:     core.Style{Width: core.Pt(390), MaxWidth: core.Pct(96), MaxHeight: core.Pct(90), Padding: core.All(14), Gap: 8, CornerRadius: 12},
 		PopupStyleFunc: func() core.Style { return core.Style{Background: palette(cx).elevated} },
-		Children:       append([]core.Node{row(label(cx, locales.For(cx).PortsLabel()+" · "+choose(local, locales.For(cx).LocalDevice(), deviceName(s.device())), 14, false), spacer(), contextualIconButton(cx, "close-ports", locales.For(s.cx).ClosePorts(), lucide.X, s.closeDialog)), core.Scroll{Style: core.Style{MaxHeight: core.Pt(240)}, Children: []core.Node{list}}}, fields...)}
+		Children:       append([]core.Node{row(label(cx, title, 14, false), spacer(), contextualIconButton(cx, "close-ports", locales.For(s.cx).ClosePorts(), lucide.X, s.closeDialog)), portList}, fields...)}
 }

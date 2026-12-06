@@ -72,6 +72,34 @@ func TestFirstUsableRouteDrainsPendingWriteOnUpgrade(t *testing.T) {
 	if c.Path() != "Relay · WebSocket" {
 		t.Fatal("first usable path", c.Path())
 	}
+	metrics := c.Metrics()
+	paths := metrics["paths"].(map[string]any)
+	if paths["P2P · TCP"] != "connecting" || paths["Relay · WebSocket"] != "active" || metrics["signal"] != "connected" {
+		t.Fatal("initial race", metrics)
+	}
+	// The socket is established while the host deliberately holds the handshake.
+	// Its addresses should be available even though only the relay is verified.
+	waitFor(t, func() bool {
+		for _, r := range c.Metrics()["routes"].([]map[string]any) {
+			if r["path"] != "P2P · TCP" || r["state"] != "connecting" || r["via"] != "direct" {
+				continue
+			}
+			local, peer := "", ""
+			candidates, _ := r["candidateAddresses"].([]map[string]any)
+			for _, addr := range candidates {
+				switch addr["side"] {
+				case "local":
+					local, _ = addr["address"].(string)
+				case "peer":
+					peer, _ = addr["address"].(string)
+				}
+			}
+			if local != "" && peer == direct[0].Address {
+				return true
+			}
+		}
+		return false
+	})
 	result := make(chan error, 1)
 	go func() {
 		result <- c.Call(ctx, control.Request{ID: "pending-command", Method: "send", Session: "original-thread", Provider: "test", Text: "continue"}, nil)
@@ -83,6 +111,17 @@ func TestFirstUsableRouteDrainsPendingWriteOnUpgrade(t *testing.T) {
 	}
 	close(hold)
 	waitFor(t, func() bool { return c.Path() == "P2P · TCP" })
+	paths = c.Metrics()["paths"].(map[string]any)
+	if paths["P2P · TCP"] != "active" || paths["Relay · WebSocket"] != "standby" {
+		t.Fatal("upgraded routes", paths)
+	}
+	for _, r := range c.Metrics()["routes"].([]map[string]any) {
+		if r["state"] == "active" || r["state"] == "standby" {
+			if r["endpoint"] == "" || r["latencyMs"] == nil {
+				t.Fatal("missing verified route measurements", r)
+			}
+		}
+	}
 	if err := c.Call(ctx, control.Request{Method: "providers"}, nil); err != nil {
 		t.Fatal(err)
 	}

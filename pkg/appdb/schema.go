@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS download_cache(env TEXT,key TEXT,file TEXT NOT NULL,s
 CREATE INDEX IF NOT EXISTS download_lru ON download_cache(touched);
 CREATE TRIGGER IF NOT EXISTS guard_download BEFORE INSERT ON download_cache WHEN EXISTS(SELECT 1 FROM forgotten WHERE env=NEW.env) BEGIN SELECT RAISE(ABORT,'environment forgotten'); END;
 CREATE TABLE IF NOT EXISTS host_assets(id TEXT PRIMARY KEY,scope TEXT NOT NULL,value BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS host_input_sources(scope TEXT,sha256 TEXT,id TEXT NOT NULL REFERENCES host_assets(id) ON DELETE CASCADE,PRIMARY KEY(scope,sha256)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS host_uploads(id TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS outgoing_messages(env TEXT,provider TEXT,session TEXT,id TEXT,ref TEXT,position INTEGER,value BLOB,PRIMARY KEY(env,provider,session,id,ref)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS outgoing_matches(env TEXT,provider TEXT,session TEXT,id TEXT,ref TEXT,position INTEGER,value BLOB,PRIMARY KEY(env,provider,session,id,ref)) WITHOUT ROWID;

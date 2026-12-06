@@ -57,9 +57,6 @@ func TestSidebarTogglePreservesWorkspace(t *testing.T) {
 	before := globalBounds(app.Find("id:conversation"))
 	toggle := globalBounds(app.Find("id:toggle-sidebar"))
 	directory := globalBounds(app.Find("id:sidebar-container"))
-	if math.Abs(float64(toggle.Origin.X+toggle.Size.Width-directory.Origin.X-directory.Size.Width+12)) > 1 {
-		t.Fatal("toggle is not aligned to the sidebar's right edge", toggle, directory)
-	}
 	if before.Origin.Y != directory.Origin.Y || before.Size.Height != directory.Size.Height {
 		t.Fatal("sidebar and conversation do not share top/bottom edges", before, directory)
 	}
@@ -68,9 +65,10 @@ func TestSidebarTogglePreservesWorkspace(t *testing.T) {
 	}
 	checkHeading := func(toggle core.Bounds) {
 		t.Helper()
-		devices := globalBounds(app.Find("id:remote-devices"))
-		if math.Abs(float64(toggle.Origin.X+toggle.Size.Width/2-devices.Origin.X-devices.Size.Width/2)) > 1 {
-			t.Fatal("title-bar toggle and devices entry are off axis", toggle, devices)
+		back := globalBounds(app.Find("id:navigate-back"))
+		forward := globalBounds(app.Find("id:navigate-forward"))
+		if toggle.Origin.X+toggle.Size.Width > back.Origin.X+1 || back.Origin.X+back.Size.Width > forward.Origin.X+1 || forward.Origin.X+forward.Size.Width > globalBounds(app.Find("id:sidebar-container")).Size.Width {
+			t.Fatal("sidebar and navigation controls overlap or extend outside the sidebar", toggle, back, forward)
 		}
 		if isWeb() {
 			brand := globalBounds(app.Find("id:brand-home"))

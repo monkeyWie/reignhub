@@ -70,6 +70,9 @@ func connectOnce(ctx context.Context, p Pairing, opts Options) (*Client, error) 
 		close(c.done)
 	}()
 	heartbeat := newSocketHeartbeat()
+	if welcome.IdleSignal {
+		heartbeat.skipRenew = func() bool { return true }
+	}
 	go heartbeat.run(w.ctx, ws, true, opts.Progress)
 	if allowRelay && !opts.directOnly {
 		// The pairing RPC's context ends after Connect returns. Optional relay
@@ -165,7 +168,8 @@ func (c *Client) recoveringPath() bool {
 // replaying any command. A brief ICE interruption can heal on this same peer.
 func (c *Client) Resume(ctx context.Context) error {
 	if c.routes != nil {
-		v := c.routes.Use()
+		v, release := c.routes.Acquire()
+		defer release()
 		if v == nil {
 			return errors.New("连接已关闭")
 		}
@@ -260,7 +264,8 @@ func (c *Client) Close() error {
 }
 func (c *Client) Call(ctx context.Context, r control.Request, out any) (callErr error) {
 	if c.routes != nil {
-		v := c.routes.Use()
+		v, release := c.routes.Acquire()
+		defer release()
 		if v == nil {
 			return errors.New("连接已关闭")
 		}
@@ -432,10 +437,14 @@ func (c *Client) remember(key string, entry snapshot) {
 
 func (c *Client) Metrics() map[string]any {
 	if c.routes != nil {
-		if v := c.routes.Active(); v != nil {
-			return v.Metrics()
+		active, result := c.routes.Diagnostics()
+		if active != nil {
+			result["activePath"] = active.Path()
+			for k, v := range active.Metrics() {
+				result[k] = v
+			}
 		}
-		return nil
+		return result
 	}
 	return c.wire.meter.Snapshot()
 }

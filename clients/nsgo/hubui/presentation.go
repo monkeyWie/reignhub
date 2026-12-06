@@ -14,6 +14,7 @@ type Directory struct {
 	Key, Path, Title string
 }
 type Message struct {
+	Changes                 turnChanges
 	ID, Role, Text, Turn    string
 	FailureCode             string
 	Delivery, DeliveryError string
@@ -126,13 +127,19 @@ func presentationItems(turn Object) []Object {
 }
 
 func messages(t Object) []Message {
-	return messagesWithQuestions(t, nil)
+	turns := objects(t["turns"])
+	latest := ""
+	if len(turns) > 0 {
+		latest = str(turns[len(turns)-1], "id")
+	}
+	return messagesWithQuestions(t, nil, latest)
 }
 
-func messagesWithQuestions(t Object, questions map[historyRowID]string) []Message {
+func messagesWithQuestions(t Object, questions map[historyRowID]string, composerTurn string) []Message {
 	out := []Message{}
 	active := str(activeTurn(t), "id")
-	for _, turn := range objects(t["turns"]) {
+	turns := objects(t["turns"])
+	for _, turn := range turns {
 		id := str(turn, "id")
 		live := id != "" && id == active
 		// Only fold explicit process messages after a terminal turn has a
@@ -207,6 +214,11 @@ func messagesWithQuestions(t Object, questions map[historyRowID]string) []Messag
 		flushDetails()
 		if str(turn, "status") == "failed" {
 			out = append(out, Message{ID: "turn-failure:" + id, Role: "turnFailure", Turn: id, FailureCode: str(turn, "failureCode")})
+		}
+		if id != composerTurn {
+			if c := changesForTurn(turn); len(c.files) > 0 {
+				out = append(out, Message{ID: "changes:" + id, Turn: id, Role: "changes", Changes: c})
+			}
 		}
 		if workRow >= 0 && workGroups == 1 && turn["durationMs"] != nil && number(turn, "durationMs") >= 0 {
 			out[workRow].DurationMS = new(number(turn, "durationMs"))
@@ -311,6 +323,10 @@ func historyItemIndex(items []Object, id string) int {
 }
 
 func mergeLatest(old, latest Object) Object {
+	return mergeHistory(old, latest, true)
+}
+
+func mergeHistory(old, latest Object, keepLiveTail bool) Object {
 	out := copyObject(latest)
 	if queue, ok := latest["queue"].(Object); ok && queue != nil {
 		out["queue"] = mergeMessageQueue(object(old["queue"]), queue)
@@ -318,7 +334,7 @@ func mergeLatest(old, latest Object) Object {
 	previous, next := uniqueTurns(objects(old["turns"])), uniqueTurns(objects(latest["turns"]))
 	// A recovered connection can first return its last persisted snapshot.
 	// Preserve the live tail until a newer/final snapshot actually supersedes it.
-	if activeTurn(old) != nil {
+	if keepLiveTail && activeTurn(old) != nil {
 		if len(next) == 0 {
 			out["turns"], out["nextCursor"] = previous, old["nextCursor"]
 			return out
@@ -535,6 +551,9 @@ func applyEvents(source Object, events []Object) (Object, bool) {
 		next := copyObject(old)
 		switch kind {
 		case "item":
+			if incoming := object(e["item"]); str(incoming, "type") == "turnDiff" || str(incoming, "role") == "tool" {
+				delete(next, "fileChanges")
+			}
 			if terminal && str(object(e["item"]), "status") == "inProgress" {
 				continue
 			}

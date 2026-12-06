@@ -8,12 +8,15 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/monkeyWie/reignhub/pkg/codediff"
 )
 
 var ErrUnavailable = errors.New("provider unavailable")
 
 type Capabilities struct {
 	DirectoryBrowse  bool `json:"directoryBrowse,omitempty"`
+	ProjectCreate    bool `json:"projectCreate,omitempty"`
 	ProjectList      bool `json:"projectList,omitempty"`
 	ComposerSettings bool `json:"composerSettings,omitempty"`
 	// Terminal is supplied by the desktop host, independently of the Agent.
@@ -44,22 +47,23 @@ type Instance struct {
 }
 
 type Status struct {
-	ID             string       `json:"id"`
-	Name           string       `json:"name"`
-	State          string       `json:"state"`
-	Detail         string       `json:"detail"`
-	Capabilities   Capabilities `json:"capabilities"`
-	Instances      []Instance   `json:"instances"`
-	DesktopClients int          `json:"desktopClients"`
-	Endpoint       string       `json:"endpoint,omitempty"`
-	Version        string       `json:"version,omitempty"`
-	LastError      string       `json:"lastError,omitempty"`
-	Controllable   bool         `json:"controllable"`
-	BackendID      string       `json:"backendId,omitempty"`
-	Installed      bool         `json:"installed"`
-	Enabled        bool         `json:"enabled"`
-	Running        bool         `json:"running"`
-	InstallPath    string       `json:"installPath,omitempty"`
+	ID                 string       `json:"id"`
+	Name               string       `json:"name"`
+	State              string       `json:"state"`
+	Detail             string       `json:"detail"`
+	Capabilities       Capabilities `json:"capabilities"`
+	Instances          []Instance   `json:"instances"`
+	DesktopClients     int          `json:"desktopClients"`
+	Endpoint           string       `json:"endpoint,omitempty"`
+	Version            string       `json:"version,omitempty"`
+	LastError          string       `json:"lastError,omitempty"`
+	Controllable       bool         `json:"controllable"`
+	BackendID          string       `json:"backendId,omitempty"`
+	NeedsAuthorization bool         `json:"needsAuthorization,omitempty"`
+	Installed          bool         `json:"installed"`
+	Enabled            bool         `json:"enabled"`
+	Running            bool         `json:"running"`
+	InstallPath        string       `json:"installPath,omitempty"`
 }
 
 // Ready requires a live protocol connection, not merely an installed binary or process.
@@ -76,8 +80,7 @@ type ReadyWaiter interface {
 	WaitReady(context.Context)
 }
 
-// Project retains an Agent's native project metadata. Its ID is Agent-local;
-// controllers group by Session.ProjectDir, never by this ID or project name.
+// ProjectLister returns the registered projects of one Agent instance.
 type ProjectLister interface {
 	Projects(context.Context) ([]Project, error)
 }
@@ -97,14 +100,38 @@ type GitInfo struct {
 	Commit     string `json:"commit,omitempty"`
 }
 
+// WriteAccess describes the current host's ability to write this native conversation.
+type WriteAccess string
+
+const (
+	WriteAllowed     WriteAccess = "writable"
+	WriteReadOnly    WriteAccess = "readOnly"
+	WriteUnconfirmed WriteAccess = "unknown"
+)
+
+// SessionWriteAccessReader checks the current route without taking ownership or
+// submitting input. An adapter with a separate native session ID resolves it
+// before asking its runtime for this observation.
+type SessionWriteAccessReader interface {
+	SessionWriteAccess(context.Context, string) (WriteAccess, error)
+}
+
+// ErrSessionReadOnly is a definite refusal before a session mutation.
+var ErrSessionReadOnly = errors.New("此会话当前只读，请在原应用中继续或稍后重试")
+
+// ErrTurnChanged rejects a follow-up before dispatch to its original turn.
+var ErrTurnChanged = errors.New("回复状态已变化，请确认后重新发送")
+
 type Session struct {
-	ID         string   `json:"id"`
-	ProviderID string   `json:"providerId"`
-	Title      string   `json:"title"`
-	Preview    string   `json:"preview"`
-	CWD        string   `json:"cwd"`
-	Project    *Project `json:"project,omitempty"`
-	GitInfo    *GitInfo `json:"gitInfo,omitempty"`
+	ID         string `json:"id"`
+	ProviderID string `json:"providerId"`
+	Title      string `json:"title"`
+	Preview    string `json:"preview"`
+	CWD        string `json:"cwd"`
+	// ProjectAssigned distinguishes explicit membership from older directory-inferred metadata.
+	ProjectAssigned bool     `json:"projectAssigned,omitempty"`
+	Project         *Project `json:"project,omitempty"`
+	GitInfo         *GitInfo `json:"gitInfo,omitempty"`
 	// ProjectDir is the host-resolved project directory across all Agents.
 	// CWD remains the session's actual execution directory, including worktrees.
 	ProjectDir string `json:"projectDir,omitempty"`
@@ -119,15 +146,12 @@ type Session struct {
 	Originator string `json:"originator,omitempty"`
 	// RecencyAt is the latest user submission or successful reply completion, in Unix milliseconds.
 	// Zero means unknown; content/metadata updates must never advance it.
-	RecencyAt    int64  `json:"recencyAt,omitempty"`
-	UpdatedAt    int64  `json:"updatedAt"`
-	CreatedAt    int64  `json:"createdAt"`
-	ActiveTurnID string `json:"activeTurnId,omitempty"`
-	Model        string `json:"model,omitempty"`
-	// CodexOwnerUnreachable identifies a held session whose IPC owner could not be reached.
-	CodexOwnerUnreachable bool `json:"codexOwnerUnreachable,omitempty"`
-	// CodexOwnerCheckPending marks a directory row whose current writer check was inconclusive.
-	CodexOwnerCheckPending bool `json:"codexOwnerCheckPending,omitempty"`
+	RecencyAt    int64       `json:"recencyAt,omitempty"`
+	UpdatedAt    int64       `json:"updatedAt"`
+	CreatedAt    int64       `json:"createdAt"`
+	ActiveTurnID string      `json:"activeTurnId,omitempty"`
+	Model        string      `json:"model,omitempty"`
+	WriteAccess  WriteAccess `json:"writeAccess,omitempty"`
 }
 
 type SessionPage struct {
@@ -136,10 +160,11 @@ type SessionPage struct {
 }
 
 type Item struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-	Role string `json:"role"`
-	Text string `json:"text"`
+	FileChanges []codediff.File `json:"fileChanges,omitempty"`
+	ID          string          `json:"id"`
+	Type        string          `json:"type"`
+	Role        string          `json:"role"`
+	Text        string          `json:"text"`
 	// TextOffset is a UTF-8 byte offset used only in progressive history parts.
 	// Assembled transcripts contain complete text and omit this field.
 	TextOffset       *int         `json:"textOffset,omitempty"`
@@ -236,8 +261,9 @@ type QueuedAttachment struct {
 }
 
 type CreateOptions struct {
-	CWD   string `json:"cwd"`
-	Model string `json:"model,omitempty"`
+	ProjectID string `json:"projectId,omitempty"`
+	CWD       string `json:"cwd"`
+	Model     string `json:"model,omitempty"`
 }
 
 // ProjectModelProvider returns the host defaults and editable choices for a new

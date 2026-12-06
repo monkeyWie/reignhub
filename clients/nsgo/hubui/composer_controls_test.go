@@ -3,6 +3,8 @@ package hubui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -70,7 +72,7 @@ func TestModelPickerKeepsBoundAgent(t *testing.T) {
 		s.providers = []Object{{"id": "pi", "name": "Pi", "enabled": true}}
 		s.model = "first"
 		s.models = []Object{{"id": "first", "name": "First model"}, {"id": "second", "name": "Second model"}}
-		return s.windowFrame(cx, core.View{Style: fill, Children: []core.Node{spacer(), s.composerModelPicker(cx, func() bool { return false })}})
+		return s.windowFrame(cx, core.View{Style: fill, Children: []core.Node{spacer(), s.composerModelPicker(cx, func() bool { return false }, core.NewSignal(cx, false))}})
 	}, nsgotest.Size(390, 420), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	app.Press("id:model-selector")
 	const bound = "id:project-agent-codex-app"
@@ -140,7 +142,7 @@ func testComposerControls(t *testing.T, keyboard bool) {
 				t.Fatal("model search did not filter the list")
 			}
 			app.Type("id:model-search", "unlisted")
-			app.Find("text:没有匹配的模型")
+			assertSearchMessageCentered(t, app, "model-search-empty", "没有匹配的模型")
 			app.Key("escape")
 			app.WaitUntil(2*time.Second, func() bool { return !app.Exists("id:model-search") })
 			activate("id:model-selector")
@@ -292,6 +294,7 @@ func TestFullAccessConsentBelongsToTheSelectedSession(t *testing.T) {
 		s.selected = Object{"id": "first", "providerId": "example-acp"}
 		s.devices = []Object{{"id": "fixture", "name": "Test Mac", "connected": true}}
 		s.providers = []Object{{"id": "example-acp", "name": "Test Agent", "capabilities": Object{"composerSettings": true}}}
+		s.applyCataloguePage("example-acp", []Object{s.selected, {"id": "second", "providerId": "example-acp"}}, true)
 		s.composerControlsModel = s.model
 		s.composerControls = []Object{{"id": "acp:trust", "label": "Mode", "selected": "ask", "choices": []Object{
 			{"id": "ask", "label": "Ask"}, {"id": "bypassPermissions", "label": "Full access", "fullAccess": true},
@@ -395,4 +398,123 @@ func TestSessionEntryDisplaysCachedPermissionBeforeOwnerReplies(t *testing.T) {
 		t.Fatal("another session's permission leaked into the composer")
 	}
 	replyUntil("权限甲更新")
+}
+
+func TestModelOptionsAvailableFirst(t *testing.T) {
+	s := &State{
+		model: "saved", composerControlsModel: "saved",
+		models:           []Object{{"id": "z"}, {"id": "b", "imageInput": true}, {"id": "a"}, {"id": "c"}},
+		composerControls: []Object{{"id": "model", "choices": []Object{{"id": "c", "label": "C"}, {"id": "b", "label": "B"}}}},
+	}
+	want := []modelOption{{id: "c", name: "C"}, {id: "b", name: "B", vision: true}, {id: "z", unavailable: true}, {id: "a", unavailable: true}, {id: "saved", name: "saved", unavailable: true}}
+	if got := s.modelOptions(); !slices.Equal(got, want) {
+		t.Fatalf("model options: got %+v, want %+v", got, want)
+	}
+}
+
+func TestMobileModelSheetKeyboardLight(t *testing.T) {
+	testMobileModelSheetKeyboard(t, core.AppearanceLight)
+}
+
+func TestMobileModelSheetKeyboardDark(t *testing.T) {
+	testMobileModelSheetKeyboard(t, core.AppearanceDark)
+}
+
+func testMobileModelSheetKeyboard(t *testing.T, appearance core.Appearance) {
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		cx.SetAppearance(appearance)
+		s = newState(cx, newDemoAPI())
+		s.width.Set(360)
+		s.target = "demo-device"
+		s.devices = []Object{{"id": s.target, "connected": true}}
+		s.providers = []Object{
+			{"id": "antigravity", "state": "unavailable"}, {"id": "codex-app", "state": "ready", "capabilities": Object{"create": true}},
+			{"id": "pi", "state": "ready", "capabilities": Object{"create": true, "composerSettings": true}},
+		}
+		d := &projectDraft{Target: s.target, ID: "picker", Agent: "pi", Path: "/fixture", Model: "first"}
+		s.projectDrafts[d.ID] = d
+		s.selected, s.model = s.draftSummary(d), d.Model
+		effort := Object{"id": "effort", "selected": "low", "choices": []Object{{"id": "low"}, {"id": "high"}}}
+		s.models = []Object{{"id": "first", "name": "GPT-6.2 Astra (Locus) · locus", "imageInput": true, "effort": effort}, {"id": "second", "name": "GPT-6.2 Sol (Locus) · locus", "imageInput": true, "effort": effort}}
+		for i := range 16 {
+			s.models = append(s.models, Object{"id": fmt.Sprintf("extra-%d", i)})
+		}
+		return s.windowFrame(cx, core.View{TestID: "model-fixture", Style: fill, Children: []core.Node{spacer(), s.composer(cx)}})
+	}, nsgotest.Size(360, 740), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	app.Press("id:chat-input")
+	app.WaitFor("id:model-selector", 3*time.Second)
+	app.Press("id:model-selector")
+	app.WaitFor("id:model-sheet", 3*time.Second)
+	app.WaitFor("id:composer-setting-effort", time.Second)
+	before := app.Find("id:composer-setting-effort")
+	if !before.Props.Disabled || app.Exists("id:effort-stop-low") {
+		t.Fatal("unresolved effort should show an inactive track")
+	}
+	bounds := before.Bounds()
+	list := app.Find("id:model-results").Bounds()
+	app.Post(func() { s.updateProjectEffort(s.projectDraft(s.selected)); s.changed() })
+	app.WaitFor("id:effort-stop-low", time.Second)
+	after := app.Find("id:composer-setting-effort")
+	if after.Props.Disabled || after.Bounds() != bounds || app.Find("id:model-results").Bounds() != list {
+		t.Fatalf("effort arrival moved the phone layout: before %v after %v", bounds, after.Bounds())
+	}
+	app.Press("id:model-search")
+	if nsgotest.Target() == "android" {
+		app.WaitUntil(4*time.Second, func() bool { return s.cx.Env().KeyboardHeight() > 0 })
+	}
+	app.Advance(400 * time.Millisecond)
+	app.Type("id:model-search", "Sol")
+	app.Press("role:dialog >> role:button GPT-6.2 Sol (Locus) · locus")
+	app.WaitUntil(time.Second, func() bool { return s.model == "second" && app.Exists("id:composer-setting-effort") })
+	slider := app.Find("id:composer-setting-effort").Bounds()
+	panel := app.Find("id:model-sheet").Bounds()
+	bottom := s.cx.Env().Window().Height - s.cx.Env().KeyboardHeight()
+	if slider.Origin.Y+slider.Size.Height > bottom+1 || slider.Origin.Y < panel.Origin.Y || app.Find("id:model-results").Bounds().Size.Height < 40 {
+		t.Fatalf("unreachable model choices or slider: panel %v slider %v keyboard top %v", panel, slider, bottom)
+	}
+	ordered := []string{"codex-app", "pi", "antigravity"}
+	last := core.Points(-1)
+	for _, id := range ordered {
+		row := app.Find("id:project-agent-" + id)
+		if y := row.Bounds().Origin.Y; y <= last {
+			t.Fatal("available Agents should precede unavailable Agents", id)
+		} else {
+			last = y
+		}
+	}
+	app.Clear("id:model-search")
+	app.Drag("id:effort-thumb", core.Point{X: slider.Size.Width - app.Find("id:effort-thumb").Bounds().Size.Width})
+	app.WaitUntil(2*time.Second, func() bool { return s.projectDraft(s.selected).Effort == "high" && app.Exists("id:model-sheet") })
+	app.Screenshot("mobile-model-picker-" + choose(appearance == core.AppearanceDark, "dark", "light"))
+	app.PressAt("id:model-sheet", core.Point{X: 3, Y: 3})
+	app.Advance(300 * time.Millisecond)
+	app.Find("id:effort-thumb")
+	app.PressAt("id:model-fixture", core.Point{X: 12, Y: 12})
+	app.WaitUntil(3*time.Second, func() bool { return !app.Exists("id:model-sheet") })
+}
+
+func TestProviderPermissionMenuUsesSessionChoices(t *testing.T) {
+	for _, width := range []core.Points{360, 850} {
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			cx.SetTheme(core.DefaultTheme())
+			s := newState(cx, &composerSettingsAPI{demoAPI: newDemoAPI()})
+			s.target = "fixture"
+			s.selected = Object{"id": "sample", "providerId": "custom"}
+			s.devices = []Object{{"id": "fixture", "connected": true}}
+			s.providers = []Object{{"id": "custom", "capabilities": Object{"composerSettings": true}}}
+			s.applyCataloguePage("custom", []Object{s.selected}, true)
+			s.composerControls = []Object{{"id": "acp:policy", "kind": "permission", "label": "权限", "selected": "vendor-edits", "choices": []Object{
+				{"id": "vendor-edits", "label": "vendor label", "permissionMode": "accept-edits"}, {"id": "team", "label": "项目白名单"},
+			}}}
+			return s.composerSettingsRow(cx)
+		}, nsgotest.Size(width, 500), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+		app.Press("id:composer-setting-acp:policy")
+		app.WaitFor("role:dialog >> text:自动接受编辑", time.Second)
+		app.WaitFor("role:dialog >> text:项目白名单", time.Second)
+		if app.Exists("role:dialog >> text:完全访问") {
+			t.Fatal("offered an unreported permission")
+		}
+	}
 }

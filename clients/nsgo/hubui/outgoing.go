@@ -37,16 +37,17 @@ func (s *State) refreshAfterSend(key, target, provider, session string, reconcil
 // Local messages are an overlay, never synthetic Agent turns. Only a fresh
 // complete snapshot may clear a definitively failed submission without an echo.
 type outgoingMessage struct {
-	ID          string          `json:"id"`
-	Text        string          `json:"text"`
-	Model       string          `json:"model,omitempty"`
-	Status      string          `json:"status"`
-	Error       string          `json:"error,omitempty"`
-	Timestamp   int64           `json:"timestamp"`
-	FinishedAt  time.Time       `json:"finishedAt"`
-	Attachments []Object        `json:"attachments,omitempty"`
-	Known       map[string]bool `json:"known"`
-	Anchors     []string        `json:"anchors"`
+	ID           string          `json:"id"`
+	Text         string          `json:"text"`
+	Model        string          `json:"model,omitempty"`
+	Status       string          `json:"status"`
+	Error        string          `json:"error,omitempty"`
+	KeepForRetry bool            `json:"keepForRetry,omitempty"`
+	Timestamp    int64           `json:"timestamp"`
+	FinishedAt   time.Time       `json:"finishedAt"`
+	Attachments  []Object        `json:"attachments,omitempty"`
+	Known        map[string]bool `json:"known"`
+	Anchors      []string        `json:"anchors"`
 }
 
 func (s *State) restoreOutgoing(t Object) {
@@ -175,6 +176,7 @@ func (s *State) retryOutgoing(id string) {
 			extra["model"] = m.Model
 		}
 		m.Status, m.Error, m.FinishedAt = "sending", "", time.Time{}
+		m.KeepForRetry = false
 		// Change only the local delivery row before the first pending frame;
 		// retrying does not require projecting the entire remote history again.
 		rows := append([]Message(nil), s.messageRows...)
@@ -253,7 +255,7 @@ func (s *State) reconcileOutgoing(freshSince time.Time) {
 		}
 		// An accepted command can precede its history echo, even after a fresh read.
 
-		if complete && !emptyCodex && m.Status == "failed" && !m.FinishedAt.IsZero() && !m.FinishedAt.After(freshSince) {
+		if complete && !emptyCodex && !m.KeepForRetry && m.Status == "failed" && !m.FinishedAt.IsZero() && !m.FinishedAt.After(freshSince) {
 			s.replaceOutgoingAnchor(m.ID, m.Anchors)
 			s.markOutgoingRemoved(m.ID)
 			continue
@@ -326,12 +328,17 @@ func (s *State) rebuildMessages() {
 			questions[historyRowID{turn: str(a, "turnId"), item: item}] = str(a, "id")
 		}
 	}
+	turns := objects(s.transcript["turns"])
+	composerTurn := ""
+	if len(turns) > 0 {
+		composerTurn = str(turns[len(turns)-1], "id")
+	}
 	if s.reading != nil {
-		s.messageRows = messagesWithQuestions(s.reading, questions)
+		s.messageRows = messagesWithQuestions(s.reading, questions, composerTurn)
 		return
 	}
 	display := s.liveDisplay()
-	s.messageRows = messagesWithQuestions(display, questions)
+	s.messageRows = messagesWithQuestions(display, questions, composerTurn)
 	if len(s.confirmedRowKeys) > 0 {
 		retained := make(map[string]string, len(s.confirmedRowKeys))
 		for _, row := range s.messageRows {

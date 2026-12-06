@@ -35,6 +35,10 @@ func saveDownloadFile(cx *core.Scope, dir, name, mime string, data []byte, done 
 			cx.CallHostTimeout("ras.save-download", Object{"source": f.Name(), "name": name, "mime": mime, "directory": dir}, 0, func(v any, err error) {
 				os.Remove(f.Name())
 				result := object(v)
+				if flag(result, "directoryExpired") {
+					done(savedDownload{}, errDownloadDirectoryExpired)
+					return
+				}
 				done(savedDownload{name: str(result, "name"), path: str(result, "uri")}, err)
 			})
 		})

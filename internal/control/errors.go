@@ -2,8 +2,12 @@ package control
 
 import (
 	"errors"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/terminal"
 )
+
+const SessionReadOnly = "SESSION_READ_ONLY"
+const TurnChanged = "TURN_CHANGED"
 
 const WriteOutcomeUnknown = "WRITE_OUTCOME_UNKNOWN"
 
@@ -38,6 +42,12 @@ func ErrorCode(err error) string {
 	}
 	if OutcomeUnknown(err) {
 		return WriteOutcomeUnknown
+	}
+	if errors.Is(err, provider.ErrSessionReadOnly) {
+		return SessionReadOnly
+	}
+	if errors.Is(err, provider.ErrTurnChanged) {
+		return TurnChanged
 	}
 	var response *ResponseError
 	if errors.As(err, &response) {

@@ -20,6 +20,7 @@ type liveItem struct {
 }
 
 type liveStream struct {
+	diffs []turnPatch
 	mu    sync.Mutex
 	log   *provider.EventLog
 	items map[string]*liveItem
@@ -83,7 +84,9 @@ func (p *Provider) watch(ctx context.Context, session, epoch string, after int64
 	if probe || batch.Reset {
 		reply, err := log.Probe(ctx, session, epoch, after)
 		// Only the immediate, session-specific owner check confirms the route.
-		reply.CodexWriterReady = probe && b != nil && safeThreadID(session) && err == nil
+		if probe && b != nil && safeThreadID(session) && err == nil {
+			reply.WriteAccess = provider.WriteAllowed
+		}
 		return reply, err
 	}
 	return log.Watch(ctx, session, epoch, after)
@@ -98,6 +101,10 @@ func utf16Length(s string) int {
 }
 
 func (p *Provider) observeStream(m rpc.Message) {
+	if m.Method == "turn/diff/updated" {
+		p.observeTurnDiff(m.Params)
+		return
+	}
 	if m.Method == "thread/queue/changed" {
 		p.serverQueueChanged(m.Params)
 		return

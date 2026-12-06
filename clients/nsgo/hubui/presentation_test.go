@@ -246,7 +246,7 @@ func TestMissingProjectDirectoryFallsBackToExecutionDirectory(t *testing.T) {
 	}
 }
 
-func TestDirectoryGroupingIsIndependentOfAgentAndNativeProjectID(t *testing.T) {
+func TestLegacyDirectoryGroupingIgnoresUnconfirmedProjectID(t *testing.T) {
 	sessions := []Object{
 		{"id": "same", "providerId": "codex-app", "cwd": "/worktrees/one", "projectDir": "/repo/gopeed", "project": Object{"id": "codex-project", "name": "Gopeed"}, "updatedAt": 10, "createdAt": 10},
 		{"id": "same", "providerId": "claude-code", "cwd": "/repo/gopeed", "projectDir": "/repo/gopeed", "project": Object{"id": "claude-project"}, "updatedAt": 20, "createdAt": 20},
@@ -272,13 +272,13 @@ func TestDirectoryGroupingIsIndependentOfAgentAndNativeProjectID(t *testing.T) {
 	}
 }
 
-func TestDifferentNativeProjectsAtSameDirectoryShareOneGroup(t *testing.T) {
+func TestSingleDirectoryNativeProjectsAtSameDirectoryShareGroup(t *testing.T) {
 	groups := projectGroups([]Object{
-		{"id": "a", "providerId": "codex-app", "cwd": "/repo", "projectDir": "/repo", "project": Object{"id": "a", "name": "Work"}},
-		{"id": "b", "providerId": "codex-app", "cwd": "/repo", "projectDir": "/repo", "project": Object{"id": "b", "name": "Review"}},
+		{"id": "a", "providerId": "codex-app", "cwd": "/repo", "projectDir": "/repo", "projectAssigned": true, "project": Object{"id": "a", "roots": []string{"/repo"}, "name": "Work"}},
+		{"id": "b", "providerId": "codex-app", "cwd": "/repo", "projectDir": "/repo", "projectAssigned": true, "project": Object{"id": "b", "roots": []string{"/repo", "/repo/"}, "name": "Review"}},
 	})
 	if len(groups) != 1 || len(groups[0].Sessions) != 2 {
-		t.Fatal("native project IDs split one directory")
+		t.Fatal("single-root native projects split")
 	}
 }
 

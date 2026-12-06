@@ -53,9 +53,8 @@ func TestAndroidConversationKeepsScreenOnOnlyWhileVisibleAndActive(t *testing.T)
 	app.WaitUntil(time.Second, awake.Load)
 	app.Back()
 	app.Settle()
-	if !awake.Load() {
-		t.Fatal("root Back hid the conversation")
-	}
+	app.WaitFor("id:workspace-home", time.Second)
+	app.WaitUntil(time.Second, func() bool { return !awake.Load() })
 	// A wider phone/tablet layout keeps its persistent sidebar.
 	app.Resize(720, 844)
 	app.WaitFor("id:session-sidebar", time.Second)

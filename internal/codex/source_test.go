@@ -85,7 +85,7 @@ func TestSessionListExcludesSDKAndPreservesPagination(t *testing.T) {
 					t.Errorf("unexpected listing filters: %s", m.Params)
 				}
 				if params.Cursor == "" {
-					result = json.RawMessage(`{"data":[{"id":"sdk","source":"appServer","originator":"codex_sdk_ts"},{"id":"app","cwd":"/project","source":"vscode","originator":"Codex Desktop","updatedAt":10},{"id":"exec","source":"exec"},{"id":"cli","cwd":"/project","source":"cli","updatedAt":9},{"id":"vscode","cwd":"/project","source":"vscode","originator":"codex_vscode","updatedAt":8}],"nextCursor":"page-2"}`)
+					result = json.RawMessage(`{"data":[{"id":"sdk","source":"appServer","originator":"codex_sdk_ts"},{"id":"app","cwd":"/project","projectId":"project","source":"vscode","originator":"Codex Desktop","updatedAt":10},{"id":"exec","source":"exec"},{"id":"cli","cwd":"/project","source":"cli","updatedAt":9},{"id":"vscode","cwd":"/project","source":"vscode","originator":"codex_vscode","updatedAt":8}],"nextCursor":"page-2"}`)
 				} else if params.Cursor == "page-2" {
 					result = json.RawMessage(`{"data":[{"id":"sdk-only-page","source":"exec","originator":"codex_sdk_ts"}],"nextCursor":"page-3"}`)
 				} else {

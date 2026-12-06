@@ -2,13 +2,17 @@ package hubui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode"
 
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/pkg/attachmentmime"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -17,17 +21,21 @@ type savedDownload struct {
 	name, path, folderLabel string
 }
 
+var errDownloadDirectoryExpired = errors.New("下载目录授权已失效，请重新选择目录")
+
 type downloadStatus struct {
 	saved           savedDownload
-	phase, detail   string
+	phase           string
 	received, total int64
 }
 
 type attachmentDownload struct {
-	name   string
-	status *core.Signal[downloadStatus]
-	run    func(context.Context)
-	cancel context.CancelFunc
+	name      string
+	directory string
+	status    *core.Signal[downloadStatus]
+	run       func(context.Context)
+	parts     *downloadParts
+	cancel    context.CancelFunc
 }
 
 type downloadManager struct {
@@ -70,10 +78,15 @@ func (s *State) download(a Object, origin *core.Point) {
 		if dir == "" || s.ctx.Err() != nil {
 			return
 		}
-		if s.dialog.GetUntracked() == "preview" {
+		if dialog := s.dialog.GetUntracked(); dialog == "preview" || dialog == "text-preview" {
 			s.dialog.Set("")
 		}
-		task := &attachmentDownload{name: name, status: core.NewSignal(s.cx, downloadStatus{phase: "queued", total: number(a, "size")})}
+		task := &attachmentDownload{name: name, directory: dir, status: core.NewSignal(s.cx, downloadStatus{phase: "queued", total: attachmentFileSize(a)})}
+		if target != control.LocalTarget && target != "" && a["localData"] == nil {
+			parts := newDownloadParts(s, target, providerID, session, a)
+			task.parts = &parts
+		}
+
 		m := &s.downloads
 		m.tasks.Set(append([]*attachmentDownload{task}, m.tasks.GetUntracked()...))
 		task.run = func(ctx context.Context) {
@@ -103,9 +116,8 @@ func (s *State) download(a Object, origin *core.Point) {
 						s.finishDownload(task, savedDownload{}, err)
 						return
 					}
-					task.run = nil
 					task.status.Set(downloadStatus{phase: "saving", received: int64(len(data)), total: int64(len(data))})
-					saveDownloadFile(s.cx, dir, name, mime, data, func(saved savedDownload, err error) { s.finishDownload(task, saved, err) })
+					saveDownloadFile(s.cx, task.directory, name, mime, data, func(saved savedDownload, err error) { s.finishDownload(task, saved, err) })
 				})
 			}()
 		}
@@ -120,11 +132,36 @@ func (s *State) queueDownload(task *attachmentDownload) {
 	if s.ctx.Err() != nil || task.run == nil || task.cancel != nil {
 		return
 	}
-	task.status.Update(func(p downloadStatus) downloadStatus { p.phase = "queued"; p.detail = ""; return p })
+	task.status.Update(func(p downloadStatus) downloadStatus { p.phase = "queued"; return p })
 	m := &s.downloads
 	m.pending = append(m.pending, task)
 	m.count.Update(func(n int) int { return n + 1 })
 	s.pumpDownloads()
+}
+
+func (s *State) retryDownload(task *attachmentDownload) {
+	previous := task.status.GetUntracked()
+	if previous.phase != "error" {
+		return
+	}
+	if task.directory != "" {
+		s.queueDownload(task)
+		return
+	}
+	task.status.Update(func(p downloadStatus) downloadStatus { p.phase = "choosing"; return p })
+	s.cx.Run(func() {
+		s.downloads.pick(s.cx, func(dir string, err error) {
+			if s.ctx.Err() != nil || task.status.GetUntracked().phase != "choosing" {
+				return
+			}
+			if err != nil || dir == "" {
+				task.status.Set(previous)
+				return
+			}
+			task.directory = dir
+			s.queueDownload(task)
+		})
+	})
 }
 
 func (s *State) pumpDownloads() {
@@ -144,27 +181,63 @@ func (s *State) pumpDownloads() {
 	}
 }
 
-func (s *State) cancelDownload(task *attachmentDownload) {
+func (s *State) removeDownload(task *attachmentDownload) {
 	status := task.status.GetUntracked()
-	if status.phase != "queued" && status.phase != "downloading" {
+	if status.phase == "removed" || status.phase == "saving" {
 		return
 	}
-	if task.cancel != nil {
-		task.cancel()
+	m := &s.downloads
+	if status.phase == "queued" || status.phase == "downloading" {
+		m.count.Update(func(n int) int { return n - 1 })
 	}
 	task.run = nil
-	status.phase = "cancelled"
+	status.phase = "removed"
 	task.status.Set(status)
-	s.downloads.count.Update(func(n int) int { return n - 1 })
+	m.pending = slices.DeleteFunc(m.pending, func(t *attachmentDownload) bool { return t == task })
+	m.tasks.Update(func(list []*attachmentDownload) []*attachmentDownload {
+		return slices.DeleteFunc(slices.Clone(list), func(t *attachmentDownload) bool { return t == task })
+	})
+	if task.cancel != nil {
+		task.cancel()
+	} else {
+		s.discardDownloadParts(task)
+	}
+}
+
+func (s *State) discardDownloadParts(task *attachmentDownload) {
+	parts := task.parts
+	if parts == nil {
+		return
+	}
+	task.parts = nil
+	for _, other := range s.downloads.tasks.GetUntracked() {
+		if other.parts != nil && other.parts.target == parts.target && other.parts.prefix == parts.prefix {
+			return // Another download of the same source can still resume from these ranges.
+		}
+	}
+	go func() {
+		ctx, stop := context.WithTimeout(s.ctx, 5*time.Second)
+		defer stop()
+		parts.discard(ctx)
+	}()
 }
 
 func (s *State) finishDownload(task *attachmentDownload, saved savedDownload, err error) {
 	status := task.status.GetUntracked()
-	if status.phase != "cancelled" {
+	if status.phase == "removed" || err == nil {
+		s.discardDownloadParts(task)
+		task.run = nil
+	}
+	if status.phase != "removed" {
 		status.phase, status.saved = "complete", saved
 		if err != nil {
-			status.phase, status.detail = "error", err.Error()
-			s.showNotice(task.name + " 下载失败：" + status.detail)
+			if errors.Is(err, errDownloadDirectoryExpired) {
+				task.directory = ""
+			}
+			status.phase = "error"
+			if s.dialog.GetUntracked() != "downloads" {
+				s.showNotice(task.name + " 下载失败")
+			}
 		}
 		task.status.Set(status)
 		s.downloads.count.Update(func(n int) int { return n - 1 })
@@ -177,6 +250,8 @@ func (s *State) finishDownload(task *attachmentDownload, saved savedDownload, er
 
 func (p downloadStatus) label() string {
 	switch p.phase {
+	case "choosing":
+		return "选择下载目录…"
 	case "queued":
 		return "等待下载"
 	case "saving":
@@ -190,12 +265,7 @@ func (p downloadStatus) label() string {
 		}
 		return "已保存"
 	case "error":
-		if p.total > 0 && p.received > 0 && p.received < p.total {
-			return fmt.Sprintf("已中断 %d%% · %s", p.received*100/p.total, p.detail)
-		}
-		return "下载失败 · " + p.detail
-	case "cancelled":
-		return "已取消"
+		return "下载失败"
 	}
 	if p.total <= 0 {
 		return "正在下载…"

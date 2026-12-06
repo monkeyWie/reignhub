@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -24,14 +25,22 @@ func (s *State) downloadTarget(cx *core.Scope) *core.Ref {
 
 func (s *State) downloadButton(cx *core.Scope) core.Node {
 	ref := s.downloadTarget(cx)
+	title := locales.For(cx).Downloads()
+	content := row(core.Icon{SVG: lucide.Download(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: 0}}, core.Show{When: func() bool { return s.downloads.count.Get() > 0 }, Then: func(cx *core.Scope) core.Node {
+		return core.Text{ContentFunc: func() string { return fmt.Sprint(s.downloads.count.Get()) }, Style: core.Style{FontSize: 11, LineHeight: 16.5}}
+	}})
+	if ui.Touch(cx) {
+		v := button(cx, "downloads", "", nil, "ghost", func() { s.dialog.Set("downloads") }).(core.View)
+		v.Ref, v.Label, v.Children = ref, title, []core.Node{content}
+		v.Style.MinWidth, v.Style.MinHeight, v.Style.Padding = core.Pt(44), core.Pt(44), core.All(6)
+		return v
+	}
 	const inset core.Points = 13 // Popup padding and border on each side.
 	width := func() core.Points { return min(350, cx.Env().Window().Width-20) }
-	trigger := base.Popover{TestID: "downloads", Label: "下载列表", Placement: core.PlaceBottom, Align: core.AlignEnd, Offset: 6, Margin: 8,
+	trigger := base.Popover{TestID: "downloads", Label: title, Placement: core.PlaceBottom, Align: core.AlignEnd, Offset: 6, Margin: 8,
 		Style: core.Style{MinWidth: core.Pt(32), Height: core.Pt(32), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 7}, StyleFunc: func() core.Style { return contextualIconStyle(cx) },
-		Tooltip: tooltipCard(cx, label(cx, "下载列表", 12, false)),
-		Trigger: row(core.Icon{SVG: lucide.Download(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: 0}}, core.Show{When: func() bool { return s.downloads.count.Get() > 0 }, Then: func(cx *core.Scope) core.Node {
-			return core.Text{ContentFunc: func() string { return fmt.Sprint(s.downloads.count.Get()) }, Style: core.Style{FontSize: 11, LineHeight: 16.5}}
-		}}),
+		Tooltip:    tooltipCard(cx, label(cx, title, 12, false)),
+		Trigger:    content,
 		PopupStyle: core.Style{Padding: core.All(12), CornerRadius: 12, BorderWidth: 1, Gap: 8},
 		PopupStyleFunc: func() core.Style {
 			c := palette(cx)
@@ -42,66 +51,87 @@ func (s *State) downloadButton(cx *core.Scope) core.Node {
 	return core.View{Ref: ref, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{FlexShrink: 0}, Children: []core.Node{trigger}}
 }
 
+func (s *State) downloadSheet(cx *core.Scope, close func()) core.Node {
+	title := label(cx, locales.For(cx).Downloads(), 17, false)
+	title.Role, title.Style.FontWeight = core.RoleHeader, core.FontWeightSemibold
+	open := core.NewSignal(cx, true)
+	return bottomSheet(cx, base.Sheet{TestID: "dialog-downloads", Label: title.Content, Open: open.Get, OnOpenChange: func(v bool, _ base.Reason) { open.Set(v) }, OnClose: close,
+		Children: []core.Node{title, s.downloadList(cx, func() core.Length { return core.Pct(100) })},
+	})
+}
+
 func (s *State) downloadList(cx *core.Scope, width func() core.Length) core.Node {
-	return core.Group{core.Show{When: func() bool { return len(s.downloads.tasks.Get()) == 0 }, Then: func(cx *core.Scope) core.Node { return label(cx, "暂无下载记录", 13, true) }},
-		core.Scroll{StyleFunc: func() core.Style {
-			return core.Style{Width: width(), MaxHeight: core.Pt(min(340, cx.Env().Window().Height*.55))}
+	return core.Show{When: func() bool { return len(s.downloads.tasks.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
+		return core.Scroll{StyleFunc: func() core.Style {
+			return core.Style{Width: width(), MaxHeight: core.Pt(min(480, cx.Env().Window().Height*.55))}
 		}, Children: []core.Node{
 			core.Each(s.downloads.tasks.Get, func(t *attachmentDownload) *attachmentDownload { return t }, func(cx *core.Scope, get func() *attachmentDownload, _ func() int) core.Node {
 				return s.downloadRow(cx, get())
 			}),
-		}},
-	}
+		}}
+	}, Else: func(cx *core.Scope) core.Node {
+		return core.View{Style: core.Style{Padding: core.Symmetric(16, 0), AlignItems: core.AlignCenter}, Children: []core.Node{label(cx, "暂无下载记录", 13, true)}}
+	}}
 }
 
 func (s *State) downloadRow(cx *core.Scope, task *attachmentDownload) core.Node {
+	touch := ui.Touch(cx)
 	name := func() string {
 		if saved := task.status.Get().saved.name; saved != "" {
 			return saved
 		}
 		return task.name
 	}
-	text := func(cx *core.Scope, completed bool) core.View {
-		detail := dynamicText(cx, func() string { return task.status.Get().label() }, 12, true)
-		detail.MaxLines = choose(completed, 1, 3)
-		return core.View{Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(5, 4), CornerRadius: 6}), Children: []core.Node{
-			glyph(cx, lucide.File, 16), core.View{Style: fill, Children: []core.Node{singleLine(cx, name, 13, false), detail}},
-		}}
-	}
-	body := core.Show{When: func() bool { return task.status.Get().saved.path != "" }, Then: func(cx *core.Scope) core.Node {
-		saved := task.status.GetUntracked().saved
-		info := text(cx, true)
-		if saved.folderLabel != "" {
-			info.Tooltip = tooltipCard(cx, label(cx, saved.path, 12, true))
-		}
-		open := contextualIconButton(cx, "open-download", "打开文件", lucide.ExternalLink, func() { s.openDownload(saved, false) })
-		open.Label += " " + saved.name
-		if cx.Env().OS() == core.OSIOS {
-			return row(info, open)
-		}
-		reveal := contextualIconButton(cx, "reveal-download", "打开所在文件夹", lucide.FolderOpen, func() { s.openDownload(saved, true) })
-		reveal.Label += " " + saved.name
-		return row(info, open, reveal)
-	}, Else: func(cx *core.Scope) core.Node {
-		return row(text(cx, false), core.Show{When: func() bool {
-			p := task.status.Get().phase
-			return p == "queued" || p == "downloading"
-		}, Then: func(cx *core.Scope) core.Node {
-			return contextualIconButton(cx, "cancel-download", "取消下载", lucide.X, func() { s.cancelDownload(task) })
-		}}, core.Show{When: func() bool { return task.status.Get().phase == "error" && task.run != nil }, Then: func(cx *core.Scope) core.Node {
-			return contextualIconButton(cx, "resume-download", "继续下载", lucide.RotateCw, func() {
-				if task.status.GetUntracked().phase == "error" {
-					s.queueDownload(task)
-				}
-			})
-		}})
-	}}
-	return core.View{TestID: "download-row", Style: core.Style{Width: core.Pct(100), Gap: 4}, Children: []core.Node{
-		body,
+	title := singleLine(cx, name, 14, false)
+	title.MaxLines, title.Style.FontWeight, title.Style.WhiteSpace = 2, core.FontWeightMedium, core.WhiteSpaceNormal
+	info := core.View{Style: fill.Merge(core.Style{Gap: 2}), Children: []core.Node{
+		title, singleLine(cx, func() string {
+			status := task.status.Get()
+			if status.total < 0 {
+				return status.label()
+			}
+			return formatFileSize(status.total) + " · " + status.label()
+		}, 12, true),
 		core.Show{When: func() bool { return task.status.Get().phase == "downloading" }, Then: func(cx *core.Scope) core.Node {
 			return ui.Progress{Label: "下载进度", Value: func() float32 { p := task.status.Get(); return float32(p.received) * 100 / float32(max(1, p.total)) }, Indeterminate: func() bool { return task.status.Get().total <= 0 }}
 		}},
 	}}
+	if !touch {
+		info.Tooltip = tooltipCard(cx, dynamicText(cx, func() string {
+			if p := task.status.Get().saved; p.folderLabel != "" {
+				return p.path
+			}
+			return name()
+		}, 12, false))
+	}
+	action := func(id, title string, icon func() *core.SVG, f func()) core.View {
+		v := contextualIconButton(cx, id, title, icon, f)
+		v.Label += " " + task.name
+		if touch {
+			v.Style.Width, v.Style.Height, v.Style.MinHeight, v.Style.Padding = core.Pt(44), core.Pt(44), core.Pt(44), core.All(14)
+		}
+		return v
+	}
+	resume := core.Show{When: func() bool { return task.status.Get().phase == "error" && task.run != nil }, Then: func(cx *core.Scope) core.Node {
+		return action("resume-download", "继续下载", lucide.Play, func() { s.retryDownload(task) })
+	}}
+	open := core.Show{When: func() bool { return task.status.Get().saved.path != "" }, Then: func(cx *core.Scope) core.Node {
+		saved := task.status.GetUntracked().saved
+		buttons := core.Group{action("open-download", "打开文件", lucide.ExternalLink, func() { s.openDownload(saved, false) })}
+		if cx.Env().OS() != core.OSIOS {
+			buttons = append(buttons, action("reveal-download", "打开所在文件夹", lucide.FolderOpen, func() { s.openDownload(saved, true) }))
+		}
+		return buttons
+	}}
+	remove := action("remove-download", "删除下载记录", lucide.Trash, func() { s.removeDownload(task) })
+	// A file already handed to the system writer must finish before its record can be removed.
+	remove.Disabled = func() bool { return task.status.Get().phase == "saving" }
+	removeStyle := remove.StyleFunc
+	remove.StyleFunc = func() core.Style { st := removeStyle(); st.Disabled = &core.Style{Opacity: core.Alpha(.35)}; return st }
+	return core.View{TestID: "download-row", Style: core.Style{Width: core.Pct(100), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(58), Padding: core.Symmetric(7, 0)},
+		Children: []core.Node{attachmentFileIcon(cx, task.name, 20), info,
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: 0}, Children: []core.Node{resume, open, remove}},
+		}}
 }
 
 func (s *State) openDownload(file savedDownload, folder bool) {

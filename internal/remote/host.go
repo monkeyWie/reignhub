@@ -25,6 +25,16 @@ func RunHost(ctx context.Context, p Pairing, opts Options, d *control.Dispatcher
 func RunHostObserved(ctx context.Context, p Pairing, opts Options, d *control.Dispatcher, status *HostStatus) {
 	defer status.DisconnectAll()
 	defer status.set("stopped", "后台连接已停止")
+	delay := 3 * time.Second
+	report := opts.HostSignal
+	opts.HostSignal = func(online bool) {
+		if online {
+			delay = 3 * time.Second
+		}
+		if report != nil {
+			report(online)
+		}
+	}
 	for ctx.Err() == nil {
 		status.set("connecting", "正在连接中继服务器")
 		if err := serveHostObserved(ctx, p, opts, d, status); err != nil && ctx.Err() == nil {
@@ -34,7 +44,8 @@ func RunHostObserved(ctx context.Context, p Pairing, opts Options, d *control.Di
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(3 * time.Second):
+		case <-time.After(connectivity.RetryJitter(delay)):
+			delay = min(2*time.Minute, delay*2)
 		}
 	}
 }
@@ -66,6 +77,9 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
 	heartbeat := newSocketHeartbeat()
+	if welcome.IdleSignal && opts.HasAccountPeers != nil {
+		heartbeat.skipRenew = func() bool { return !opts.HasAccountPeers() }
+	}
 	go heartbeat.run(life, ws, true, opts.Progress)
 	var replyRelay *relayLink
 	if allowRelay {
@@ -111,6 +125,12 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 			continue
 		}
 		if f.Kind == "lease" && f.Peer == hostPeer {
+			if f.AllowRelay != allowRelay && (welcome.IdleSignal || f.RoutePlan != nil) {
+				return errors.New("host relay policy changed")
+			}
+			if f.RoutePlan != nil && opts.HostRoutes != nil {
+				opts.HostRoutes(*f.RoutePlan)
+			}
 			continue
 		}
 		if f.Kind == "bye" {

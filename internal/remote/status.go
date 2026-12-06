@@ -2,9 +2,12 @@ package remote
 
 import (
 	"sort"
+	"strings"
 	"sync"
 
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
+	"github.com/monkeyWie/reignhub/internal/relay"
 )
 
 // HostStatus reports authenticated live links, not a persistent device registry.
@@ -12,6 +15,37 @@ type HostStatus struct {
 	mu                   sync.Mutex
 	state, relay, detail string
 	peers                map[string]*wire
+	registrations        map[*relay.Enrollment]bool
+}
+
+func (s *HostStatus) setRegistered(n *relay.Enrollment, connected bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !connected {
+		delete(s.registrations, n)
+		return
+	}
+	if s.registrations == nil {
+		s.registrations = make(map[*relay.Enrollment]bool)
+	}
+	s.registrations[n] = true
+}
+
+func (s *HostStatus) IsRegistered(n *relay.Enrollment) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for active := range s.registrations {
+		if active.SameNode(n) {
+			return true
+		}
+	}
+	return false
 }
 
 func NewHostStatus(url string) *HostStatus {
@@ -44,8 +78,17 @@ func (s *HostStatus) remove(id string, w *wire) {
 	}
 }
 func (s *HostStatus) Snapshot() control.NetworkStatus {
+	status, _ := s.snapshot(false)
+	return status
+}
+
+// LocalSnapshot keeps per-peer discovery evidence inside the host UI.
+func (s *HostStatus) LocalSnapshot() (control.NetworkStatus, []map[string]any) {
+	return s.snapshot(true)
+}
+func (s *HostStatus) snapshot(local bool) (control.NetworkStatus, []map[string]any) {
 	if s == nil {
-		return control.NetworkStatus{State: "disabled", Peers: []control.PeerStatus{}}
+		return control.NetworkStatus{State: "disabled", Peers: []control.PeerStatus{}}, nil
 	}
 	s.mu.Lock()
 	out := control.NetworkStatus{State: s.state, Relay: s.relay, Detail: s.detail, Peers: []control.PeerStatus{}}
@@ -54,6 +97,26 @@ func (s *HostStatus) Snapshot() control.NetworkStatus {
 		peers[id] = w
 	}
 	s.mu.Unlock()
+	var routes []map[string]any
+	add := func(id string, w *wire) {
+		path := w.path()
+		out.Peers = append(out.Peers, control.PeerStatus{ID: id, Path: path})
+		if local {
+			row := map[string]any{"path": path, "state": "active", "peer": id}
+			if w.independent == nil {
+				row["via"] = "service"
+				row["endpoint"] = connectivity.NodeAddress(out.Relay)
+			} else {
+				row["via"] = w.independent.via
+				row["endpoint"] = w.independent.endpoint
+			}
+			if strings.HasPrefix(path, "P2P · ") {
+				w.mapping(path).Describe(row)
+				row["candidateAddresses"] = w.addresses.Snapshot()
+			}
+			routes = append(routes, row)
+		}
+	}
 	selected := map[[2]string]*wire{}
 	for id, w := range peers {
 		w.mu.Lock()
@@ -64,7 +127,7 @@ func (s *HostStatus) Snapshot() control.NetworkStatus {
 			continue
 		}
 		if logical == "" {
-			out.Peers = append(out.Peers, control.PeerStatus{ID: id, Path: w.path()})
+			add(id, w)
 			continue
 		}
 		group := [2]string{w.device, logical}
@@ -73,10 +136,10 @@ func (s *HostStatus) Snapshot() control.NetworkStatus {
 		}
 	}
 	for _, w := range selected {
-		out.Peers = append(out.Peers, control.PeerStatus{ID: w.peer, Path: w.path()})
+		add(w.peer, w)
 	}
 	sort.Slice(out.Peers, func(i, j int) bool { return out.Peers[i].ID < out.Peers[j].ID })
-	return out
+	return out, routes
 }
 
 // DisconnectAll immediately closes data channels; the relay link stays available.

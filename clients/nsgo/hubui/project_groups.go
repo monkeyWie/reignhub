@@ -43,33 +43,6 @@ func appendProjectDetails(repositories []string, directories []groupDirectory, s
 	return repositories, directories
 }
 
-func (s *State) projectLocationDetails(loc projectLocation, registered []Object) directoryRow {
-	item := directoryRow{Kind: "location", Title: loc.Title, Target: loc.Target, Provider: loc.Provider, Directories: []groupDirectory{{loc.Target, loc.Path}}}
-	path := projectPath(loc.Path)
-	matches := func(record Object) bool {
-		return projectDirectory(record).Key == path || slices.ContainsFunc(projectRoots(record), func(root string) bool { return projectPath(root) == path })
-	}
-	for _, ss := range s.sessions {
-		if str(ss, "deviceId") != loc.Target || s.removedSessions[sessionIdentity(ss)] || !matches(ss) {
-			continue
-		}
-		item.Repositories, item.Directories = appendProjectDetails(item.Repositories, item.Directories, ss)
-		if str(ss, "providerId") == loc.Provider {
-			item.Count++
-			if s.sessionActive(ss) {
-				item.Active++
-			}
-		}
-	}
-	for _, pr := range registered {
-		record := Object{"deviceId": loc.Target, "project": pr, "cwd": str(pr, "root")}
-		if matches(record) {
-			item.Repositories, item.Directories = appendProjectDetails(item.Repositories, item.Directories, record)
-		}
-	}
-	return item
-}
-
 func agentFamily(id string) string {
 	if id == "codex-app" {
 		return "codex"

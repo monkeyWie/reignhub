@@ -7,17 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"github.com/monkeyWie/reignhub/pkg/appdb"
+	"github.com/monkeyWie/reignhub/pkg/attachmentcache"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
 // Downloaded bodies are immutable private files. A transaction publishes their
-// filenames and evicts the least recently used entries.
+// filenames. Idle previews and interrupted transfer ranges expire separately.
 type Cache struct {
 	Root, Database string
-	Limit          int64
+	lastSweep      time.Time
 	mu             sync.Mutex
 }
 
@@ -36,8 +38,12 @@ func (c *Cache) Get(env, key string) ([]byte, error) {
 		return nil, err
 	}
 	defer db.Close()
+	now := time.Now()
+	if err := c.sweep(db, now); err != nil {
+		return nil, err
+	}
 	var file string
-	err = db.QueryRow("UPDATE download_cache SET touched=? WHERE env=? AND key=? RETURNING file", time.Now().UnixNano(), env, key).Scan(&file)
+	err = db.QueryRow("UPDATE download_cache SET touched=? WHERE env=? AND key=? AND touched>? RETURNING file", now.UnixNano(), env, key, now.Add(-attachmentcache.Retention(key)).UnixNano()).Scan(&file)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -53,13 +59,60 @@ func (c *Cache) Get(env, key string) ([]byte, error) {
 func (c *Cache) Put(env, key string, b []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	limit := c.Limit
-	if limit <= 0 {
-		limit = 128 << 20
-	}
-	if int64(len(b)) > min(limit, MaxFileSize) {
+	if int64(len(b)) > MaxFileSize {
 		return fmt.Errorf("附件超过缓存容量")
 	}
+	db, err := c.open()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := c.sweep(db, time.Now()); err != nil {
+		return err
+	}
+	err = c.put(db, env, key, b)
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		if reclaim := c.evictOldest(db, int64(len(b))); reclaim == nil {
+			err = c.put(db, env, key, b)
+		}
+	}
+	return err
+}
+
+func (c *Cache) evictOldest(db *appdb.Handle, need int64) error {
+	for need > 0 {
+		var file string
+		var size int64
+		err := db.QueryRow("DELETE FROM download_cache WHERE (env,key)=(SELECT env,key FROM download_cache WHERE instr(key,?)!=1 ORDER BY touched LIMIT 1) RETURNING file,size", attachmentcache.CheckpointPrefix).Scan(&file, &size)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := c.remove([]string{file}); err != nil {
+			return err
+		}
+		need -= size
+	}
+	return nil
+}
+
+func (c *Cache) sweep(db *appdb.Handle, now time.Time) error {
+	if now.Sub(c.lastSweep) < attachmentcache.SweepInterval {
+		return nil
+	}
+	rows, err := db.Query("DELETE FROM download_cache WHERE touched<=? OR (touched<=? AND instr(key,?)=1) RETURNING file", now.Add(-attachmentcache.PreviewIdle).UnixNano(), now.Add(-attachmentcache.CheckpointIdle).UnixNano(), attachmentcache.CheckpointPrefix)
+	if err != nil {
+		return err
+	}
+	if err = c.removeRows(rows); err == nil {
+		c.lastSweep = now
+	}
+	return err
+}
+
+func (c *Cache) put(db *appdb.Handle, env, key string, b []byte) error {
 	if err := os.MkdirAll(c.Root, 0700); err != nil {
 		return err
 	}
@@ -79,11 +132,6 @@ func (c *Cache) Put(env, key string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	db, err := c.open()
-	if err != nil {
-		return err
-	}
-	defer db.Close()
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -101,20 +149,6 @@ func (c *Cache) Put(env, key string, b []byte) error {
 	_, err = tx.Exec("INSERT INTO download_cache VALUES(?,?,?,?,?) ON CONFLICT(env,key) DO UPDATE SET file=excluded.file,size=excluded.size,touched=excluded.touched", env, key, filepath.Base(file), len(b), time.Now().UnixNano())
 	if err != nil {
 		return err
-	}
-	var size int64
-	if err = tx.QueryRow("SELECT coalesce(sum(size),0) FROM download_cache").Scan(&size); err != nil {
-		return err
-	}
-	for size > limit {
-		var name string
-		var n int64
-		err = tx.QueryRow("DELETE FROM download_cache WHERE (env,key)=(SELECT env,key FROM download_cache ORDER BY touched LIMIT 1) RETURNING file,size").Scan(&name, &n)
-		if err != nil {
-			return err
-		}
-		size -= n
-		garbage = append(garbage, name)
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -155,6 +189,11 @@ func (c *Cache) clear(env, prefix string) error {
 	if err != nil {
 		return err
 	}
+	return c.removeRows(rows)
+}
+
+func (c *Cache) removeRows(rows *sql.Rows) error {
+	var err error
 	var names []string
 	for rows.Next() {
 		var name string

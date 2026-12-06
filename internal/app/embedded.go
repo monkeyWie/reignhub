@@ -45,6 +45,7 @@ func StartEmbedded(ctx context.Context, c config.Config, factories ...terminal.F
 	if err != nil {
 		return nil, err
 	}
+	agents.PrepareLoginPath(ctx)
 	attachments := assets.NewInDatabase(filepath.Join(c.DataDir, "attachments"), appdb.Path(c.DataDir))
 	backend := codex.New(c, key, events.New(), attachments)
 	providers := map[string]provider.Provider{"codex-app": backend}
@@ -55,6 +56,7 @@ func StartEmbedded(ctx context.Context, c config.Config, factories ...terminal.F
 			continue
 		}
 		p := agents.New(ctx, id, def, c.DataDir, attachments)
+		agents.UseZCodeLogin(p)
 		providers[id] = p
 		closers = append(closers, p.Close)
 	}

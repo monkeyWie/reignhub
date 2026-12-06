@@ -128,22 +128,29 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	if err := c.write(ctx, map[string]any{"id": json.Number(id), "method": method, "params": params}); err != nil {
 		return err
 	}
+	var msg Message
 	select {
-	case msg := <-ch:
-		if msg.Error != nil {
-			return msg.Error
-		}
-		if result != nil {
-			if err := json.Unmarshal(msg.Result, result); err != nil {
-				return fmt.Errorf("decode %s: %w", method, err)
-			}
-		}
-		return nil
+	case msg = <-ch:
 	case <-c.done:
-		return errors.New("Codex connection closed")
+		// A short-lived executor can deliver its final reply and EOF together.
+		// Once done is closed the read loop has delivered all pending frames.
+		select {
+		case msg = <-ch:
+		default:
+			return errors.New("Codex connection closed")
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if msg.Error != nil {
+		return msg.Error
+	}
+	if result != nil {
+		if err := json.Unmarshal(msg.Result, result); err != nil {
+			return fmt.Errorf("decode %s: %w", method, err)
+		}
+	}
+	return nil
 }
 
 func (c *Client) Notify(ctx context.Context, method string, params any) error {
@@ -210,6 +217,9 @@ func (c *Client) readLoop() {
 			continue
 		}
 		reply := func(ctx context.Context, result any) error {
+			if e, ok := result.(*Error); ok {
+				return c.write(ctx, map[string]any{"id": json.RawMessage(m.ID), "error": e})
+			}
 			return c.write(ctx, map[string]any{"id": json.RawMessage(m.ID), "result": result})
 		}
 		if c.observer != nil {

@@ -5,6 +5,7 @@ package webapi
 import (
 	"context"
 	"encoding/json"
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -104,6 +105,10 @@ func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0]["terminal"] != true || rows[0]["terminalProfiles"] != terminal.SupportsProfiles {
 		t.Fatal("verified terminal features missing from device list", rows, err)
 	}
+	network := obj(rows[0]["network"])
+	if obj(network["paths"])["Relay · WebSocket"] != "active" || network["signal"] != "connected" {
+		t.Fatal("browser route diagnostics", network)
+	}
 	first := h.client(id)
 	if resolves.Load() != 0 {
 		t.Fatal("cached reconnect resolved device again")
@@ -136,6 +141,22 @@ func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 	}
 	if resolves.Load() != 1 {
 		t.Fatalf("full discovery fallback count: %d", resolves.Load())
+	}
+	modeCtx, mode := connectivity.WithRouteMode(setup, false)
+	for _, forced := range []bool{false, true} {
+		mode.Set(forced)
+		previous := h.client(id)
+		listed, err := reconnect(modeCtx)
+		if err != nil || arr(listed)[0]["relayOnly"] != forced || h.client(id) == previous {
+			t.Fatal("switching live browser pool", forced, err)
+		}
+		if forced {
+			for _, r := range h.client(id).Metrics()["routes"].([]map[string]any) {
+				if !strings.HasPrefix(r["path"].(string), "Relay") {
+					t.Fatal("direct route in forced mode", r)
+				}
+			}
+		}
 	}
 	saved["reconnectDisabled"] = true
 	if err = storage.SaveEnvironment(context.Background(), saved); err != nil {

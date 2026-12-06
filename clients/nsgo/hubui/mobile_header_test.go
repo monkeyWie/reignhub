@@ -93,8 +93,11 @@ func testMobileHeader(t *testing.T, dark bool) {
 		t.Fatal("menu heading must occupy the original More row", top, more)
 	}
 	app.Screenshot(choose(dark, "mobile-header-actions-dark", "mobile-header-actions"))
-	app.Press("id:attachment-cache")
-	app.WaitUntil(time.Second, func() bool { return s.dialog.GetUntracked() == "clear-cache" })
+	if app.Exists("id:attachment-cache") {
+		t.Fatal("device cache is in the conversation menu")
+	}
+	app.Press("id:downloads")
+	app.WaitUntil(time.Second, func() bool { return s.dialog.GetUntracked() == "downloads" })
 }
 
 func waitCompactConnection(app *nsgotest.App, status string) {

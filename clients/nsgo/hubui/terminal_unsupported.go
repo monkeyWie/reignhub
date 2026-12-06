@@ -1,4 +1,4 @@
-//go:build android || (!darwin && !windows && !linux && !(js && wasm && !nsgominiprogram && !nsgoharmony))
+//go:build (android && !arm64) || (!darwin && !windows && !linux && !(js && wasm && !nsgominiprogram && !nsgoharmony))
 
 package hubui
 

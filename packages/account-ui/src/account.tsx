@@ -371,7 +371,6 @@ export function AccountPage({
       ) : (
         <section className="sign-in-panel">
           <h1>登录 ReignHub</h1>
-          <p className="muted">登录后即可访问同一账号下的设备。</p>
           {(providers.includes("email") || providers.includes("password")) && (
             <EmailSignIn
               methods={providers}
@@ -398,8 +397,8 @@ export function AccountPage({
           )}
           {legal && (
             <p className="muted account-legal">
-              登录即表示你同意 <a href={legal.terms}>服务条款</a>，并已阅读{" "}
-              <a href={legal.privacy}>隐私政策</a>。
+              <a href={legal.terms}>服务条款</a> ·{" "}
+              <a href={legal.privacy}>隐私政策</a>
             </p>
           )}
         </section>

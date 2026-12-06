@@ -21,7 +21,7 @@ type catalogueState struct {
 	polling, manual, cached, cacheLoading bool
 	loaded                                bool
 	completed                             map[string]bool
-	codexAccess                           map[string]sessionWriteAccess
+	writeAccess                           map[string]map[string]sessionWriteAccess
 	nextPoll                              time.Time
 	pollInterval                          time.Duration
 }
@@ -77,7 +77,7 @@ func (s *State) reconcileEnvironments() {
 		}
 		ready[id] = s.connectionReady(id)
 		if !ready[id] {
-			c.codexAccess = nil
+			c.writeAccess = nil
 			if c.polling || !c.nextPoll.IsZero() {
 				s.cancelTargetCatalogue(id)
 			}
@@ -287,8 +287,11 @@ func (s *State) applyCataloguePage(providerID string, incoming []Object, complet
 }
 func (s *State) applyEnvironmentPage(target, providerID string, incoming []Object, complete bool) {
 	c := s.catalogue(target)
-	if providerID == "codex-app" && (complete || c.codexAccess == nil) {
-		c.codexAccess = make(map[string]sessionWriteAccess, len(incoming))
+	if c.writeAccess == nil {
+		c.writeAccess = map[string]map[string]sessionWriteAccess{}
+	}
+	if complete || c.writeAccess[providerID] == nil {
+		c.writeAccess[providerID] = make(map[string]sessionWriteAccess, len(incoming))
 	}
 	s.observeSessionActivity(target, incoming)
 	if complete {
@@ -306,15 +309,11 @@ func (s *State) applyEnvironmentPage(target, providerID string, incoming []Objec
 	for _, session := range incoming {
 		if str(session, "providerId") == providerID && visibleSession(session) {
 			key := providerID + "|" + str(session, "id")
-			if providerID == "codex-app" {
-				access := writeAllowed
-				if flag(session, "codexOwnerCheckPending") {
-					access = writeUnconfirmed
-				} else if flag(session, "codexOwnerUnreachable") {
-					access = writeLocked
-				}
-				c.codexAccess[str(session, "id")] = access
+			access := writeAllowed
+			if str(session, "writeAccess") != "" {
+				access = reportedWriteAccess(session)
 			}
+			c.writeAccess[providerID][str(session, "id")] = access
 			next := copyObject(session)
 			if strings.TrimSpace(str(next, "title")) == "" {
 				next["title"] = previous[key]["title"]
@@ -333,7 +332,7 @@ func (s *State) applyEnvironmentPage(target, providerID string, incoming []Objec
 		c.completed[providerID] = true
 	}
 	if w := s.stream; w != nil && w.writerReady && w.target == target && w.provider == providerID {
-		access, listed := c.codexAccess[w.session]
+		access, listed := c.writeAccess[providerID][w.session]
 		if access == writeLocked || complete && !listed {
 			w.writerReady = false
 		}

@@ -29,7 +29,11 @@ func agentIcon(providerID string) *core.SVG {
 		key = "deepseek"
 	case "gemini":
 		key = "googlegemini"
-	case "cursor", "opencode", "pi":
+	case "grok-build":
+		key = "grok"
+	case "muse-code":
+		key = "muse"
+	case "antigravity", "cursor", "kiro", "opencode", "pi", "zcode":
 		key = providerID
 	}
 	if svg := brandLogos[key]; svg != nil {

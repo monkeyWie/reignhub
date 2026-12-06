@@ -137,13 +137,12 @@ func displayRecords(t Object) (Object, int) {
 			case str(item, "type") == "contextCompaction":
 				flush()
 				items = append(items, item)
+			case str(item, "type") == "turnDiff":
+				process = append(process, item)
 			case visibleTool(item):
-				tool := Object{"id": item["id"], "role": "tool", "type": item["type"], "status": item["status"], "activities": item["activities"]}
-				if terminal {
-					process = append(process, tool)
-				} else {
-					items = append(items, tool)
-				}
+				tool := Object{"id": item["id"], "role": "tool", "type": item["type"], "status": item["status"], "activities": item["activities"], "fileChanges": item["fileChanges"]}
+				// Adjacent live tools also render as one activity row.
+				process = append(process, tool)
 			case (role == "user" || role == "assistant") && messageHasContent(item):
 				if terminal && role == "assistant" && str(item, "phase") == "commentary" {
 					process = append(process, item)
@@ -469,8 +468,15 @@ func (s *State) olderPage(owner context.Context, fill bool, current func() bool)
 			}
 			s.readingPages = append([]persistence.HistoryPage{stored}, previous[:min(len(previous), historyWindowPages-1)]...)
 			s.reading = pageView(s.readingPages)
-			if len(s.readingPages) < historyWindowPages && s.readingOverlap != nil {
-				s.reading = joinPages(s.reading, s.readingOverlap, persistence.PageSize)
+			// Dense tool summaries can occupy only a handful of slots even
+			// when every indexed page is present. Keep their live seam while
+			// there is room in the bounded reading window.
+			remaining := persistence.WindowSize
+			for _, turn := range objects(s.reading["turns"]) {
+				remaining -= max(1, len(objects(turn["items"])))
+			}
+			if remaining > 0 && s.readingOverlap != nil && len(previous) < historyWindowPages {
+				s.reading = joinPages(s.reading, s.readingOverlap, min(remaining, persistence.PageSize))
 			} else {
 				s.readingOverlap = nil
 			}

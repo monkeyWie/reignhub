@@ -17,6 +17,16 @@ import (
 
 func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, cached relay.Routes, direct []nativepath.Endpoint) (*Client, error) {
 	pool := connectivity.NewPathPool(ctx, connectivity.PathOps[*Client]{
+		Mapping: func(c *Client, path string) connectivity.Mapping { return c.wire.mapping(path) },
+		Signal: func(c *Client) string {
+			if c.wire.ws == nil {
+				return ""
+			}
+			if c.wire.signalLost.Load() {
+				return "disconnected"
+			}
+			return "connected"
+		},
 		Standby: func(ctx context.Context, c *Client) {
 			if c.wire.independent != nil {
 				_ = c.wire.independent.link.Send(ctx, 0, []byte{4})
@@ -52,7 +62,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 	var failure error
 	seen := map[string]bool{}
 
-	start := func(id string, dial func(context.Context) (*Client, error)) {
+	start := func(id, path, via, address string, mode Options, dial func(context.Context, Options) (*Client, error)) {
 		mu.Lock()
 		if seen[id] {
 			mu.Unlock()
@@ -60,9 +70,12 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 		}
 		seen[id] = true
 		mu.Unlock()
+		finish := pool.BeginDial(id, path, via, address)
 		wg.Go(func() {
 			started := time.Now()
-			c, err := dial(race)
+			mode.Progress = pool.ObserveDial(id, opts.Progress)
+			c, err := dial(connectivity.WithProgress(race, mode.Progress), mode)
+			defer finish(err)
 			if err != nil {
 				mu.Lock()
 				failure = errors.Join(failure, fmt.Errorf("%s: %w", id, err))
@@ -71,12 +84,12 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 				return
 			}
 			connectivity.Note(race, "dial:"+id, "transport", "已验证候选路径", fmt.Sprintf("%s · %d ms", c.Path(), time.Since(started).Milliseconds()), "success")
-			pool.Add(race, c, c.wire.meter.ProbeDuration())
+			pool.AddRoute(race, c, c.wire.meter.ProbeDuration(), id)
 		})
 	}
 	relayOpts := opts
 	relayOpts.RelayOnly = true
-	start("signal/relay", func(ctx context.Context) (*Client, error) { return Connect(ctx, p, relayOpts) })
+	start("signal/relay", "Relay · WebSocket", "service", p.Relay, relayOpts, func(ctx context.Context, mode Options) (*Client, error) { return Connect(ctx, p, mode) })
 	directModes := map[string]Options{}
 	if !opts.RelayOnly {
 		for _, name := range []string{"QUIC", "TCP", "WebRTC"} {
@@ -89,7 +102,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 			mode.DisableTCP = name != "TCP"
 			mode.DisableWebRTC = name != "WebRTC"
 			directModes[name] = mode
-			start("signal/"+name, func(ctx context.Context) (*Client, error) { return Connect(ctx, p, mode) })
+			start("signal/"+name, "P2P · "+name, "service", p.Relay, mode, func(ctx context.Context, mode Options) (*Client, error) { return Connect(ctx, p, mode) })
 		}
 	}
 	addRoutes := func(routes relay.Routes) {
@@ -102,15 +115,15 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 				if addr == "" || network == "QUIC" && opts.DisableQUIC {
 					continue
 				}
+				via := "direct"
 				kind := "P2P"
+				mode := opts
 				if node != nil {
 					kind = "Relay"
+					via = "node"
+					mode = relayOpts
 				}
-				start(kind+"/"+network+"/"+addr+"/"+e.Pin, func(ctx context.Context) (*Client, error) {
-					mode := opts
-					if node != nil {
-						mode = relayOpts
-					}
+				start(kind+"/"+network+"/"+addr+"/"+e.Pin, kind+" · "+network, via, addr, mode, func(ctx context.Context, mode Options) (*Client, error) {
 					return connectPaired(ctx, p, mode, device, routes.Grant, e, network, node)
 				})
 			}
@@ -125,8 +138,22 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 				continue
 			}
 			add(n.Endpoint, n)
+			// Different node transports may use different servers. The dial race
+			// has not yet picked one for this signaling attempt.
+			nodeAddress := ""
+			for _, transport := range []string{"QUIC", "TCP", "WSS"} {
+				address := connectivity.NodeAddress(n.AddressFor(transport))
+				if address == "" {
+					continue
+				}
+				if nodeAddress != "" && nodeAddress != address {
+					nodeAddress = ""
+					break
+				}
+				nodeAddress = address
+			}
 			for name, mode := range directModes {
-				start("node/"+n.Pin+"/"+name, func(ctx context.Context) (*Client, error) {
+				start("node/"+n.Pin+"/"+name, "P2P · "+name, "node", nodeAddress, mode, func(ctx context.Context, mode Options) (*Client, error) {
 					return connectPaired(ctx, p, mode, device, routes.Grant, n.Endpoint, "", n)
 				})
 			}
@@ -160,7 +187,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 	}
 	if opts.FetchRoutes != nil {
 		go func() {
-			tick := time.NewTicker(time.Minute)
+			tick := time.NewTicker(30 * time.Second)
 			defer tick.Stop()
 			for {
 				select {
@@ -168,7 +195,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 					return
 				case <-tick.C:
 				}
-				if r := source.Load(); r != nil && r.Grant != "" && r.Expires == 0 {
+				if !source.NeedsRenewal(time.Now()) {
 					continue
 				}
 				refresh, cancel := context.WithTimeout(life, connectivity.StageTimeout)

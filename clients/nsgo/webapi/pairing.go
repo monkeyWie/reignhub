@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/browserclient"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/reignhub/internal/device"
 )
 
 type Object = map[string]any
@@ -100,7 +100,7 @@ func post(ctx context.Context, service, token, path string, v Object) (Object, e
 		return nil, e
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("%d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return nil, &device.HTTPError{StatusCode: resp.StatusCode, Detail: strings.TrimSpace(string(b))}
 	}
 	var out Object
 	e = json.Unmarshal(b, &out)

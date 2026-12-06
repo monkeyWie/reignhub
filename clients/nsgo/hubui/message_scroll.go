@@ -7,6 +7,7 @@ import "github.com/nsgo-dev/nsgo/core"
 // its pending relative correction and can visibly oscillate during resizing.
 type messageScrollAnchor struct {
 	list            core.Ref
+	questionEditor  *core.Signal[focusedQuestion]
 	atBottom        *core.Signal[bool]
 	pendingRow      *core.ListPosition
 	lastVisible     string
@@ -59,14 +60,54 @@ func (a *messageScrollAnchor) preserveReading(cx *core.Scope, previous []Message
 			return
 		}
 		a.pendingRow = nil
-		for i, row := range s.messageRows {
-			if row.ID == id || old.Role == "work" && row.Role == "work" && row.Turn == old.Turn {
-				a.rebasing = true
-				a.list.ScrollToIndexAt(i, 0, -p.Offset, false)
-				return
-			}
+		if i := readingRowIndex(s.messageRows, old); i >= 0 {
+			a.rebasing = true
+			a.list.ScrollToIndexAt(i, 0, -p.Offset, false)
 		}
 	})
+}
+
+// Prepending history can extend an activity or work disclosure on its leading
+// side. Its key then changes to the first newly included item.
+func readingRowIndex(rows []Message, old Message) int {
+	for i, row := range rows {
+		if row.ID == old.ID {
+			return i
+		}
+	}
+	for i, row := range rows {
+		if row.Turn != old.Turn || row.Role != old.Role {
+			continue
+		}
+		switch old.Role {
+		case "activity":
+			if containsTool(row.Tools, old.Tools) {
+				return i
+			}
+		case "work":
+			if len(old.Details) > 0 {
+				for _, detail := range row.Details {
+					first := old.Details[0]
+					if detail.ID == first.ID || containsTool(detail.Tools, first.Tools) {
+						return i
+					}
+				}
+			}
+		}
+	}
+	return -1
+}
+func containsTool(group, previous []Object) bool {
+	if len(previous) == 0 {
+		return false
+	}
+	id := str(previous[0], "id")
+	for _, tool := range group {
+		if id != "" && str(tool, "id") == id {
+			return true
+		}
+	}
+	return false
 }
 
 // A sliding window can shrink during the final wheel event. The renderer
@@ -152,7 +193,9 @@ func (a *messageScrollAnchor) scroll(e core.ScrollEvent) int {
 	// It must not reverse an in-flight history read.
 	rebasing := a.rebasing
 	a.rebasing = false
-	moved := !rebasing && (a.dragging || stable) && a.offset != previous
+	// A live drag can straddle a page replacement. Offsets on opposite
+	// sides of that geometry change do not describe finger movement.
+	moved := !rebasing && stable && a.offset != previous
 	if a.restoring {
 		if distance <= 1 {
 			a.restoring = false

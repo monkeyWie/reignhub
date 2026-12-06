@@ -2,8 +2,13 @@ package hubui
 
 import (
 	"context"
+	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/reignhub/internal/device"
 	"strings"
 	"time"
+
+	"github.com/clipperhouse/uax29/v2/graphemes"
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -25,10 +30,69 @@ func (s *State) accountName() string {
 	if !flag(s.accountStatus, "linked") {
 		return ""
 	}
-	if name := strings.TrimSpace(str(object(s.accountStatus["user"]), "name")); name != "" {
-		return name
+	user := object(s.accountStatus["user"])
+	for _, key := range []string{"name", "email"} {
+		if value := strings.TrimSpace(str(user, key)); value != "" {
+			return value
+		}
 	}
-	return "已登录"
+	return ""
+}
+
+func (s *State) accountAvatar(cx *core.Scope, size core.Points) core.Node {
+	return core.View{TestID: "account-avatar", Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: size / 2, FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+		StyleFunc: func() core.Style { return core.Style{Background: palette(cx).selected} },
+		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+			initial := graphemes.FromString(s.accountName())
+			if initial.Next() {
+				return label(cx, strings.ToUpper(initial.Value()), size/2, false)
+			}
+			return glyph(cx, lucide.User, size/2)
+		})},
+	}
+}
+
+func (s *State) accountEndpoint() (prefix, origin string) {
+	if s.api.CanHost() {
+		origin = str(s.host, "serviceUrl")
+		if origin == "" {
+			origin = serviceOrigin()
+		}
+		return "host.account.", origin
+	}
+	origin, _ = s.cx.Storage().GetItem("account-service")
+	if origin == "" {
+		origin = serviceOrigin()
+	}
+	return "client.account.", origin
+}
+
+func (s *State) didSignIn(origin, email string) {
+	s.stopAccountWatch()
+	s.accountGeneration++
+	s.accountLogin = nil
+	s.accountStatus = Object{"linked": true, "user": Object{"email": email}}
+	if !s.api.CanHost() {
+		if err := s.cx.Storage().SetItem("account-service", strings.TrimRight(strings.TrimSpace(origin), "/")); err != nil {
+			s.error = err.Error()
+		}
+	}
+	s.changed()
+	s.refreshAccountStatus()
+}
+
+func (s *State) signOut(done func()) {
+	prefix, origin := s.accountEndpoint()
+	s.call("account-logout", prefix+"logout", Object{"service": origin, "name": s.clientName}, func(any) {
+		s.stopAccountWatch()
+		s.accountGeneration++
+		s.accountLogin, s.accountStatus = nil, Object{"linked": false}
+		if err := s.cx.Storage().SetItem("account-signed-out:"+origin, "1"); err != nil {
+			s.error = err.Error()
+		}
+		s.applyAccountDirectory(origin, nil)
+		done()
+	})
 }
 
 func (s *State) refreshAccountStatus() {
@@ -40,24 +104,23 @@ func (s *State) refreshAccountStatus() {
 		return
 	}
 	s.accountStatusLoading = true
+	s.changed()
 	s.accountChecked = time.Now()
-	method, origin := "client.account.status", serviceOrigin()
-	if s.api.CanHost() {
-		method = "host.account.status"
-		if configured := str(s.host, "serviceUrl"); configured != "" {
-			origin = configured
-		}
-	}
+	prefix, origin := s.accountEndpoint()
+	generation := s.accountGeneration
+	requestedOrigin := origin
 	params := Object{"service": origin, "name": s.clientName}
 	go func() {
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 		defer cancel()
-		v, err := s.api.Call(ctx, method, params, "", nil)
+		v, err := s.api.Call(ctx, prefix+"status", params, "", nil)
 		var directory []Object
 		var listErr error
 		if err == nil && flag(object(v), "linked") {
-			var list any
-			list, listErr = s.api.Call(ctx, strings.TrimSuffix(method, "status")+"devices", params, "", nil)
+			list := v
+			if object(v)["devices"] == nil {
+				list, listErr = s.api.Call(ctx, prefix+"devices", params, "", nil)
+			}
 			directory = objects(object(list)["devices"])
 			if service := str(object(list), "service"); service != "" {
 				origin = service
@@ -65,22 +128,104 @@ func (s *State) refreshAccountStatus() {
 		}
 		s.cx.Post(func() {
 			s.accountStatusLoading = false
+			defer s.changed()
 			if s.accountRefreshPending {
 				s.accountRefreshPending = false
 				defer s.refreshAccountStatus()
 			}
-			if s.ctx.Err() == nil && err == nil {
+			if s.ctx.Err() == nil && generation == s.accountGeneration {
+				if _, current := s.accountEndpoint(); current != requestedOrigin {
+					return
+				}
+				if err != nil {
+					s.accountReadFailures++
+					return
+				}
+				s.accountReadFailures = 0
 				s.accountStatus = object(v)
 				if flag(s.accountStatus, "linked") {
+					if _, hidden := s.cx.Storage().GetItem("account-signed-out:" + origin); hidden {
+						s.cx.Storage().RemoveItem("account-signed-out:" + origin)
+					}
 					s.accountLogin = nil
 				}
 				if listErr == nil {
 					s.applyAccountDirectory(origin, directory)
 				}
-				s.changed()
+				s.syncAccountWatch(prefix, origin)
 			}
 		})
 	}()
+}
+
+func (s *State) stopAccountWatch() {
+	if s.accountWatchCancel != nil {
+		s.accountWatchCancel()
+		s.accountWatchCancel = nil
+	}
+	s.accountWatchOrigin = ""
+	s.accountWatchReady = false
+}
+
+func (s *State) syncAccountWatch(prefix, origin string) {
+	if !flag(s.accountStatus, "directoryWatch") || !flag(s.accountStatus, "linked") {
+		s.stopAccountWatch()
+		return
+	}
+	if s.accountWatchOrigin == origin {
+		return
+	}
+	s.stopAccountWatch()
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.accountWatchCancel, s.accountWatchOrigin = cancel, origin
+	params := Object{"service": origin, "name": s.clientName}
+	go func() {
+		delay := time.Second
+		for ctx.Err() == nil {
+			connected := false
+			watch := device.WithAccountChange(ctx, func(event string) {
+				connected = true
+				s.cx.Post(func() {
+					if ctx.Err() == nil {
+						s.accountWatchReady = true
+						if host, online := strings.CutPrefix(event, "online:"); online {
+							s.accountHostOnline(origin, host)
+							return
+						}
+						s.refreshAccountStatus()
+					}
+				})
+			})
+			_, _ = s.api.Call(watch, prefix+"watch", params, "", nil)
+			if ctx.Err() != nil {
+				return
+			}
+			s.cx.Post(func() {
+				if ctx.Err() == nil {
+					s.accountWatchReady = false
+				}
+			})
+			if connected {
+				delay = time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(connectivity.RetryJitter(delay)):
+			}
+			delay = min(5*time.Minute, 2*delay)
+		}
+	}()
+}
+
+func (s *State) accountRefreshInterval() time.Duration {
+	if s.accountReadFailures > 0 {
+		return min(10*time.Minute, 5*time.Second<<min(s.accountReadFailures-1, 7))
+	}
+	if s.accountWatchReady {
+		return 6 * time.Hour
+	}
+	return 30 * time.Second
 }
 
 func (s *State) sidebarMenu(cx *core.Scope) core.Node {
@@ -93,7 +238,15 @@ func (s *State) sidebarMenu(cx *core.Scope) core.Node {
 	refresh := s.refreshSessionsButton(cx).(core.View)
 	refresh.Style.JustifyContent = core.JustifyStart
 	refresh.Children = append(refresh.Children, label(cx, "刷新会话", 13, false))
-	return base.Popover{TestID: "sidebar-menu", Label: "设置与账号", Open: open.Get,
+	linked := core.NewMemo(cx, func() bool { s.read(); return flag(s.accountStatus, "linked") })
+	msg := locales.For(cx)
+	menuLabel := func() string {
+		if name := s.accountName(); name != "" {
+			return name + " · " + msg.AccountMenu()
+		}
+		return msg.AccountMenu()
+	}
+	return base.Popover{TestID: "sidebar-menu", LabelFunc: menuLabel, Open: open.Get,
 		OnOpenChange: func(value bool, _ base.Reason) {
 			open.Set(value)
 			if value {
@@ -101,25 +254,36 @@ func (s *State) sidebarMenu(cx *core.Scope) core.Node {
 			}
 		},
 		Placement: core.PlaceTop, Align: core.AlignStart, Offset: 6, Margin: 8,
-		Style:     core.Style{MinHeight: core.Pt(40), MinWidth: core.Pt(40), MaxWidth: core.Pct(75), Padding: core.All(10), CornerRadius: 8, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+		Style:     core.Style{MinHeight: core.Pt(40), MinWidth: core.Pt(40), MaxWidth: core.Pct(75), Padding: core.Symmetric(4, 8), CornerRadius: 8, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 		StyleFunc: func() core.Style { return pressStyle(cx) },
-		Tooltip:   tooltipCard(cx, label(cx, "设置与账号", 12, false)),
-		Trigger: core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinWidth: core.Pt(0)}, Children: []core.Node{
-			glyph(cx, lucide.Settings, 16), core.Show{When: func() bool { return s.accountName() != "" }, Then: func(cx *core.Scope) core.Node {
-				return singleLine(cx, s.accountName, 13, false)
-			}},
-		}},
+		Tooltip: tooltipCard(cx, dynamicText(cx, func() string {
+			if name := s.accountName(); name != "" {
+				return name
+			}
+			return msg.AccountMenu()
+		}, 12, false)),
+		Trigger: core.Dynamic(func(cx *core.Scope) core.Node {
+			if linked.Get() {
+				return s.accountAvatar(cx, 28)
+			}
+			return glyph(cx, lucide.Settings, 16)
+		}),
 		PopupStyle: core.Style{Padding: core.All(6), Gap: 2, CornerRadius: 12, BorderWidth: 1},
 		PopupStyleFunc: func() core.Style {
 			c := palette(cx)
 			return core.Style{Width: core.Pt(min(250, cx.Env().Window().Width-24)), Background: c.elevated, Color: c.foreground, BorderColor: c.border, Shadows: []core.BoxShadow{{Offset: core.Point{Y: 4}, Blur: 16, Color: core.RGB(0).Faded(.16)}}}
 		},
 		Children: []core.Node{
-			action("account-menu", "账号与设备同步", lucide.User, func() { s.dialog.Set("account") }),
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				return action("account-menu", choose(linked.Get(), msg.AccountTitle(), msg.ConfirmLogin()), lucide.User, func() { s.dialog.Set("account") })
+			}),
 			action("server-settings", "设置", lucide.Settings, func() { s.openSettings("general") }),
 			action("theme-toggle", "切换主题", lucide.SunMoon, s.toggleTheme),
 			refresh,
 			action("sidebar-help", "帮助", lucide.Info, func() { s.openSettings("about") }),
+			core.Show{When: linked.Get, Then: func(cx *core.Scope) core.Node {
+				return leftButton(s.actionButton(cx, "account-logout", msg.SignOut(), lucide.LogOut, "ghost", func() { s.signOut(func() { open.Set(false) }) }))
+			}},
 		},
 	}
 }

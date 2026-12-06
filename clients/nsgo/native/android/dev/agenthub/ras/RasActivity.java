@@ -2,7 +2,10 @@ package dev.agenthub.ras;
 
 import android.os.Bundle;
 import android.os.Build;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.provider.DocumentsContract;
 import android.net.Uri;
@@ -12,6 +15,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -24,6 +29,8 @@ import java.util.HashMap;
 /** The official NSGo host API keeps native features outside app/protocol code. */
 public final class RasActivity extends NsgoActivity {
     private static final int DOWNLOAD_DIRECTORY = 0x5248;
+    private static final int DIRECTORY_ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    private static boolean downloadGrantsRestored;
     private NsgoView.HostReply directoryReply;
     boolean resumed;
     boolean screenAwake;
@@ -35,6 +42,21 @@ public final class RasActivity extends NsgoActivity {
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         NsgoView view = (NsgoView)((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         rasView = view;
+        SharedPreferences folders = getSharedPreferences("download-directories", MODE_PRIVATE);
+        if (!downloadGrantsRestored) {
+            downloadGrantsRestored = true;
+            // Only the last folder outlives the in-memory task list. Other apps
+            // and other ReignHub features own their grants independently.
+            String last = folders.getString("last", "");
+            Set<String> retained = new HashSet<>(folders.getStringSet("grants", java.util.Collections.emptySet()));
+            for (String uri : new HashSet<>(retained)) {
+                if (uri.equals(last)) continue;
+                try { getContentResolver().releasePersistableUriPermission(Uri.parse(uri), DIRECTORY_ACCESS); }
+                catch (SecurityException ignored) { /* Already revoked. */ }
+                retained.remove(uri);
+            }
+            folders.edit().putStringSet("grants", retained).apply();
+        }
         view.handle("ras.focus-composer", (data, reply) -> {
             View entry = data instanceof String ? view.findViewWithTag(data) : null;
             View field = entry == null ? null : entry.findViewWithTag("chat-input");
@@ -99,7 +121,15 @@ public final class RasActivity extends NsgoActivity {
         view.handle("ras.download-directory", (data, reply) -> {
             if (directoryReply != null) { reply.reject("已有目录选择窗口打开"); return; }
             directoryReply = reply;
-            try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), DOWNLOAD_DIRECTORY); }
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    .addFlags(DIRECTORY_ACCESS | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            String last = folders.getString("last", "");
+            if (!last.isEmpty() && canWrite(Uri.parse(last))) {
+                Uri tree = Uri.parse(last);
+                pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                        DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)));
+            }
+            try { startActivityForResult(pick, DOWNLOAD_DIRECTORY); }
             catch (RuntimeException e) { directoryReply = null; reply.reject(e.toString()); }
         });
         view.handle("ras.save-download", (data, reply) -> {
@@ -117,6 +147,8 @@ public final class RasActivity extends NsgoActivity {
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivity(intent);
                 reply.resolve(null);
+            } catch (ActivityNotFoundException e) {
+                reply.reject("设备上没有可打开此类型的应用");
             } catch (RuntimeException e) { reply.reject(e.toString()); }
         });
         openSession(getIntent());
@@ -125,8 +157,25 @@ public final class RasActivity extends NsgoActivity {
         if (request != DOWNLOAD_DIRECTORY) { super.onActivityResult(request, result, data); return; }
         NsgoView.HostReply reply = directoryReply;
         directoryReply = null;
-        if (reply != null) reply.resolve(result == RESULT_OK && data != null && data.getData() != null
-                ? data.getData().toString() : "");
+        if (reply == null) return;
+        Uri tree = result == RESULT_OK && data != null ? data.getData() : null;
+        if (tree == null) { reply.resolve(""); return; }
+        if (!canWrite(tree)) { reply.reject("所选目录没有写入权限"); return; }
+        if ((data.getFlags() & DIRECTORY_ACCESS) == DIRECTORY_ACCESS) {
+            try {
+                getContentResolver().takePersistableUriPermission(tree, DIRECTORY_ACCESS);
+                SharedPreferences folders = getSharedPreferences("download-directories", MODE_PRIVATE);
+                Set<String> grants = new HashSet<>(folders.getStringSet("grants", java.util.Collections.emptySet()));
+                grants.add(tree.toString());
+                folders.edit().putStringSet("grants", grants).putString("last", tree.toString()).apply();
+            } catch (SecurityException ignored) { /* This provider granted access for this session only. */ }
+        }
+        reply.resolve(tree.toString());
+    }
+
+    private boolean canWrite(Uri tree) {
+        return checkUriPermission(tree, android.os.Process.myPid(), android.os.Process.myUid(),
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void writeDownload(Map<?,?> args, NsgoView.HostReply reply) {
@@ -136,6 +185,10 @@ public final class RasActivity extends NsgoActivity {
             if (!getCacheDir().getCanonicalFile().equals(file.getParentFile()) || !file.getName().startsWith("rh-download-"))
                 throw new IllegalArgumentException("无效的下载文件");
             Uri tree = Uri.parse((String) args.get("directory"));
+            if (!canWrite(tree)) {
+                reply.resolve(java.util.Collections.singletonMap("directoryExpired", true));
+                return;
+            }
             Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
             String name = (String) args.get("name");
             created = DocumentsContract.createDocument(getContentResolver(), parent, (String)args.get("mime"), name);
@@ -155,6 +208,10 @@ public final class RasActivity extends NsgoActivity {
             reply.resolve(result);
         } catch (Exception e) {
             if (created != null) try { DocumentsContract.deleteDocument(getContentResolver(), created); } catch (Exception ignored) { }
+            if (e instanceof SecurityException) {
+                reply.resolve(java.util.Collections.singletonMap("directoryExpired", true));
+                return;
+            }
             reply.reject(e.toString());
         }
     }

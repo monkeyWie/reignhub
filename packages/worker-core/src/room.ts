@@ -11,9 +11,10 @@ import {
   type Decision,
 } from "@reignhub/protocol";
 import { devices, type DeviceRow } from "./schema";
+import { assignedRelays } from "./external-relay";
 import { id, issueGrant } from "./crypto";
 import { unrestricted, type CoreEnv, type Policy } from "./types";
-import { body, canAccess, fail, json } from "./index";
+import { body, canAccess, fail, json, routePlan } from "./index";
 interface SocketState {
   protocol: number;
   role: Role;
@@ -23,6 +24,8 @@ interface SocketState {
   peer: string;
   generation: string;
   closed: boolean;
+  hostPlans?: boolean;
+  idleSignal?: boolean;
   directoryRevision?: string;
   holder?: string;
   usageUntil?: number;
@@ -202,6 +205,31 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
     }
     return decision;
   }
+  // Only negotiated P2P signaling may sleep. Check live ownership and policy
+  // before using an expired signaling leg, in either direction.
+  private async renewIdleSignal(ws: WebSocket, state: SocketState) {
+    if (state.route !== "signal" || state.allowRelay || !state.idleSignal)
+      throw new APIError("LEASE_EXPIRED", "连接授权已到期");
+    const decision = await this.decision(state, "renew");
+    if (decision.limits.allowRelay)
+      throw new APIError("RECONNECT_REQUIRED", "连接权益已更新", 409);
+    const next = await issueGrant(
+      this.env,
+      state.host,
+      state.device,
+      state.role,
+      decision,
+    );
+    if (ws.readyState !== WebSocket.OPEN || this.state(ws)?.closed)
+      throw new APIError("LEASE_EXPIRED", "连接授权已到期");
+    if (decision.directoryRevision !== state.directoryRevision) {
+      state.directoryRevision = decision.directoryRevision;
+      this.send(ws, { kind: "directory-changed" });
+    }
+    state.grant = next.ticket;
+    state.expires = next.expires;
+    ws.serializeAttachment(state);
+  }
   async fetch(request: Request): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.handle(request));
   }
@@ -258,6 +286,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       const relay = url.pathname === routes.relay;
       const currentHost = this.host();
       let state: SocketState;
+      let hostDecision: Decision | undefined;
       if (relay) {
         const peer = url.searchParams.get("peer");
         const signal = this.sockets(role).find((ws) => {
@@ -300,6 +329,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           { device: deviceID, host: hostID, role },
           "connect",
         );
+        if (role === "host") hostDecision = decision;
         const grant = await issueGrant(
           this.env,
           hostID,
@@ -318,6 +348,15 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
             role === "host" ? peer : this.state(currentHost!)!.generation,
           closed: false,
           directoryRevision: decision.directoryRevision,
+          idleSignal:
+            !decision.limits.allowRelay &&
+            (role === "host"
+              ? url.searchParams.get("hostPlans") === "1"
+              : !!currentHost &&
+                !!this.state(currentHost)?.hostPlans &&
+                url.searchParams.get("idleSignal") === "1"),
+          hostPlans:
+            role === "host" && url.searchParams.get("hostPlans") === "1",
           grant: grant.ticket,
           expires: grant.expires,
           allowRelay: decision.limits.allowRelay,
@@ -332,12 +371,19 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       const [client, server] = Object.values(new WebSocketPair());
       server.serializeAttachment(state);
       this.ctx.acceptWebSocket(server, [state.route, role]);
+      if (hostDecision && !currentHost && this.policy.hostOnline)
+        this.ctx.waitUntil(
+          this.policy
+            .hostOnline(this.env, hostID, hostDecision)
+            .catch(() => {}),
+        );
       // Auto-response bypasses JS and duration billing during idle periods.
       this.ctx.setWebSocketAutoResponse(
         new WebSocketRequestResponsePair("reign:ping", "reign:pong"),
       );
       this.send(server, {
         kind: "welcome",
+        idleSignal: state.idleSignal,
         peer: state.peer,
         protocol: PROTOCOL,
         allowRelay: state.allowRelay,
@@ -417,6 +463,26 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
         ws.serializeAttachment(state);
         this.send(ws, {
           kind: "lease",
+          ...(state.hostPlans
+            ? {
+                routePlan:
+                  decision.limits.allowRelay &&
+                  assignedRelays(
+                    this.env,
+                    state.host,
+                    decision.limits.relayNodes ?? 3,
+                  ).length > 0
+                    ? await routePlan(
+                        this.env,
+                        this.policy,
+                        state.host,
+                        state.device,
+                        state.role,
+                        decision,
+                      )
+                    : { grant: "" },
+              }
+            : {}),
           peer: state.peer,
           grant: state.grant,
           allowRelay: state.allowRelay,
@@ -444,6 +510,13 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           data.serializeAttachment(leg);
         }
         return;
+      }
+      if (
+        state.expires <= now &&
+        state.idleSignal &&
+        (f.kind === "hello" || f.kind === "signal")
+      ) {
+        await this.renewIdleSignal(ws, state);
       }
       const auth = state;
       if (auth.expires <= now)
@@ -496,8 +569,12 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
             )
               return;
           } else if (targetAuth.expires <= now) {
-            this.disconnect(target, 1008, "signaling authorization expired");
-            return;
+            try {
+              await this.renewIdleSignal(target, targetAuth);
+            } catch {
+              this.disconnect(target, 1008, "signaling authorization expired");
+              return;
+            }
           }
           this.send(target, {
             peer: targetAuth.peer,

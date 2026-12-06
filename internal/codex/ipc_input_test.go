@@ -92,6 +92,43 @@ func TestIPCTextInputsSafeForOptimisticAppRendering(t *testing.T) {
 	}
 }
 
+func TestStaleSteerWakesHistoryWithoutSubmittingAgain(t *testing.T) {
+	p := New(config.Config{}, "", events.New())
+	requests := make(chan string, 4)
+	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
+		switch m.Method {
+		case "thread/resume":
+			return map[string]any{}, nil
+		case "turn/steer":
+			requests <- m.Method
+			return nil, &rpc.Error{Code: -32600, Message: "no active turn to steer"}
+		case "turn/start":
+			requests <- m.Method
+			return map[string]any{}, nil
+		}
+		t.Errorf("unexpected method %s", m.Method)
+		return nil, nil
+	})
+	log := p.stream().log
+	epoch, cursor := log.Position()
+	err := p.Steer(t.Context(), "session", "finished", "follow-up")
+	var rpcErr *rpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != -32600 || control.OutcomeUnknown(err) {
+		t.Fatalf("expected a definite rejection, got %v", err)
+	}
+	batch, err := log.Probe(t.Context(), "session", epoch, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed := false
+	for _, event := range batch.Events {
+		refreshed = refreshed || event.Kind == "snapshot" && event.SessionID == "session"
+	}
+	if !refreshed || len(requests) != 1 || <-requests != "turn/steer" {
+		t.Fatal("stale submission must wake a history read without another write")
+	}
+}
+
 func TestIPCSteerUsesOwnerCompletedStateBeforeDispatch(t *testing.T) {
 	p := New(config.Config{}, "", events.New())
 	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
@@ -141,11 +178,14 @@ func TestIPCOwnerPublicationNormalizesTextWithoutDiscardingRichElements(t *testi
 	b := newAppIPC(p)
 	defer b.cancel()
 	rich := map[string]any{"type": "text", "text": "reference", "text_elements": []any{map[string]any{"byteRange": map[string]any{"start": 0, "end": 9}, "placeholder": "reference"}}}
-	o := &ownedThread{metadata: map[string]any{"cwd": "/fixture"}, settings: map[string]any{}, turns: []map[string]any{{"id": "turn", "status": "completed", "items": []any{
+	o := &ownedThread{metadata: map[string]any{"cwd": "/fixture", "projectId": "fixture-project"}, settings: map[string]any{"runtimeWorkspaceRoots": []string{"/fixture", "/assets"}}, turns: []map[string]any{{"id": "turn", "status": "completed", "items": []any{
 		map[string]any{"id": "user", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": "raw server input"}, rich}},
 		map[string]any{"id": "steer", "type": "steeringUserMessage", "input": []any{map[string]string{"type": "text", "text": "steer"}}},
 	}}}}
 	state := b.ownerState("fixture", o)
+	if stateThread(state).ProjectID != "fixture-project" || state["workspaceKind"] != "project" || len(array(object(state["currentPermissions"])["runtimeWorkspaceRoots"])) != 2 {
+		t.Fatal("IPC projection lost native workspace")
+	}
 	turns, _, err := stateTurns(state)
 	if err != nil {
 		t.Fatal(err)

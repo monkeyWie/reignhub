@@ -44,19 +44,27 @@ func WaitAccountHost(ctx context.Context, service, token, binding string) error 
 
 // AccountRequest carries the inputs for a single authenticated account operation.
 type AccountRequest struct {
-	Email           string `json:"email,omitempty"`
-	OTP             string `json:"otp,omitempty"`
-	Password        string `json:"password,omitempty"`
-	Provider        string `json:"provider,omitempty"`
-	ID              string `json:"id,omitempty"`
-	ControllerToken string `json:"controllerToken,omitempty"`
+	IncludeDirectory bool   `json:"includeDirectory,omitempty"`
+	Email            string `json:"email,omitempty"`
+	OTP              string `json:"otp,omitempty"`
+	Password         string `json:"password,omitempty"`
+	Provider         string `json:"provider,omitempty"`
+	ID               string `json:"id,omitempty"`
+	ControllerToken  string `json:"controllerToken,omitempty"`
 }
 
 func AccountAction(ctx context.Context, service, token, action string, params AccountRequest) (map[string]any, error) {
+	if action == "watch" {
+		return nil, watchAccount(ctx, service, token)
+	}
+	if action == "status" {
+		params.IncludeDirectory = true
+	}
 	paths := map[string]string{
 		"send": "/api/account/device-email/send", "verify": "/api/account/device-email/verify",
 		"password": "/api/account/device-email/password", "start": "/api/account/device-login/start",
 		"poll": "/api/account/device-login/poll", "status": "/api/account/device-status", "devices": "/api/account/device-list",
+		"logout": "/api/account/device-logout",
 	}
 	path, ok := paths[action]
 	if !ok {
@@ -93,5 +101,7 @@ func AccountDirectory(ctx context.Context, directory map[string]any, service, se
 		}
 		devices = append(devices, map[string]any{"id": id, "host": host, "service": origin, "connectionId": code, "public": public, "name": d["name"]})
 	}
-	return map[string]any{"devices": devices, "service": origin}, nil
+	directory["devices"], directory["service"] = devices, origin
+	delete(directory, "self")
+	return directory, nil
 }

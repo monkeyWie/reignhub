@@ -6,8 +6,64 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
+
+type staleTurnAPI struct {
+	*independentStreamAPI
+	mutations *retryMessageAPI
+}
+
+func (f *staleTurnAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.call" && (str(r, "method") == "steer" || str(r, "method") == "send") {
+		return f.mutations.Call(ctx, method, p, target, r)
+	}
+	return f.independentStreamAPI.Call(ctx, method, p, target, r)
+}
+
+func TestStalePiFollowUpRestoresDraftAndReadsCompletedTurn(t *testing.T) {
+	f := &staleTurnAPI{
+		independentStreamAPI: &independentStreamAPI{demoAPI: newDemoAPI(), snapshots: make(chan snapshotRequest, 4), events: make(chan Object, 8), approvalsStarted: make(chan struct{})},
+		mutations:            &retryMessageAPI{requests: make(chan retryRequest, 2)},
+	}
+	app, s := conversationFixture(t, f, 360, nil, true)
+	app.Post(func() {
+		s.selected = Object{"id": "demo-chat", "providerId": "pi", "writeAccess": "writable"}
+		w := s.workspace(s.target)
+		w.providers = []Object{{"id": "pi", "capabilities": Object{"steer": true, "send": true, "interrupt": true}}}
+		s.workspaces[s.target] = w
+		s.applyCataloguePage("pi", []Object{s.selected}, true)
+		s.startSessionWatch()
+	})
+	app.WaitUntil(time.Second, func() bool { return len(f.snapshots) == 1 && s.stream.epoch == "live" })
+	old := lifecycleSyncTranscript("inProgress", "working", 0)
+	history := Object{"id": "restored", "status": "completed", "items": []Object{{"id": "reply", "role": "assistant", "text": "prior answer"}}}
+	old["turns"] = append([]Object{history}, objects(old["turns"])...)
+	(<-f.snapshots).reply <- old
+	app.WaitUntil(time.Second, func() bool { return activeTurn(s.transcript) != nil && !s.stream.snapshotInFlight })
+	app.Type("id:chat-input", "  next question  ")
+	app.Press("id:send-message")
+	app.WaitUntil(time.Second, func() bool { return len(f.mutations.requests) == 1 })
+	stale := <-f.mutations.requests
+	if str(stale.params, "method") != "steer" || str(stale.params, "turn") != "work" {
+		t.Fatal("did not exercise a follow-up to the stale turn")
+	}
+	stale.result <- &control.ResponseError{Code: control.TurnChanged, Message: "turn changed"}
+	app.WaitUntil(time.Second, func() bool { return len(f.snapshots) == 1 })
+	(<-f.snapshots).reply <- Object{"streamEpoch": "live", "streamCursor": 1, "session": Object{"id": "demo-chat", "status": "completed"}, "turns": []Object{history}}
+	app.WaitUntil(time.Second, func() bool { return activeTurn(s.transcript) == nil && !s.stream.snapshotInFlight })
+	if app.Find("id:chat-input").Text != "  next question  " || len(f.mutations.requests) != 0 || len(s.outgoing[s.key()]) != 0 {
+		t.Fatal("reconciliation lost the draft, repeated the write or retained the failed bubble")
+	}
+	app.Press("id:send-message")
+	app.WaitUntil(time.Second, func() bool { return len(f.mutations.requests) == 1 })
+	next := <-f.mutations.requests
+	if str(next.params, "method") != "send" || str(next.params, "turn") != "" || str(next.params, "text") != "next question" {
+		t.Fatal("the restored draft did not start a new turn")
+	}
+	next.result <- nil
+}
 
 type outgoingSyncAPI struct {
 	*independentStreamAPI

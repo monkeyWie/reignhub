@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -36,7 +37,7 @@ func (f *lockedChatAPI) Call(ctx context.Context, method string, p Object, targe
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case err := <-result:
-				return Object{"epoch": "live", "reset": true}, err
+				return Object{"epoch": "live", "reset": true, "writeAccess": "writable"}, err
 			}
 		case "session.fork":
 			f.forks <- str(r, "session")
@@ -46,19 +47,20 @@ func (f *lockedChatAPI) Call(ctx context.Context, method string, p Object, targe
 	return f.independentStreamAPI.Call(ctx, method, p, target, r)
 }
 
-func lockedConversation(t *testing.T, f API, width core.Points, fork bool) (*nsgotest.App, *State) {
+func lockedConversation(t *testing.T, f API, width core.Points, fork, dark bool) (*nsgotest.App, *State) {
 	t.Helper()
 	var s *State
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
+		s.setAppearance(choose(dark, "dark", "light"))
 		s.width.Set(width)
-		s.target, s.selected = "demo-device", Object{"id": "demo-chat", "providerId": "codex-app", "codexOwnerUnreachable": true}
+		s.target, s.selected = "demo-device", Object{"id": "demo-chat", "providerId": "codex-app", "writeAccess": "readOnly"}
 		s.devices = []Object{{"id": s.target, "connected": true}}
 		s.providers = []Object{{"id": "codex-app", "capabilities": Object{"sessionFork": fork}}}
 		s.applyCataloguePage("codex-app", []Object{s.selected}, true)
 		return s.conversation(cx, width < compactBreakpoint)
-	}, nsgotest.Size(width, 720), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	}, nsgotest.Size(width, 720), nsgotest.Environment(core.Environment{Locale: "zh-CN", Dark: dark}))
 	return app, s
 }
 
@@ -67,7 +69,9 @@ func TestRestoredCodexComposerWaitsForLiveWriterCheck(t *testing.T) {
 		t.Run(choose(cachedLock, "cached-locked", "cached-writable"), func(t *testing.T) {
 			f := &cachedWorkspaceAPI{demoAPI: newDemoAPI(), liveRelease: make(chan struct{})}
 			f.online.Store(true)
-			f.sessions[0]["codexOwnerUnreachable"] = cachedLock
+			if cachedLock {
+				f.sessions[0]["writeAccess"] = "readOnly"
+			}
 			var s *State
 			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 				s = newState(cx, f)
@@ -93,7 +97,7 @@ func TestRestoredCodexComposerWaitsForLiveWriterCheck(t *testing.T) {
 			assertPending()
 			row := Object{"providerId": "codex-app", "id": "demo-chat"}
 			pending := copyObject(row)
-			pending["codexOwnerCheckPending"] = true
+			pending["writeAccess"] = "unknown"
 			app.Post(func() {
 				s.applyEnvironmentPage("other-device", "codex-app", []Object{row}, true)
 				s.applyCataloguePage("codex-app", []Object{pending}, false)
@@ -138,7 +142,7 @@ func TestPhoneSendWhileCodexDirectoryIsPending(t *testing.T) {
 	f := &writerProbeAPI{retryMessageAPI: &retryMessageAPI{demoAPI: newDemoAPI(), requests: make(chan retryRequest, 2)}, probe: make(chan Object, 1)}
 	app, s := conversationFixture(t, f, 360, Object{}, true)
 	pending := copyObject(s.selected)
-	pending["codexOwnerCheckPending"] = true
+	pending["writeAccess"] = "unknown"
 	app.Post(func() {
 		s.applyCataloguePage("codex-app", []Object{pending}, false)
 		s.startSessionWatch()
@@ -150,7 +154,7 @@ func TestPhoneSendWhileCodexDirectoryIsPending(t *testing.T) {
 	if !app.Find(send).Props.Disabled {
 		t.Fatal("sending enabled before the host confirmed the writer")
 	}
-	f.probe <- Object{"epoch": "live", "reset": true, "codexWriterReady": true}
+	f.probe <- Object{"epoch": "live", "reset": true, "writeAccess": "writable"}
 	app.WaitUntil(3*time.Second, func() bool { return !app.Find(send).Props.Disabled })
 	app.Post(func() { s.applyCataloguePage("codex-app", []Object{pending}, true) })
 	app.Settle()
@@ -166,7 +170,7 @@ func TestPhoneSendWhileCodexDirectoryIsPending(t *testing.T) {
 	request.result <- nil
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:send-loading") })
 	locked := copyObject(s.selected)
-	locked["codexOwnerUnreachable"] = true
+	locked["writeAccess"] = "readOnly"
 	app.Post(func() { s.applyCataloguePage("codex-app", []Object{locked}, true) })
 	app.WaitFor("id:locked-composer", time.Second)
 	app.Post(func() { s.applyCataloguePage("codex-app", []Object{pending}, true) })
@@ -179,7 +183,7 @@ func TestPhoneSendWhileCodexDirectoryIsPending(t *testing.T) {
 
 func TestLockedComposerSyncsHistoryAndRetriesWithoutWriting(t *testing.T) {
 	f := newLockedChatAPI()
-	app, s := lockedConversation(t, f, 390, false)
+	app, s := lockedConversation(t, f, 390, false, false)
 	app.Find("id:locked-composer")
 	if app.Exists("id:chat-input") || app.Exists("id:fork-chat") {
 		t.Fatal("locked host offered an unavailable action")
@@ -210,19 +214,19 @@ func TestLockedComposerSyncsHistoryAndRetriesWithoutWriting(t *testing.T) {
 }
 
 func TestLockedComposerPhoneLayoutAndBranch(t *testing.T) {
-	testLockedComposerBranch(t, 320)
+	testLockedComposerBranch(t, 320, true)
 }
 
 func TestLockedComposerDesktopLayoutAndBranch(t *testing.T) {
-	testLockedComposerBranch(t, 1000)
+	testLockedComposerBranch(t, 1000, false)
 }
 
-func testLockedComposerBranch(t *testing.T, width core.Points) {
+func testLockedComposerBranch(t *testing.T, width core.Points, dark bool) {
 	t.Helper()
 	f := newLockedChatAPI()
-	app, s := lockedConversation(t, f, width, true)
+	app, s := lockedConversation(t, f, width, true, dark)
 	app.Settle()
-	hint := globalBounds(app.Find("text:消息仍会同步，暂时无法在这里发送。请在另一个应用中关闭此会话后重试。"))
+	hint := globalBounds(app.Find("text:消息仍会同步。恢复写入后，可以在这里继续对话。"))
 	retry := globalBounds(app.Find("id:retry-chat"))
 	fork := globalBounds(app.Find("id:fork-chat"))
 	card := globalBounds(app.Find("id:locked-composer"))
@@ -239,7 +243,7 @@ func testLockedComposerBranch(t *testing.T, width core.Points) {
 		t.Fatal("fork did not open a new writable chat")
 	}
 	for _, ss := range s.sessions {
-		if str(ss, "id") == "demo-chat" && !flag(ss, "codexOwnerUnreachable") {
+		if str(ss, "id") == "demo-chat" && str(ss, "writeAccess") != "readOnly" {
 			t.Fatal("fork cleared the source lock")
 		}
 	}
@@ -249,12 +253,39 @@ func TestLockedComposerKeepsOrdinarySidebarStatus(t *testing.T) {
 	var row string
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
-		s.sessions[0]["codexOwnerUnreachable"] = true
+		s.sessions[0]["writeAccess"] = "readOnly"
 		row = sessionRowID("working", s.sessions[0])
 		return s.directory(cx)
 	}, nsgotest.Size(390, 720))
 	app.Find("id:running-" + row)
 	if app.Exists("id:codex-warning-" + row) {
 		t.Fatal("sidebar displayed the writer warning")
+	}
+}
+
+func TestProviderReadOnlyRejectionRestoresDraft(t *testing.T) {
+	f := &retryMessageAPI{demoAPI: newDemoAPI(), requests: make(chan retryRequest, 2)}
+	app, s := conversationFixture(t, f, 320, Object{}, true)
+	row := Object{"id": "demo-chat", "providerId": "another-agent", "writeAccess": "writable"}
+	app.Post(func() { s.selected = row; s.applyCataloguePage("another-agent", []Object{row}, true) })
+	app.Type("id:chat-input", "  keep my draft  ")
+	app.Press("id:send-message")
+	app.WaitUntil(time.Second, func() bool { return len(f.requests) == 1 })
+	req := <-f.requests
+	req.result <- &control.ResponseError{Code: control.SessionReadOnly, Message: "native session is held"}
+	app.WaitFor("id:locked-composer", time.Second)
+	if app.Exists("id:chat-input") || s.error != "" {
+		t.Fatal("locked chat still offered input or a generic error")
+	}
+	app.Post(func() {
+		s.applyEnvironmentPage("other-device", "another-agent", []Object{row}, true)
+		s.applyCataloguePage("codex-app", []Object{{"providerId": "codex-app", "id": "demo-chat", "writeAccess": "writable"}}, true)
+	})
+	app.Settle()
+	app.Find("id:locked-composer")
+	app.Post(func() { s.applyCataloguePage("another-agent", []Object{row}, true) })
+	app.WaitFor("id:chat-input", time.Second)
+	if got := app.Find("id:chat-input").Text; got != "  keep my draft  " || len(f.requests) > 0 || len(s.outgoing[s.key()]) != 0 {
+		t.Fatalf("draft after unlocking %q", got)
 	}
 }

@@ -15,6 +15,8 @@ Use Pi 0.84.3 or newer and the Node.js version required by Pi. ReignHub connects
 
 ## Native sessions and models
 
+Existing Pi conversations also appear under their recorded project. ReignHub shows the Pi session name or the beginning of your first message. You can open the history and continue the same session.
+
 ReignHub launches `pi --mode rpc` and gives each conversation a persistent Pi session file. The working directory remains your selected project. Session files and ReignHub's SQLite history remain on the host, with messages streamed to paired controllers.
 
 Pi reports available models through its own RPC. ReignHub retains both the provider and model ID, including names containing slashes. Your Pi authentication, project configuration and extensions still apply.

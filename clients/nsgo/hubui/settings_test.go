@@ -49,6 +49,12 @@ func TestSettingsNarrowNavigationAndSearch(t *testing.T) {
 	app := startDemo(t, 390, 844)
 	app.WaitFor("id:sidebar-menu", 3*time.Second)
 	sidebarMenuAction(app, "server-settings")
+	panel := globalBounds(app.Find("id:settings-navigation"))
+	app.Type("id:settings-search", "no-such-setting")
+	app.WaitFor("id:settings-search-empty", time.Second)
+	assertSearchMessageCentered(t, app, "settings-results", "没有匹配的设置")
+	app.Screenshot("settings-search-empty-narrow")
+	app.Clear("id:settings-search")
 	app.Type("id:settings-search", "Agent")
 	app.Find("id:settings-nav-agents")
 	if app.Exists("id:settings-nav-general") {
@@ -58,7 +64,7 @@ func TestSettingsNarrowNavigationAndSearch(t *testing.T) {
 	app.WaitFor("id:configure-agent-claude-code", 3*time.Second)
 	for _, id := range []string{"settings-content", "agent-settings-list", "add-agent", "configure-agent-claude-code"} {
 		b := globalBounds(app.Find("id:" + id))
-		if b.Origin.X < 0 || b.Origin.X+b.Size.Width > 390.5 {
+		if b.Origin.X < panel.Origin.X-.5 || b.Origin.X+b.Size.Width > panel.Origin.X+panel.Size.Width+.5 {
 			t.Fatalf("%s overflows: %v", id, b)
 		}
 	}

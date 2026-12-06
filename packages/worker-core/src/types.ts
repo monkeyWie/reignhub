@@ -25,6 +25,7 @@ export interface Policy {
     env: CoreEnv,
     host: string,
   ): Promise<{ client: string; public: string; binding: string }[]>;
+  hostOnline?(env: CoreEnv, host: string, decision: Decision): Promise<void>;
   relayUsageUrl?(env: CoreEnv): string;
   useRelay?(
     env: CoreEnv,

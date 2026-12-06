@@ -3,6 +3,7 @@
 package assets
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -43,6 +44,9 @@ type Store struct {
 	Root     string
 	Database string
 	mu       sync.Mutex
+	// At most one derived thumbnail, shared across its range requests.
+	thumbnailSource, thumbnailHash string
+	thumbnail                      []byte
 }
 
 func New(root string) *Store               { return &Store{Root: root} }
@@ -135,15 +139,31 @@ func (s *Store) archive(r record) error {
 	if e != nil {
 		return e
 	}
-	result, e := db.Exec("INSERT INTO host_assets VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE scope=excluded.scope", r.Meta.ID, r.Scope, raw)
+	tx, e := db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	result, e := tx.Exec("INSERT INTO host_assets VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE scope=excluded.scope", r.Meta.ID, r.Scope, raw)
 	if e != nil {
 		return e
 	}
 	count, e := result.RowsAffected()
+	if e != nil {
+		return e
+	}
 	if count != 1 {
 		return fmt.Errorf("附件 ID 已被占用")
 	}
-	return e
+	// Index only newly finished uploads. Provider echoes may contain the bytes
+	// themselves and lose both the upload ID and the original pathname.
+	if _, e = tx.Exec("INSERT INTO host_input_sources(scope,sha256,id) SELECT scope,?,id FROM host_uploads WHERE id=? AND scope=? ON CONFLICT(scope,sha256) DO UPDATE SET id=excluded.id", r.Meta.SHA256, r.Meta.ID, r.Scope); e != nil {
+		return e
+	}
+	if _, e = tx.Exec("DELETE FROM host_uploads WHERE id=? AND scope=?", r.Meta.ID, r.Scope); e != nil {
+		return e
+	}
+	return tx.Commit()
 }
 func (s *Store) load(scope, id string) (record, error) {
 	var r record
@@ -162,19 +182,15 @@ func (s *Store) load(scope, id string) (record, error) {
 func (s *Store) object(hash string) string { return filepath.Join(s.Root, "objects", hash) }
 func (s *Store) usage() int64 {
 	var size int64
-	for _, dir := range []string{"objects", "uploads", "inputs"} {
-		_ = filepath.WalkDir(filepath.Join(s.Root, dir), func(path string, ent os.DirEntry, err error) error {
-			if err == nil && !ent.IsDir() && !strings.HasPrefix(ent.Name(), ".import-") {
-				if info, e := ent.Info(); e == nil {
-					size += info.Size()
-				}
-			}
-			return nil
-		})
+	entries, _ := os.ReadDir(filepath.Join(s.Root, "objects"))
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
+			size += info.Size()
+		}
 	}
 	return size
 }
-func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Reader, expected ...string) (record, error) {
+func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Reader) (record, error) {
 	r := record{Scope: scope, Meta: provider.Attachment{ID: id, Name: safeName(name), Kind: "file", State: "ready"}}
 	if e := ctx.Err(); e != nil {
 		return r, e
@@ -201,19 +217,47 @@ func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Read
 	}
 	hash := hex.EncodeToString(h.Sum(nil))
 	r.Meta.SHA256, r.Meta.Size = hash, n
-	if len(expected) > 0 && hash != expected[0] {
-		return r, fmt.Errorf("附件校验失败，请重新上传")
+	if input, ok := s.matchingInput(scope, hash); ok {
+		input.Meta.ID, input.Meta.Name = id, r.Meta.Name
+		return input, s.archive(input)
 	}
 	dest := s.object(hash)
-	if _, e = os.Stat(dest); os.IsNotExist(e) {
+	if _, err := os.Stat(dest); os.IsNotExist(err) {
 		if s.usage()+n > MaxStoreSize {
 			return r, errStoreFull
 		}
-		if e = os.Rename(f.Name(), dest); e != nil {
-			return r, e
+		if err := os.Rename(f.Name(), dest); err != nil {
+			return r, err
 		}
 	}
-	file, e := os.Open(dest)
+	return s.describeObject(r)
+}
+
+func (s *Store) matchingInput(scope, hash string) (record, bool) {
+	db, err := s.open()
+	if err != nil {
+		return record{}, false
+	}
+	defer db.Close()
+	var id string
+	if db.QueryRow("SELECT id FROM host_input_sources WHERE scope=? AND sha256=?", scope, hash).Scan(&id) != nil {
+		return record{}, false
+	}
+	r, err := s.load(scope, id)
+	if err != nil || r.File == nil || r.Meta.SHA256 != hash {
+		return record{}, false
+	}
+	in, err := s.openContent(r, hash)
+	if err != nil {
+		return record{}, false
+	}
+	defer in.Close()
+	_, err = io.Copy(io.Discard, io.NewSectionReader(in, 0, r.Meta.Size))
+	return r, err == nil
+}
+
+func (s *Store) describeObject(r record) (record, error) {
+	file, e := os.Open(s.object(r.Meta.SHA256))
 	if e != nil {
 		return r, e
 	}
@@ -224,39 +268,52 @@ func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Read
 	if strings.HasPrefix(r.Meta.MIME, "image/") && r.Meta.MIME != "image/svg+xml" {
 		r.Meta.Kind = "image"
 		_, _ = file.Seek(0, io.SeekStart)
-		if cfg, _, err := image.DecodeConfig(file); err == nil {
+		if cfg, ok := thumbnailConfig(file); ok {
 			r.Meta.Width, r.Meta.Height = cfg.Width, cfg.Height
-			// Bound decompression before allocating a bitmap. Unsupported or very
-			// large images remain downloadable without decoding on the host.
-			if cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width)*int64(cfg.Height) <= 24_000_000 {
-				_, _ = file.Seek(0, io.SeekStart)
-				if img, _, err := image.Decode(file); err == nil {
-					w, height := cfg.Width, cfg.Height
-					if w > 640 {
-						height = max(1, height*640/w)
-						w = 640
-					}
-					if height > 480 {
-						w = max(1, w*480/height)
-						height = 480
-					}
-					thumb := image.NewRGBA(image.Rect(0, 0, w, height))
-					draw.Draw(thumb, thumb.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-					draw.ApproxBiLinear.Scale(thumb, thumb.Bounds(), img, img.Bounds(), draw.Over, nil)
-					var out bytes.Buffer
-					if jpeg.Encode(&out, thumb, &jpeg.Options{Quality: 80}) == nil {
-						sum := sha256.Sum256(out.Bytes())
-						r.ThumbnailHash = hex.EncodeToString(sum[:])
-						r.ThumbnailSize = int64(out.Len())
-						if os.WriteFile(s.object(r.ThumbnailHash), out.Bytes(), 0600) == nil {
-							r.Meta.Thumbnail = true
-						}
-					}
+			if data := encodeThumbnail(file, cfg); data != nil {
+				r.ThumbnailHash, r.ThumbnailSize = Hash(data), int64(len(data))
+				path := s.object(r.ThumbnailHash)
+				if _, err := os.Stat(path); err == nil {
+					r.Meta.Thumbnail = true
+				} else if os.IsNotExist(err) && s.usage()+r.ThumbnailSize <= MaxStoreSize {
+					r.Meta.Thumbnail = os.WriteFile(path, data, 0600) == nil
 				}
 			}
 		}
 	}
 	return r, s.archive(r)
+}
+
+func thumbnailConfig(file io.Reader) (image.Config, bool) {
+	cfg, _, err := image.DecodeConfig(file)
+	return cfg, err == nil && cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width) <= 24_000_000/int64(cfg.Height)
+}
+
+func encodeThumbnail(file io.ReadSeeker, cfg image.Config) []byte {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
+	img, _, err := image.Decode(bufio.NewReaderSize(file, ChunkSize))
+	if err != nil {
+		return nil
+	}
+	w, h := cfg.Width, cfg.Height
+	if w > 640 {
+		h = max(1, h*640/w)
+		w = 640
+	}
+	if h > 480 {
+		w = max(1, w*480/h)
+		h = 480
+	}
+	thumb := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(thumb, thumb.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	draw.ApproxBiLinear.Scale(thumb, thumb.Bounds(), img, img.Bounds(), draw.Over, nil)
+	var out bytes.Buffer
+	if jpeg.Encode(&out, thumb, &jpeg.Options{Quality: 80}) != nil {
+		return nil
+	}
+	return out.Bytes()
 }
 
 // Import snapshots only an attachment identified by a Provider's actual message.
@@ -292,6 +349,26 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 	if e := s.init(); e != nil {
 		missing.State = "unavailable"
 		return missing
+	}
+	// A Provider echo of an uploaded input gets its own transcript ID while
+	// retaining the same scoped source and verified content identity.
+	inputRoot := filepath.Join(s.Root, "inputs")
+	if rel, err := filepath.Rel(inputRoot, source); err == nil && filepath.IsLocal(rel) {
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if len(parts) != 2 {
+			return missing
+		}
+		original, err := s.load(scope, parts[0])
+		if err != nil || safeName(original.Meta.Name) != parts[1] {
+			return missing
+		}
+		original.Meta.ID = id
+		if err := s.archive(original); err != nil {
+			missing.State = "unavailable"
+			return missing
+		}
+		original.Meta.Source, original.Meta.Inline = source, inline
+		return original.Meta
 	}
 	var in io.ReadCloser
 	if strings.HasPrefix(source, "data:image/") {
@@ -329,14 +406,27 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 			missing.State = "tooLarge"
 			return missing
 		}
+		if root != "" {
+			defer f.Close()
+			r := record{Scope: scope, Meta: missing}
+			r.Meta.State = "ready"
+			rel, err := filepath.Rel(root, source)
+			if err == nil {
+				err = indexFile(ctx, &r, f, root, rel)
+			}
+			if err == nil {
+				err = s.archive(r)
+			}
+			if err != nil {
+				missing.State = "unavailable"
+				return missing
+			}
+			return r.Meta
+		}
 		in = f
 	}
 	defer in.Close()
 	r, e := s.preserve(ctx, scope, id, missing.Name, in)
-	if errors.Is(e, errStoreFull) && root != "" {
-		// Only a Provider-authorized workspace file can be reopened on demand.
-		e = s.indexExport(ctx, &r, root, source)
-	}
 	if e != nil {
 		missing.State = "unavailable"
 		if errors.Is(e, errStoreFull) {
@@ -392,7 +482,7 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 				if json.Unmarshal(b, &u) != nil || u.Scope != scope || u.Name != safeName(p.Name) || u.Size != p.Size || u.SHA256 != p.SHA256 {
 					return nil, fmt.Errorf("上传元数据不一致")
 				}
-				info, e := os.Stat(filepath.Join(s.Root, "uploads", p.ID+".part"))
+				_, info, e := s.pendingFile(p.ID, u.Name)
 				if e != nil {
 					return nil, e
 				}
@@ -406,25 +496,15 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 			return nil, e
 		}
 		defer db.Close()
-		if _, e = db.Exec("DELETE FROM host_uploads WHERE created<?", time.Now().Add(-24*time.Hour).Unix()); e != nil {
+		if e = s.pruneUploads(db); e != nil {
 			return nil, e
 		}
 		var count int
 		if e = db.QueryRow("SELECT count(*) FROM host_uploads").Scan(&count); e != nil {
 			return nil, e
 		}
-		entries, _ := os.ReadDir(filepath.Join(s.Root, "uploads"))
-		for _, ent := range entries {
-			info, e := ent.Info()
-			if e != nil {
-				continue
-			}
-			if time.Since(info.ModTime()) > 24*time.Hour {
-				_ = os.Remove(filepath.Join(s.Root, "uploads", ent.Name()))
-			}
-		}
-		if count >= 8 || s.usage()+p.Size > MaxStoreSize {
-			return nil, fmt.Errorf("上传空间不足或同时上传数量过多")
+		if count >= 8 {
+			return nil, fmt.Errorf("同时上传数量过多")
 		}
 		id := p.ID
 		if id == "" {
@@ -439,11 +519,19 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 		if e != nil {
 			return nil, e
 		}
-		if _, e = db.Exec("INSERT INTO host_uploads VALUES(?,?,?,?)", id, scope, u.Created, raw); e != nil {
+		tx, e := db.Begin()
+		if e != nil {
 			return nil, e
 		}
-		if e := os.WriteFile(filepath.Join(s.Root, "uploads", id+".part"), nil, 0600); e != nil {
-			_, _ = db.Exec("DELETE FROM host_uploads WHERE id=? AND scope=?", id, scope)
+		defer tx.Rollback()
+		if _, e = tx.Exec("INSERT INTO host_uploads VALUES(?,?,?,?)", id, scope, u.Created, raw); e != nil {
+			return nil, e
+		}
+		part := filepath.Join(s.Root, "uploads", id+".part")
+		if e := os.WriteFile(part, nil, 0600); e != nil {
+			return nil, e
+		}
+		if e = tx.Commit(); e != nil {
 			return nil, e
 		}
 		return UploadState{ID: id}, nil
@@ -455,6 +543,27 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 		r, e := s.load(scope, p.ID)
 		if e != nil {
 			return nil, e
+		}
+		if p.Thumbnail && r.Meta.Thumbnail && r.File != nil && r.ThumbnailHash == "" {
+			if s.thumbnailSource != r.Meta.SHA256 {
+				f, err := s.openContent(r, r.Meta.SHA256)
+				if err != nil {
+					return nil, err
+				}
+				defer f.Close()
+				cfg := image.Config{Width: r.Meta.Width, Height: r.Meta.Height}
+				data := encodeThumbnail(io.NewSectionReader(f, 0, r.Meta.Size), cfg)
+				if data == nil {
+					return nil, errors.New("无法读取图片预览")
+				}
+				s.thumbnail, s.thumbnailHash, s.thumbnailSource = data, Hash(data), r.Meta.SHA256
+			}
+			size := int64(len(s.thumbnail))
+			if p.Offset < 0 || p.Offset > size {
+				return nil, errors.New("无效附件偏移")
+			}
+			end := min(size, p.Offset+ChunkSize)
+			return Chunk{Data: base64.StdEncoding.EncodeToString(s.thumbnail[p.Offset:end]), Offset: p.Offset, Size: size, SHA256: s.thumbnailHash, EOF: end == size}, nil
 		}
 		hash, size := r.Meta.SHA256, r.Meta.Size
 		if p.Thumbnail && r.Meta.Thumbnail {
@@ -481,7 +590,6 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 		}
 	}
 	var u upload
-	partPath := filepath.Join(s.Root, "uploads", p.ID+".part")
 	db, e := s.open()
 	if e != nil {
 		return nil, e
@@ -492,7 +600,7 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 	if e != nil || json.Unmarshal(b, &u) != nil || u.Scope != scope {
 		return nil, fmt.Errorf("上传不存在、已过期或不属于当前会话")
 	}
-	info, e := os.Stat(partPath)
+	partPath, info, e := s.pendingFile(p.ID, u.Name)
 	if e != nil {
 		return nil, e
 	}
@@ -500,7 +608,9 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 	case "attachment.status":
 		return UploadState{ID: p.ID, Offset: info.Size()}, nil
 	case "attachment.abort":
-		_ = os.Remove(partPath)
+		if err := os.Remove(partPath); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
 		if _, e = db.Exec("DELETE FROM host_uploads WHERE id=? AND scope=?", p.ID, scope); e != nil {
 			return nil, e
 		}
@@ -525,9 +635,6 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 				return nil, fmt.Errorf("重试分块与已收到的内容不一致")
 			}
 		} else {
-			if s.usage()+int64(len(data)) > MaxStoreSize {
-				return nil, fmt.Errorf("被控端附件存储已满（1 GB）")
-			}
 			if _, e := f.WriteAt(data, p.Offset); e != nil {
 				return nil, e
 			}
@@ -537,22 +644,117 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 		if info.Size() != u.Size {
 			return nil, fmt.Errorf("文件尚未上传完成")
 		}
-		f, e := os.Open(partPath)
+		r, e := s.finishUpload(ctx, scope, p.ID, partPath, u)
 		if e != nil {
 			return nil, e
 		}
-		defer f.Close()
-		r, e := s.preserve(ctx, scope, p.ID, u.Name, f, u.SHA256)
-		if e != nil {
-			return nil, e
-		}
-		if _, e = db.Exec("DELETE FROM host_uploads WHERE id=? AND scope=?", p.ID, scope); e != nil {
-			return nil, e
-		}
-		_ = os.Remove(partPath)
 		return UploadState{ID: p.ID, Offset: r.Meta.Size, Attachment: &r.Meta}, nil
 	}
 	return nil, fmt.Errorf("不支持的附件操作")
+}
+
+// A pending transfer owns one file, including a verified input renamed just
+// before a crash. A committed input belongs to its session and never expires here.
+func (s *Store) pruneUploads(db *appdb.Handle) error {
+	cutoff := time.Now().Add(-24 * time.Hour)
+	rows, err := db.Query("SELECT id,value FROM host_uploads WHERE created<? AND id NOT IN (SELECT id FROM host_assets)", cutoff.Unix())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		var u upload
+		if !validID(id) || json.Unmarshal(raw, &u) != nil {
+			continue
+		}
+		path, info, err := s.pendingFile(id, u.Name)
+		if err == nil {
+			if !info.ModTime().Before(cutoff) {
+				continue
+			}
+			if err = os.Remove(path); err != nil {
+				return err
+			}
+			if filepath.Base(filepath.Dir(path)) == id {
+				_ = os.Remove(filepath.Dir(path))
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if _, err = db.Exec("DELETE FROM host_uploads WHERE id=? AND scope=?", id, u.Scope); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Orphan staging files can also precede a rolled-back begin or import.
+	entries, err := os.ReadDir(filepath.Join(s.Root, "uploads"))
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if strings.HasPrefix(entry.Name(), ".import-") || (strings.HasSuffix(entry.Name(), ".part") && validID(strings.TrimSuffix(entry.Name(), ".part"))) {
+			_ = os.Remove(filepath.Join(s.Root, "uploads", entry.Name()))
+		}
+	}
+	return nil
+}
+
+// A process may stop after renaming the verified staging file and before
+// publishing its record. The pending row still owns the same named input.
+func (s *Store) pendingFile(id, name string) (string, os.FileInfo, error) {
+	path := filepath.Join(s.Root, "uploads", id+".part")
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		path = filepath.Join(s.Root, "inputs", id, safeName(name))
+		info, err = os.Lstat(path)
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("附件位置不是文件")
+	}
+	return path, info, err
+}
+
+func (s *Store) finishUpload(ctx context.Context, scope, id, partPath string, u upload) (record, error) {
+	r := record{Scope: scope, Meta: provider.Attachment{ID: id, Name: u.Name, Kind: "file", State: "ready"}}
+	root := filepath.Join(s.Root, "inputs")
+	rel := filepath.Join(id, safeName(u.Name))
+	dest := filepath.Join(root, rel)
+	f, err := os.Open(partPath)
+	if err != nil {
+		return r, err
+	}
+	err = indexFile(ctx, &r, f, root, rel)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return r, err
+	}
+	if r.Meta.Size != u.Size || r.Meta.SHA256 != u.SHA256 {
+		return r, errors.New("附件校验失败，请重新上传")
+	}
+	if partPath != dest {
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			return r, err
+		}
+		fs, err := os.OpenRoot(s.Root)
+		if err != nil {
+			return r, err
+		}
+		defer fs.Close()
+		if err := fs.Rename(filepath.Join("uploads", id+".part"), filepath.Join("inputs", rel)); err != nil {
+			return r, err
+		}
+	}
+	return r, s.archive(r)
 }
 
 // Input resolves only a completed attachment in this exact Provider/session.
@@ -565,6 +767,18 @@ func (s *Store) Input(scope, id string) (provider.Attachment, string, error) {
 	}
 	if !validID(r.Meta.SHA256) {
 		return r.Meta, "", errors.New("附件不可用")
+	}
+	if r.File != nil {
+		// Revalidate the complete source before handing its path to the Agent.
+		in, err := s.openContent(r, r.Meta.SHA256)
+		if err != nil {
+			return r.Meta, "", err
+		}
+		defer in.Close()
+		if _, err := io.Copy(io.Discard, io.NewSectionReader(in, 0, r.Meta.Size)); err != nil {
+			return r.Meta, "", err
+		}
+		return r.Meta, filepath.Join(r.File.Root, r.File.Path), nil
 	}
 	dir := filepath.Join(s.Root, "inputs", id)
 	if e = os.MkdirAll(dir, 0700); e != nil {
@@ -580,9 +794,6 @@ func (s *Store) Input(scope, id string) (provider.Attachment, string, error) {
 	}
 	if !os.IsNotExist(err) {
 		return r.Meta, "", err
-	}
-	if s.usage()+r.Meta.Size > MaxStoreSize {
-		return r.Meta, "", fmt.Errorf("被控端附件存储已满（1 GB）")
 	}
 	in, err := s.openContent(r, r.Meta.SHA256)
 	if err != nil {

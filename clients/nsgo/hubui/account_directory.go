@@ -21,7 +21,11 @@ func (s *State) applyAccountDirectory(origin string, directory []Object) {
 	}
 	for _, d := range before {
 		if id := str(d, "id"); !visible[id] {
+			s.forgetRoutes(id, "", "")
 			s.cancelDeviceAttempt(id, "设备已从账号目录中移除")
+			if s.target == id {
+				s.selectDevice("")
+			}
 		}
 	}
 	s.reconcileEnvironments()
@@ -29,10 +33,6 @@ func (s *State) applyAccountDirectory(origin string, directory []Object) {
 }
 
 func (s *State) mergeDevices() {
-	if s.accountOrigin == "" {
-		s.devices = s.savedDevices
-		return
-	}
 	saved := make(map[string]Object, len(s.savedDevices))
 	members := make(map[string]bool, len(s.accountDevices))
 	for _, d := range s.accountDevices {
@@ -42,7 +42,14 @@ func (s *State) mergeDevices() {
 	for _, d := range s.savedDevices {
 		id := str(d, "id")
 		saved[id] = d
-		if members[id] || flag(d, "accountLinked") && str(d, "service") == s.accountOrigin {
+		if flag(d, "accountLinked") {
+			origin := str(d, "service")
+			_, signedOut := s.cx.Storage().GetItem("account-signed-out:" + origin)
+			if signedOut || origin != "" && origin == s.accountOrigin {
+				continue
+			}
+		}
+		if members[id] {
 			continue
 		}
 		rows = append(rows, d)

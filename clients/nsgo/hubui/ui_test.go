@@ -87,7 +87,9 @@ func TestPhoneNavigation(t *testing.T) {
 	pressDemoSession(app, "codex-app", "demo-chat")
 	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "手机草稿" })
 	pressWorkspaceBack(t, app)
-	app.Find("id:chat-input")
+	if isWeb() || nsgotest.Target() == "android" || nsgotest.Target() == "ios_simulator" {
+		app.WaitUntil(time.Second, func() bool { return !app.Exists("id:chat-input") })
+	}
 	showSessionDirectory(t, app)
 	pressWorkspaceBack(t, app)
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:mobile-sidebar") })
@@ -95,7 +97,8 @@ func TestPhoneNavigation(t *testing.T) {
 	app.Press("id:remote-devices")
 	app.Press("id:device-demo-device")
 	app.Find("id:dialog-device")
-	app.Press("id:dialog-device-close")
+	pressWorkspaceBack(t, app)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-device") })
 	app.Find("id:session-sidebar")
 }
 func TestComposerSubmit(t *testing.T) {

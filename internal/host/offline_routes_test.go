@@ -135,6 +135,21 @@ func TestPairedRestartWithoutControl(t *testing.T) {
 			m, _ = startHost()
 			h = openHub()
 			defer func() { _ = h.Close() }()
+			if tc.relay || tc.stale {
+				// The directory is down and the controller hasn't dialed yet.
+				rows, err := h.List()
+				if err != nil || len(rows) != 1 {
+					t.Fatalf("offline device list: %v", err)
+				}
+				nodes, _ := rows[0]["relayNodes"].([]map[string]any)
+				if len(nodes) != 1 || nodes[0]["tcp"] != address || nodes[0]["state"] != "assigned" {
+					t.Fatalf("offline relay assignment: %v", nodes)
+				}
+				eventually(t, func() bool {
+					nodes, _ := invoke(t, m, "host.info", nil).(map[string]any)["relayNodes"].([]map[string]any)
+					return len(nodes) == 1 && nodes[0]["state"] == "registered" && nodes[0]["tcp"] == address
+				})
+			}
 			if tc.stale {
 				var stale clienthub.Saved
 				if err := h.DB.LoadEnvironment(saved.ID, &stale); err != nil {

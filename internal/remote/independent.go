@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/relay"
@@ -29,8 +30,9 @@ type routeRequest struct {
 
 // Each candidate has fresh nonces, its own authenticated peer and request inbox.
 type independentPath struct {
-	link *nativepath.Link
-	name string
+	link          *nativepath.Link
+	name          string
+	via, endpoint string
 }
 
 func (w *wire) readIndependent() {
@@ -97,7 +99,11 @@ func ServePaired(ctx context.Context, l *nativepath.Link, host string, invite *r
 	if invite != nil {
 		name = "Relay · " + l.Network
 	}
-	w.independent = &independentPath{l, name}
+	w.independent = &independentPath{link: l, name: name, via: "direct"}
+	if invite != nil {
+		w.independent.via = "node"
+		w.independent.endpoint = opts.nodeEndpoint
+	}
 	defer w.close()
 	if w.authorize(host, req.Device, control.Request{Method: "network"}) != nil {
 		return
@@ -150,6 +156,7 @@ func runRegistered(ctx context.Context, e *relay.Enrollment, host string, opts O
 		cancel()
 		if err == nil {
 			stop := context.AfterFunc(ctx, l.Close)
+			status.setRegistered(e, true)
 			member.ReceiveInvitations(ctx, l, func(i relay.Invitation) {
 				if opts.ResolveKey == nil {
 					return
@@ -173,9 +180,12 @@ func runRegistered(ctx context.Context, e *relay.Enrollment, host string, opts O
 					}
 					defer path.Close()
 					opts.Credentials.Renew(ctx, path, member)
-					ServePaired(ctx, path, host, &i, opts, d, status)
+					peerOpts := opts
+					peerOpts.nodeEndpoint = connectivity.NodeAddress(member.AddressFor(path.Network))
+					ServePaired(ctx, path, host, &i, peerOpts, d, status)
 				})
 			}, opts.Credentials)
+			status.setRegistered(e, false)
 			stop()
 			l.Close()
 		}
@@ -223,7 +233,17 @@ func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant s
 	if node != nil {
 		name = "Relay · " + l.Network
 	}
-	w.independent = &independentPath{l, name}
+	w.independent = &independentPath{link: l, name: name, via: "direct", endpoint: connectivity.NodeAddress(endpoint.AddressFor(l.Network))}
+	if node != nil {
+		w.independent.via = "node"
+	} else {
+		protocol := "TCP"
+		if l.Network == "QUIC" {
+			protocol = "UDP"
+		}
+		w.addresses.Observe(connectivity.CandidateAddress{Side: "local", Protocol: protocol, Address: l.LocalAddress, Kind: "socket"}, opts.Progress)
+		w.addresses.Observe(connectivity.CandidateAddress{Side: "peer", Protocol: protocol, Address: l.PeerAddress, Kind: "socket"}, opts.Progress)
+	}
 	go func() { <-w.ctx.Done(); l.Close(); close(c.done) }()
 	raw, _ := json.Marshal(routeRequest{p.Host, device, peer, grant, opts.RelayOnly})
 	if err = l.Send(ctx, 0, raw); err != nil {

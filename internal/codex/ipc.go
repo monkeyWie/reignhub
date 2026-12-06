@@ -533,7 +533,13 @@ func (p *Provider) writeRoute(ctx context.Context, id string) (*rpc.Client, stri
 		return nil, "", fmt.Errorf("无法确认会话写锁: %w", err)
 	}
 	if locked {
-		b.markOwnerUnreachable(id, started, conn)
+		confirmed := b.markOwnerUnreachable(id, started, conn)
+		if confirmed {
+			if discovery != nil {
+				return nil, "", errors.Join(errOwnerUnreachable, discovery)
+			}
+			return nil, "", errOwnerUnreachable
+		}
 		if discovery != nil {
 			return nil, "", discovery
 		}
@@ -627,12 +633,30 @@ func (p *Provider) steerInput(ctx context.Context, id, turn string, input []any)
 		if len(turns) == 0 || turns[len(turns)-1]["status"] != "inProgress" {
 			return p.sendInput(ctx, id, input, "")
 		}
+		if turns[len(turns)-1]["id"] != turn {
+			p.stream().log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: id})
+			return errors.New("当前运行的回合已变化，请同步后重试")
+		}
 		_, err = b.request(ctx, "thread-follower-steer-turn", ipcSteerParams(state, id, input), owner)
+		var rejected codexipc.RemoteError
+		if errors.As(err, &rejected) && string(rejected) == "Cannot steer conversation "+id+" because its active turn already ended" {
+			b.mu.Lock()
+			if f := b.followed[id]; f != nil && f.owner == owner {
+				f.refreshGeneration++
+			}
+			b.mu.Unlock()
+			p.stream().log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: id})
+		}
 		return ipcWriteError("thread-follower-steer-turn", err)
 	}
 	params := serverInputParams(id, input)
 	params["expectedTurnId"] = turn
-	return p.threadWrite(ctx, c, "turn/steer", params, nil)
+	err = p.threadWrite(ctx, c, "turn/steer", params, nil)
+	var rejected *rpc.Error
+	if errors.As(err, &rejected) && rejected.Code == -32600 && rejected.Message == "no active turn to steer" {
+		p.stream().log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: id})
+	}
+	return err
 }
 
 func ipcWriteError(method string, err error) error {

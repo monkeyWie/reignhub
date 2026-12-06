@@ -5,6 +5,7 @@ import (
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
@@ -17,18 +18,44 @@ const (
 	writeLocked
 )
 
+func reportedWriteAccess(row Object) sessionWriteAccess {
+	switch provider.WriteAccess(str(row, "writeAccess")) {
+	case provider.WriteReadOnly:
+		return writeLocked
+	case provider.WriteAllowed:
+		return writeAllowed
+	default:
+		return writeUnconfirmed
+	}
+}
+
+func (s *State) recordWriteAccess(target, agent, id string, access sessionWriteAccess) {
+	c := s.catalogue(target)
+	if c.writeAccess == nil {
+		c.writeAccess = map[string]map[string]sessionWriteAccess{}
+	}
+	if c.writeAccess[agent] == nil {
+		c.writeAccess[agent] = map[string]sessionWriteAccess{}
+	}
+	c.writeAccess[agent][id] = access
+	if w := s.stream; access == writeLocked && w != nil && w.target == target && w.provider == agent && w.session == id {
+		w.writerReady = false
+	}
+}
+
 // The selected thread can confirm its writer while the directory is still
 // syncing. A current directory lock or removal supersedes that confirmation.
 func (s *State) sessionWriteAccess() sessionWriteAccess {
 	if s.selected == nil || !s.connected() {
 		return writeUnconfirmed
 	}
-	if str(s.selected, "providerId") != "codex-app" {
+	if s.projectDraft(s.selected) != nil {
 		return writeAllowed
 	}
 	if c := s.catalogues[s.target]; c != nil {
-		access, listed := c.codexAccess[str(s.selected, "id")]
-		if access != writeUnconfirmed || !listed && c.codexAccess != nil && c.completed["codex-app"] {
+		agent := str(s.selected, "providerId")
+		access, listed := c.writeAccess[agent][str(s.selected, "id")]
+		if access != writeUnconfirmed || !listed && c.writeAccess[agent] != nil && c.completed[agent] {
 			return access
 		}
 	}
@@ -52,7 +79,7 @@ func (s *State) lockedComposer(cx *core.Scope) core.Node {
 		feedback.Set("")
 		s.runActionResult(s.ctx, retrying, false, func(ctx context.Context) (any, error) {
 			return rpc(ctx, s.api, target, providerID, id, "watch", Object{"probe": true})
-		}, func(_ any, err error) {
+		}, func(v any, err error) {
 			if !current() {
 				return
 			}
@@ -60,12 +87,19 @@ func (s *State) lockedComposer(cx *core.Scope) core.Node {
 				feedback.Set(err.Error())
 				return
 			}
-			s.cancelTargetCatalogue(target)
-			session := copyObject(s.selected)
-			delete(session, "codexOwnerUnreachable")
-			delete(session, "codexOwnerCheckPending")
-			s.applyEnvironmentPage(target, providerID, []Object{session}, false)
-			s.startSessionWatch()
+			access := reportedWriteAccess(object(v))
+			if access == writeAllowed {
+				s.cancelTargetCatalogue(target)
+				s.recordWriteAccess(target, providerID, id, access)
+				s.startSessionWatch()
+			} else {
+				s.cancelTargetCatalogue(target)
+				s.pollCatalogues()
+				if access == writeLocked {
+					feedback.Set(l.LockedChat())
+				}
+			}
+			s.changed()
 		})
 	})
 	forkChat := func() {

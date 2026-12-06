@@ -151,7 +151,7 @@ func (p *Provider) permissionChoices(ctx context.Context) ([]provider.ComposerCh
 			return json.Unmarshal(raw, &id) == nil && id == v.policy
 		})
 		if allowed[v.profile] && policyAllowed && (r.AllowedApprovalsReviewers == nil || slices.Contains(r.AllowedApprovalsReviewers, v.reviewer)) && (r.AllowedSandboxModes == nil || slices.Contains(r.AllowedSandboxModes, v.sandbox)) {
-			out = append(out, provider.ComposerChoice{ID: v.id, Label: v.label, Description: v.description, FullAccess: v.id == "full"})
+			out = append(out, provider.ComposerChoice{ID: v.id, PermissionMode: provider.PermissionMode(v.id), Label: v.label, Description: v.description, FullAccess: v.id == "full"})
 		}
 	}
 	return out, nil
@@ -251,7 +251,7 @@ func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]pr
 		selected, label = storedThreadPermission(ctx, codexProjectHome(), id)
 	}
 	if len(choices) > 0 || label != "" {
-		controls = append(controls, provider.ComposerControl{ID: "permission", Label: "权限", Selected: selected, SelectedLabel: label, Choices: choices})
+		controls = append(controls, provider.ComposerControl{ID: "permission", Kind: "permission", DuringTurn: true, SelectedPermission: provider.PermissionMode(selected), Label: "权限", Selected: selected, SelectedLabel: label, Choices: choices})
 	}
 	models, err := p.modelCatalogue(ctx)
 	if err != nil && len(controls) == 0 {

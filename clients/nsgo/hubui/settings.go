@@ -1,6 +1,7 @@
 package hubui
 
 import (
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -46,13 +47,20 @@ func (s *State) preferences(cx *core.Scope, initial string) core.Node {
 	sidebar := func(cx *core.Scope) core.Node {
 		children := []core.Node{row(heading(cx, "设置", "让工作区更适合你"), spacer(), core.Show{When: narrow.Get, Then: func(cx *core.Scope) core.Node {
 			return labelledIconButton(cx, "settings-close", "关闭设置", lucide.X, close)
-		}}), formInput{TestID: "settings-search", Placeholder: "搜索设置", Label: "搜索设置", Value: search.Get, OnChange: search.Set, Style: core.Style{MinHeight: core.Pt(40)}}, label(cx, "工作区", 11, true)}
-		for _, entry := range settingsSections {
-			item := entry
-			children = append(children, core.Show{When: func() bool {
-				q := strings.ToLower(strings.TrimSpace(search.Get()))
-				return q == "" || strings.Contains(strings.ToLower(item.title+" "+item.detail+" "+item.id), q)
-			}, Then: func(cx *core.Scope) core.Node {
+		}}), formInput{TestID: "settings-search", Placeholder: "搜索设置", Label: "搜索设置", Value: search.Get, OnChange: search.Set, Style: core.Style{MinHeight: core.Pt(40)}}}
+		matches := core.NewMemoFunc(cx, func() []settingsSection {
+			q := strings.ToLower(strings.TrimSpace(search.Get()))
+			var items []settingsSection
+			for _, item := range settingsSections {
+				if strings.Contains(strings.ToLower(item.title+" "+item.detail+" "+item.id), q) {
+					items = append(items, item)
+				}
+			}
+			return items
+		}, nil)
+		results := core.Show{When: func() bool { return len(matches.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
+			return core.Group{label(cx, "工作区", 11, true), core.Each(matches.Get, func(item settingsSection) string { return item.id }, func(cx *core.Scope, get func() settingsSection, _ func() int) core.Node {
+				item := get()
 				return core.View{TestID: "settings-nav-" + item.id, Role: core.RoleButton, Label: item.title, OnPress: func(core.PressEvent) { s.settingsSection = item.id; section.Set(item.id) }, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(12, 14), CornerRadius: 12}, StyleFunc: func() core.Style {
 					c := palette(cx)
 					st := pressStyle(cx)
@@ -61,9 +69,11 @@ func (s *State) preferences(cx *core.Scope, initial string) core.Node {
 					}
 					return st
 				}, Children: []core.Node{core.Icon{SVG: item.icon(), Style: core.Style{Width: core.Pt(19), Height: core.Pt(19)}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).accent} }}, label(cx, item.title, 14, false), spacer(), core.Show{When: narrow.Get, Then: func(cx *core.Scope) core.Node { return glyph(cx, lucide.ChevronRight, 16) }}}}
-			}})
-		}
-		children = append(children, spacer(), label(cx, "ReignHub · Your agents, everywhere.", 11, true))
+			})}
+		}, Else: func(cx *core.Scope) core.Node {
+			return emptySearchResults(cx, "settings-search-empty", locales.For(cx).NoSettingsMatches())
+		}}
+		children = append(children, core.View{TestID: "settings-results", Style: fill.Merge(core.Style{Gap: 12}), Children: []core.Node{results}}, label(cx, "ReignHub · Your agents, everywhere.", 11, true))
 		return core.View{TestID: "settings-navigation", Style: core.Style{Padding: core.All(24), Gap: 12, MinHeight: core.Pt(0)}, StyleFunc: func() core.Style {
 			st := core.Style{Width: core.Pt(238), Background: palette(cx).sidebar}
 			if narrow.Get() {
@@ -95,7 +105,15 @@ func (s *State) preferences(cx *core.Scope, initial string) core.Node {
 				case "connection":
 					return s.connectionSettings(cx)
 				case "account":
-					return contentSection(cx, "", "", glyph(cx, lucide.User, 28), label(cx, "账号与设备同步", 18, false), label(cx, "登录账号，将已配对的设备带到你的其他客户端。", 14, true), button(cx, "settings-account", "管理账号", nil, "primary", func() { s.openSettingsDialog("account") }))
+					msg := locales.For(cx)
+					linked := core.NewMemo(cx, func() bool { s.read(); return flag(s.accountStatus, "linked") })
+					return core.Dynamic(func(cx *core.Scope) core.Node {
+						entry := func() { s.openSettingsDialog("account") }
+						if linked.Get() {
+							return contentSection(cx, "", "", row(s.accountAvatar(cx, 40), singleLine(cx, s.accountName, 16, false)), button(cx, "settings-account", msg.AccountTitle(), nil, "outline", entry))
+						}
+						return contentSection(cx, "", "", label(cx, msg.AccountTitle(), 18, false), button(cx, "settings-account", msg.ConfirmLogin(), nil, "primary", entry))
+					})
 				case "about":
 					return core.View{Style: core.Style{Gap: 20}, Children: []core.Node{s.brand(cx, 28, false), label(cx, "你的 Agent，随处连接。", 16, false), label(cx, "在桌面、手机和浏览器之间，继续你的工作。", 14, true), button(cx, "settings-docs", "使用文档", lucide.BookOpen, "outline", func() { cx.OpenURL(serviceOrigin()+"/docs", nil) }), button(cx, "settings-source", "开源项目", lucide.GitBranch, "ghost", func() { cx.OpenURL("https://github.com/monkeyWie/reignhub", nil) })}}
 				default:
@@ -128,6 +146,7 @@ func (s *State) preferences(cx *core.Scope, initial string) core.Node {
 func (s *State) appearanceSettings(cx *core.Scope) core.Node {
 	return core.View{TestID: "appearance-settings", Style: core.Style{Gap: 28}, Children: []core.Node{
 		label(cx, "外观", 18, false), ui.Select[string]{TestID: "appearance-select", Label: "主题", Options: []ui.Option[string]{{Value: "system", Label: "跟随系统"}, {Value: "light", Label: "明亮"}, {Value: "dark", Label: "暗黑"}}, Value: func() string { s.read(); return s.appearance }, OnChange: s.setAppearance, Style: core.Style{MaxWidth: core.Pt(300)}},
+		button(cx, "settings-clear-cache", locales.ManageCache(cx), lucide.HardDrive, "outline", func() { s.openSettingsDialog("clear-cache-all") }),
 	}}
 }
 func (s *State) connectionSettings(cx *core.Scope) core.Node {
@@ -158,7 +177,7 @@ func (s *State) agentSettings(cx *core.Scope) core.Node {
 		core.Each(func() []Object { s.read(); return s.localProviders }, func(p Object) string { return str(p, "id") }, func(cx *core.Scope, p func() Object, _ func() int) core.Node {
 			mounted := true
 			cx.Cleanup(func() { mounted = false })
-			info := row(agentGlyph(cx, str(p(), "id"), 22), agentLabel(cx, p), s.agentControls(cx, "settings-", p, s.openSettingsDialog))
+			info := row(agentGlyph(cx, str(p(), "id"), 22), s.agentLabel(cx, p), s.agentControls(cx, "settings-", p, s.openSettingsDialog))
 			actions := core.View{Style: core.Style{Direction: core.Row, Gap: 8, JustifyContent: core.JustifyEnd, Wrap: core.Wrap}, Children: []core.Node{
 				core.Show{When: func() bool { return str(p(), "id") != "codex-app" }, Then: func(cx *core.Scope) core.Node {
 					return s.actionButton(cx, "configure-agent-"+str(p(), "id"), "配置", lucide.SlidersHorizontal, "ghost", func() {

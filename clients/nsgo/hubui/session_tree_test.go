@@ -206,7 +206,7 @@ func TestWorkingSessionsKeepProjectOrder(t *testing.T) {
 			}
 			order := s.sidebarProjectOrder()
 			for i, path := range paths {
-				if order[projectOrderKey{"local", "", path}] != i+1 {
+				if order[deviceProjectKey{"local", sessionProjectKey(Object{"deviceId": "local", "cwd": path})}] != i+1 {
 					t.Fatalf("%s picker order %v", status, order)
 				}
 			}

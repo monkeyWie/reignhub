@@ -1,6 +1,8 @@
 package hubui
 
 import (
+	"strings"
+
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/base"
@@ -35,6 +37,8 @@ func agentGuideURL(id string) string {
 	switch id {
 	case "codex-app":
 		return "https://reignhub.app/docs/agents/codex"
+	case "zcode":
+		return "https://zcode.z.ai/en/docs/install"
 	case "pi":
 		return "https://reignhub.app/docs/agents/" + id
 	default:
@@ -42,13 +46,33 @@ func agentGuideURL(id string) string {
 	}
 }
 
-func agentLabel(cx *core.Scope, p func() Object) core.Node {
+func (s *State) agentLabel(cx *core.Scope, p func() Object) core.Node {
 	setup := core.NewMemo(cx, func() string { return agentSetup(p()) })
 	return core.View{Style: fill.Merge(core.Style{Gap: 3}), Children: []core.Node{
 		singleLine(cx, func() string { return str(p(), "name") }, 14, false),
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			l := locales.For(cx)
 			var text string
+			if flag(p(), "installed") && flag(p(), "needsAuthorization") && p()["enabled"] != false {
+				id := str(p(), "id")
+				lead, tail, _ := strings.Cut(l.AgentAuthorizeHint(), l.AuthorizeAgent())
+				key := "authorize-agent-" + id
+				link := core.View{TestID: key, Role: core.RoleLink, Label: l.AuthorizeAgent(), Disabled: func() bool { return s.actionPending(key) }, Style: core.Style{JustifyContent: core.JustifyCenter, MinHeight: core.Pt(26)}, StyleFunc: func() core.Style { return pressStyle(cx) }, OnPress: func(core.PressEvent) {
+					s.call(key, "host.agent.authorize", Object{"provider": id}, func(v any) {
+						url, _ := v.(string)
+						if url == "" {
+							s.showNotice(l.AgentAuthorizationFailed())
+							return
+						}
+						s.cx.OpenURL(url, func(ok bool) {
+							if !ok {
+								s.showNotice(l.AgentAuthorizationFailed())
+							}
+						})
+					})
+				}, Children: []core.Node{core.Text{Content: l.AuthorizeAgent(), Style: core.Style{FontSize: 12}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).focus} }}}}
+				return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter}, Children: []core.Node{label(cx, lead, 12, true), link, label(cx, tail, 12, true), core.Show{When: func() bool { return s.actionPending(key) }, Then: func(cx *core.Scope) core.Node { return s.loadingRing(key+"-loading", l.AuthorizeAgent(), 12) }}}}
+			}
 			switch setup.Get() {
 			case "unsupported":
 				text = l.AgentUnsupported()

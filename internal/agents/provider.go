@@ -21,6 +21,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/config"
 	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/monkeyWie/reignhub/internal/provider"
+	"github.com/monkeyWie/reignhub/pkg/codediff"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
@@ -38,22 +39,23 @@ type runtimeAgent interface {
 }
 type session struct {
 	provider.Transcript
-	NativeID    string `json:"nativeId"`
-	Imported    bool   `json:"imported,omitempty"`
-	runtimeMu   sync.Mutex
-	persisted   bool
-	revision    string
-	start       int
-	replace     bool
-	dirty       map[int]map[int]bool
-	timer       *time.Timer
-	runtime     runtimeAgent
-	opening     bool
-	configuring bool
-	sending     bool
-	removing    bool
-	turn        string
-	assistant   string
+	NativeID      string `json:"nativeId"`
+	Imported      bool   `json:"imported,omitempty"`
+	nativeMissing bool
+	runtimeMu     sync.Mutex
+	persisted     bool
+	revision      string
+	start         int
+	replace       bool
+	dirty         map[int]map[int]bool
+	timer         *time.Timer
+	runtime       runtimeAgent
+	opening       bool
+	configuring   bool
+	sending       bool
+	removing      bool
+	turn          string
+	assistant     string
 }
 type sessionRef struct {
 	Session  provider.Session `json:"session"`
@@ -66,6 +68,10 @@ type pendingApproval struct {
 	answer   chan string
 	answered bool
 	input    bool
+	// A question form waits for one decision instead of a single option.
+	questions []provider.Question
+	allowSkip bool
+	decision  chan provider.Decision
 }
 type permissionOption struct {
 	ID   string `json:"id"`
@@ -83,10 +89,15 @@ type Provider struct {
 	mu              sync.Mutex
 	startMu         sync.Mutex
 	persistMu       sync.Mutex
+	piRepairs       sync.WaitGroup
+	piExtensionMu   sync.Mutex
 	removeMu        sync.Mutex
 	removed         map[string]bool
 	probe           runtimeAgent
 	caps            provider.Capabilities
+	zcodeAuth       zcodeAccountAuth
+	zcodeLogin      *zcodeDesktopAuth
+	loginAttempt    *zcodeLoginAttempt
 	discoverMu      sync.Mutex
 	discovered      time.Time
 	enabled, closed bool
@@ -103,9 +114,11 @@ func New(ctx context.Context, id string, def config.Agent, dir string, files *as
 func (p *Provider) path() string { return appdb.Path(p.dir) }
 func (p *Provider) Status(context.Context) provider.Status {
 	path, _ := resolveAgentExecutable(p.def)
+	needsAuthorization := path != "" && p.zcodeLogin != nil && !p.zcodeLogin.authorized()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := provider.Status{ID: p.id, Name: p.def.Name, State: "unavailable", Installed: path != "", InstallPath: path, Capabilities: p.caps, LastError: p.lastError, Detail: "未安装"}
+	s.NeedsAuthorization = needsAuthorization
 	if s.Name == "" {
 		s.Name = p.id
 	}
@@ -169,6 +182,9 @@ func (p *Provider) Start(ctx context.Context) error {
 	p.caps = rt.Capabilities()
 	p.caps.SessionRemoval = "detach"
 	p.enabled = true
+	if p.def.Protocol == "pi" && len(p.sessions) > 0 {
+		p.piRepairs.Go(p.restorePiTimestamps)
+	}
 	p.lastError = ""
 	return nil
 }
@@ -206,6 +222,7 @@ func (p *Provider) Close() error {
 		}
 	}
 	p.mu.Unlock()
+	p.piRepairs.Wait()
 	var err error
 	for _, rt := range runtimes {
 		err = errors.Join(err, rt.Close())
@@ -244,7 +261,7 @@ func (p *Provider) Sessions(ctx context.Context, cursor string) (provider.Sessio
 	p.mu.Lock()
 	rows := []provider.Session{}
 	for _, s := range p.sessions {
-		if p.removed[s.Session.ID] || s.removing || s.opening && !s.persisted {
+		if p.removed[s.Session.ID] || s.nativeMissing || s.removing || s.opening && !s.persisted {
 			continue
 		}
 		rows = append(rows, s.Session)
@@ -291,8 +308,13 @@ func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.
 	p.mu.Lock()
 	s0 := p.sessions[id]
 	needsHistory := s0.Imported && len(s0.Turns) == 0
+	nativeHistory := p.def.Protocol == "zcode"
 	p.mu.Unlock()
-	if needsHistory {
+	if needsHistory && nativeHistory {
+		if err := p.refreshZCodeHistory(ctx, id); err != nil {
+			return provider.Transcript{}, err
+		}
+	} else if needsHistory {
 		if _, err := p.ensureRuntime(ctx, id); err != nil {
 			return provider.Transcript{}, err
 		}
@@ -305,7 +327,7 @@ func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.
 		return provider.Transcript{}, err
 	}
 	defer db.Close()
-	q := persistence.PageQuery{}
+	q := persistence.PageQuery{Limit: provider.HistoryItems(ctx)}
 	if cursor != "" {
 		var c persistence.PageCursor
 		if _, err = fmt.Sscanf(cursor, "%d/%d", &c.Turn, &c.Item); err != nil {
@@ -324,6 +346,9 @@ func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.
 	}
 	if c := page.Before; c != nil {
 		t.NextCursor = fmt.Sprintf("%d/%d", c.Turn, c.Item)
+		if c.Item > 0 && len(t.Turns) > 0 {
+			t.PartialTurn = t.Turns[0].ID
+		}
 	}
 	return t, err
 }
@@ -345,6 +370,9 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	native := ""
 	if err == nil {
 		native, err = rt.Open(ctx, cwd, "")
+		if err == nil && o.Model != "" && (p.def.Protocol == "zcode" || p.def.Protocol == "pi") {
+			err = rt.configure(ctx, provider.ComposerChange{Control: "model", Value: o.Model})
+		}
 	}
 	p.mu.Lock()
 	s.opening = false
@@ -372,6 +400,10 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	return info, nil
 }
 func (p *Provider) ensureRuntime(ctx context.Context, id string) (runtimeAgent, error) {
+	return p.sessionRuntime(ctx, id, false)
+}
+
+func (p *Provider) sessionRuntime(ctx context.Context, id string, write bool) (runtimeAgent, error) {
 	if err := p.ready(); err != nil {
 		return nil, err
 	}
@@ -389,7 +421,15 @@ func (p *Provider) ensureRuntime(ctx context.Context, id string) (runtimeAgent, 
 		p.mu.Unlock()
 		return nil, errors.New("会话已移除")
 	}
-	if s.runtime != nil && s.runtime.Alive() {
+	externalPi := p.def.Protocol == "pi" && id == discoveredID(p.id, s.NativeID)
+	currentPi, _ := s.runtime.(*piRuntime)
+	needsOriginal := write && currentPi != nil && currentPi.previewFile != ""
+	refreshPi := externalPi && (s.Imported || needsOriginal) && !s.sending && !s.configuring
+	if s.nativeMissing {
+		p.mu.Unlock()
+		return nil, errors.New("会话已从原生目录移除")
+	}
+	if s.runtime != nil && s.runtime.Alive() && !refreshPi {
 		rt := s.runtime
 		p.mu.Unlock()
 		return rt, nil
@@ -406,7 +446,13 @@ func (p *Provider) ensureRuntime(ctx context.Context, id string) (runtimeAgent, 
 	if stale != nil {
 		_ = stale.Close()
 	}
-	rt, err := p.newRuntime(ctx, id)
+	var rt runtimeAgent
+	var err error
+	if externalPi && !write {
+		rt, err = newPi(ctx, p, id, true)
+	} else {
+		rt, err = p.newRuntime(ctx, id)
+	}
 	if err == nil {
 		_, err = rt.Open(ctx, cwd, native)
 	}
@@ -431,7 +477,25 @@ func (p *Provider) SendWithModel(ctx context.Context, id, text, model string) er
 	return p.SendAttachments(ctx, id, text, model, nil)
 }
 func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, ids []string) error {
-	rt, err := p.ensureRuntime(ctx, id)
+	access, err := p.SessionWriteAccess(ctx, id)
+	if err != nil {
+		return err
+	}
+	if access != provider.WriteAllowed {
+		if access == provider.WriteReadOnly {
+			return provider.ErrSessionReadOnly
+		}
+		return provider.ErrUnavailable
+	}
+	if p.def.Protocol == "zcode" {
+		if len(ids) > 0 {
+			return errors.New("ZCode 暂时仅支持发送文本")
+		}
+		if err := p.refreshZCodeHistory(ctx, id); err != nil {
+			return err
+		}
+	}
+	rt, err := p.sessionRuntime(ctx, id, true)
 	if err != nil {
 		return err
 	}
@@ -462,7 +526,7 @@ func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, 
 		p.mu.Unlock()
 		return errors.New("Agent 正在回复，请等待完成或停止生成")
 	}
-	if model == "" {
+	if model == "" && (p.def.Protocol != "zcode" || s.NativeID == "") {
 		model = s.Session.Model
 	}
 	turnID := device.Random()[:16]
@@ -493,6 +557,11 @@ func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, 
 	go func() { err := rt.Prompt(p.life, text, attachments, paths, model); p.finish(id, turnID, err) }()
 	return nil
 }
+
+type turnFailure struct{ code, message string }
+
+func (e *turnFailure) Error() string { return e.message }
+
 func (p *Provider) finish(id, turn string, err error) {
 	p.mu.Lock()
 	s := p.sessions[id]
@@ -501,12 +570,22 @@ func (p *Provider) finish(id, turn string, err error) {
 		return
 	}
 	status := "completed"
+	failureCode := ""
 	if err != nil {
 		status = "failed"
+		var cause *turnFailure
 		if errors.Is(err, context.Canceled) {
 			status = "interrupted"
+		} else if errors.As(err, &cause) {
+			failureCode = cause.code
 		}
 		p.lastError = err.Error()
+	}
+	var completedRuntime runtimeAgent
+	if p.def.Protocol == "zcode" {
+		completedRuntime = s.runtime
+		s.runtime = nil
+		s.Imported = err == nil
 	}
 	s.sending = false
 	s.Session.Status = status
@@ -518,6 +597,7 @@ func (p *Provider) finish(id, turn string, err error) {
 	if len(s.Turns) > 0 {
 		s.mark(len(s.Turns)-1, -1)
 		s.Turns[len(s.Turns)-1].Status = status
+		s.Turns[len(s.Turns)-1].FailureCode = failureCode
 		s.Turns[len(s.Turns)-1].RecencyAt = s.Session.RecencyAt
 		if err != nil && status == "failed" {
 			item := provider.Item{ID: device.Random()[:16], Role: "system", Type: "error", Text: err.Error()}
@@ -526,8 +606,11 @@ func (p *Provider) finish(id, turn string, err error) {
 			p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turn, ItemID: item.ID, Kind: "item", Item: &item})
 		}
 	}
-	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turn, Kind: "turn", Status: status, RecencyAt: s.Session.RecencyAt})
+	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turn, Kind: "turn", Status: status, FailureCode: failureCode, RecencyAt: s.Session.RecencyAt})
 	p.mu.Unlock()
+	if completedRuntime != nil {
+		_ = completedRuntime.Close()
+	}
 	if e := p.persist(id); e != nil {
 		p.mu.Lock()
 		p.lastError = e.Error()
@@ -535,66 +618,105 @@ func (p *Provider) finish(id, turn string, err error) {
 	}
 }
 func (p *Provider) text(id, text string) {
+	p.appendText(id, text, 0, false)
+}
+
+func (p *Provider) appendText(id, text string, timestamp int64, newMessage bool) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := p.sessions[id]
 	if s == nil || !s.sending || text == "" {
-		return
+		return ""
 	}
 	t := &s.Turns[len(s.Turns)-1]
-	if s.assistant == "" {
+	if newMessage || s.assistant == "" || t.Items[len(t.Items)-1].ID != s.assistant {
 		s.assistant = device.Random()[:16]
-		t.Items = append(t.Items, provider.Item{ID: s.assistant, Role: "assistant", Type: "agentMessage"})
+		item := provider.Item{ID: s.assistant, Role: "assistant", Type: "agentMessage"}
+		if timestamp > 0 {
+			item.TimestampMS = ptr(timestamp)
+			p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: s.turn, ItemID: item.ID, Kind: "item", Item: &item})
+		}
+		t.Items = append(t.Items, item)
 	}
 	i := &t.Items[len(t.Items)-1]
-	if i.ID != s.assistant {
-		t.Items = append(t.Items, provider.Item{ID: s.assistant, Role: "assistant", Type: "agentMessage"})
-		i = &t.Items[len(t.Items)-1]
-	}
 	offset := len(utf16.Encode([]rune(i.Text)))
 	i.Text += text
 	p.scheduleCommit(id, s)
 	s.mark(len(s.Turns)-1, len(t.Items)-1)
 	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: s.turn, ItemID: i.ID, Kind: "text", Delta: text, Offset: offset})
+	return i.ID
 }
-func (p *Provider) tool(id, toolID, title, status, kind string) {
+
+func (p *Provider) finishPiTimestamp(id, itemID string, stamp int64) {
+	if itemID == "" || stamp <= 0 {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := p.sessions[id]
-	if s == nil || !s.sending {
+	if s == nil || !s.sending || len(s.Turns) == 0 {
 		return
 	}
-	s.assistant = ""
+	t := &s.Turns[len(s.Turns)-1]
+	for j := len(t.Items) - 1; j >= 0; j-- {
+		item := &t.Items[j]
+		if item.ID != itemID {
+			continue
+		}
+		if item.TimestampMS == nil || *item.TimestampMS != stamp {
+			item.TimestampMS = ptr(stamp)
+			s.mark(len(s.Turns)-1, j)
+			snapshot := *item
+			p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: t.ID, ItemID: item.ID, Kind: "item", Item: &snapshot})
+		}
+		return
+	}
+}
+func toolItem(id, title, status, kind string, files []codediff.File) provider.Item {
 	if status == "in_progress" || status == "pending" {
 		status = "inProgress"
 	}
-	p.scheduleCommit(id, s)
-	t := &s.Turns[len(s.Turns)-1]
-	item := provider.Item{ID: toolID, Role: "tool", Type: "commandExecution", Text: title, Status: status, Activities: []provider.Activity{{Kind: kind, Title: title}}}
-	found := false
-	for i := range t.Items {
-		if t.Items[i].ID == toolID {
-			if status == "" {
-				item.Status = t.Items[i].Status
-			}
-			if kind == "" {
-				item.Activities = t.Items[i].Activities
-			}
-			if title == "" {
-				item.Text = t.Items[i].Text
-				item.Activities = t.Items[i].Activities
-			}
-			t.Items[i] = item
-			s.mark(len(s.Turns)-1, i)
-			found = true
-			break
+	return provider.Item{ID: id, Role: "tool", Type: "commandExecution", Text: title, Status: status, Activities: []provider.Activity{{Kind: kind, Title: title}}, FileChanges: files}
+}
+
+func upsertTool(t *provider.Turn, item provider.Item) int {
+	for i, old := range t.Items {
+		if old.ID != item.ID {
+			continue
 		}
+		if item.Status == "" {
+			item.Status = old.Status
+		}
+		if item.Text == "" || item.Activities[0].Kind == "" {
+			item.Activities = old.Activities
+		}
+		if item.Text == "" {
+			item.Text = old.Text
+		}
+		if item.FileChanges == nil {
+			item.FileChanges = old.FileChanges
+		}
+		t.Items[i] = item
+		return i
 	}
-	if !found {
-		t.Items = append(t.Items, item)
-		s.mark(len(s.Turns)-1, len(t.Items)-1)
+	t.Items = append(t.Items, item)
+	return len(t.Items) - 1
+}
+
+func (p *Provider) updateTool(id string, item provider.Item) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[id]
+	if s == nil || !s.sending || len(s.Turns) == 0 || item.ID == "" {
+		return
 	}
-	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: s.turn, ItemID: toolID, Kind: "item", Item: &item})
+	s.assistant = ""
+	t := &s.Turns[len(s.Turns)-1]
+	i := upsertTool(t, item)
+	s.mark(len(s.Turns)-1, i)
+	p.scheduleCommit(id, s)
+	snapshot := t.Items[i]
+	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: s.turn, ItemID: item.ID, Kind: "item", Item: &snapshot})
 }
 func (p *Provider) Interrupt(ctx context.Context, id, turn string) error {
 	p.mu.Lock()
@@ -616,16 +738,17 @@ func (p *Provider) Steer(ctx context.Context, id, turn, text string) error {
 	s := p.sessions[id]
 	if s == nil || !s.sending || turn != "" && s.turn != turn {
 		p.mu.Unlock()
-		return errors.New("当前没有可追加的回复")
+		return provider.ErrTurnChanged
 	}
 	rt := s.runtime
+	expected := s.turn
 	p.mu.Unlock()
 	if err := rt.Steer(ctx, text); err != nil {
 		return err
 	}
 	p.mu.Lock()
 	s = p.sessions[id]
-	if s != nil && s.sending {
+	if s != nil && s.sending && s.turn == expected {
 		item := provider.Item{ID: device.Random()[:16], Role: "user", Type: "userMessage", Text: text, TimestampMS: ptr(time.Now().UnixMilli())}
 		s.Turns[len(s.Turns)-1].Items = append(s.Turns[len(s.Turns)-1].Items, item)
 		s.mark(len(s.Turns)-1, len(s.Turns[len(s.Turns)-1].Items)-1)
@@ -653,6 +776,10 @@ func (p *Provider) Models(ctx context.Context) ([]provider.Model, error) {
 	return rt.Models(), nil
 }
 func (p *Provider) SessionModels(ctx context.Context, id string) ([]provider.Model, error) {
+	if p.def.Protocol == "zcode" {
+		settings, err := p.zcodeSessionModels(ctx, id)
+		return settings.models(), err
+	}
 	rt, err := p.ensureRuntime(ctx, id)
 	if err != nil {
 		return nil, err
@@ -663,7 +790,41 @@ func (p *Provider) Watch(ctx context.Context, id, epoch string, after int64) (pr
 	return p.log.Watch(ctx, id, epoch, after)
 }
 func (p *Provider) Probe(ctx context.Context, id, epoch string, after int64) (provider.StreamBatch, error) {
-	return p.log.Probe(ctx, id, epoch, after)
+	batch, err := p.log.Probe(ctx, id, epoch, after)
+	if err == nil {
+		batch.WriteAccess, err = p.SessionWriteAccess(ctx, id)
+	}
+	return batch, err
+}
+func (p *Provider) SessionWriteAccess(ctx context.Context, id string) (provider.WriteAccess, error) {
+	p.mu.Lock()
+	s := p.sessions[id]
+	if s == nil || p.removed[id] || s.removing {
+		p.mu.Unlock()
+		return provider.WriteUnconfirmed, errors.New("会话不存在或已移除")
+	}
+	if !p.enabled || p.closed || p.probe == nil {
+		p.mu.Unlock()
+		return provider.WriteUnconfirmed, provider.ErrUnavailable
+	}
+	reader, checksAccess := p.probe.(provider.SessionWriteAccessReader)
+	native, sending, sendSupported := s.NativeID, s.sending, p.caps.Send
+	p.mu.Unlock()
+	if !sendSupported {
+		return provider.WriteReadOnly, nil
+	}
+	if checksAccess && native != "" && !sending {
+		access, err := reader.SessionWriteAccess(ctx, native)
+		if err == nil {
+			p.mu.Lock()
+			if p.sessions[id] == s && s.NativeID == native && !s.sending {
+				s.Session.WriteAccess = access
+			}
+			p.mu.Unlock()
+		}
+		return access, err
+	}
+	return provider.WriteAllowed, nil
 }
 func (p *Provider) ConnectDesktop(context.Context, []provider.Instance, bool) error {
 	return errors.New("此 Agent 使用本机命令接入，无需重启桌面应用")
@@ -673,9 +834,11 @@ func ptr[T any](v T) *T { return &v }
 var _ provider.Provider = (*Provider)(nil)
 
 type nativeSession struct {
+	WriteAccess    provider.WriteAccess
 	ID, CWD, Title string
 	UpdatedAt      int64
 	CreatedAt      int64
+	RecencyAt      int64
 }
 
 func (p *Provider) replaceHistory(id string, turns []provider.Turn) {
@@ -726,29 +889,64 @@ func (p *Provider) discover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	p.mu.Lock()
+	byNative := make(map[string]*session, len(p.sessions))
+	for _, s := range p.sessions {
+		byNative[s.NativeID] = s
+	}
+	seen := make(map[string]bool, len(rows))
+	var changed []string
 	for _, row := range rows {
-		digest := sha256.Sum256([]byte(p.id + "\x00" + row.ID))
-		id := fmtID(digest)
-		p.mu.Lock()
-		exists := false
-		for _, s := range p.sessions {
-			if s.NativeID == row.ID {
-				exists = true
-				break
+		seen[row.ID] = true
+		s := byNative[row.ID]
+		if s == nil {
+			id := discoveredID(p.id, row.ID)
+			s = &session{Transcript: provider.Transcript{Session: provider.Session{ID: id, ProviderID: p.id, Title: row.Title, WriteAccess: row.WriteAccess, CWD: row.CWD, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, RecencyAt: row.RecencyAt, SourceKind: "custom"}, Turns: []provider.Turn{}}, NativeID: row.ID, Imported: true}
+			p.sessions[id] = s
+			byNative[row.ID] = s
+			changed = append(changed, id)
+			continue
+		}
+		if s.sending || s.removing || p.removed[s.Session.ID] {
+			continue
+		}
+		externalPi := p.def.Protocol == "pi" && s.Session.ID == discoveredID(p.id, row.ID)
+		if p.def.Protocol != "zcode" && !externalPi {
+			continue
+		}
+		s.nativeMissing = false
+		if s.Session.UpdatedAt == row.UpdatedAt && s.Session.Title == row.Title && s.Session.WriteAccess == row.WriteAccess {
+			continue
+		}
+		s.Session.Title, s.Session.UpdatedAt, s.Session.WriteAccess = row.Title, row.UpdatedAt, row.WriteAccess
+		s.Session.RecencyAt = max(s.Session.RecencyAt, row.RecencyAt)
+		s.Imported = true
+		if s.Turns == nil {
+			s.Turns = []provider.Turn{}
+		}
+		changed = append(changed, s.Session.ID)
+		p.log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: s.Session.ID})
+	}
+	if p.def.Protocol == "zcode" || p.def.Protocol == "pi" {
+		for native, s := range byNative {
+			// ZCode can defer saving a newly created session until its first input.
+			if !seen[native] && !s.sending && s.Session.ID == discoveredID(p.id, native) {
+				s.nativeMissing = true
 			}
 		}
-		if !exists {
-			p.sessions[id] = &session{Transcript: provider.Transcript{Session: provider.Session{ID: id, ProviderID: p.id, Title: row.Title, CWD: row.CWD, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, SourceKind: "custom"}, Turns: []provider.Turn{}}, NativeID: row.ID, Imported: true}
-		}
-		p.mu.Unlock()
-		if !exists {
-			if err := p.persist(id); err != nil {
-				return err
-			}
+	}
+	p.mu.Unlock()
+	for _, id := range changed {
+		if err := p.persist(id); err != nil {
+			return err
 		}
 	}
 	return nil
 }
+func discoveredID(providerID, native string) string {
+	return fmtID(sha256.Sum256([]byte(providerID + "\x00" + native)))
+}
+
 func fmtID(d [32]byte) string {
 	const hex = "0123456789abcdef"
 	b := make([]byte, 24)

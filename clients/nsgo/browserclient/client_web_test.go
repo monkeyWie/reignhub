@@ -168,3 +168,21 @@ func browserDirectInterop(t *testing.T) {
 		t.Fatal("direct read after signaling loss", err)
 	}
 }
+
+func TestBrowserSelectedMapping(t *testing.T) {
+	p := &jsPeer{}
+	p.direct.Store(true)
+	local := map[string]any{"type": "srflx", "address": "192.0.2.5", "port": 3456, "url": "stun:stun-a.test:3478"}
+	peer := map[string]any{"type": "srflx", "address": "192.0.2.6", "port": 1234}
+	p.remoteMappings.Remember("192.0.2.6", 1234, "stun-b.test:3478")
+	selected := js.FuncOf(func(js.Value, []js.Value) any { return map[string]any{"local": local, "remote": peer} })
+	defer selected.Release()
+	p.pc = js.ValueOf(map[string]any{"sctp": map[string]any{"transport": map[string]any{"iceTransport": map[string]any{"getSelectedCandidatePair": selected}}}})
+	if m := p.Mapping(); m.Local != "stun-a.test:3478" || m.Remote != "stun-b.test:3478" || m.LocalAddress != "192.0.2.5:3456" || m.PeerAddress != "192.0.2.6:1234" || m.HostPair {
+		t.Fatalf("srflx pair: %+v", m)
+	}
+	local["type"], peer["type"] = "host", "host"
+	if m := p.Mapping(); !m.HostPair || m.Local != "" || m.Remote != "" {
+		t.Fatalf("host pair retained stale STUN: %+v", m)
+	}
+}

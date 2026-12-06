@@ -7,6 +7,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
@@ -33,7 +34,7 @@ func (s *State) compactWorkspace(cx *core.Scope) core.Node {
 					return s.conversation(cx, true)
 				}
 				return core.View{Style: fill, Children: []core.Node{
-					core.View{TestID: "compact-home-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(8, 12), FlexShrink: 0}, Children: []core.Node{s.mobileMenuButton(cx), s.brand(cx, 16, false), spacer(), s.restorePreviewButton(cx), s.downloadButton(cx)}},
+					core.View{TestID: "compact-home-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(8, 12), FlexShrink: 0}, Children: []core.Node{s.mobileMenuButton(cx), s.compactHistoryButtons(cx), s.brand(cx, 16, false), spacer(), s.restorePreviewButton(cx), s.downloadButton(cx)}},
 					s.home(cx),
 				}}
 			})
@@ -51,6 +52,10 @@ func (s *State) compactWorkspace(cx *core.Scope) core.Node {
 			Children:       []core.Node{core.View{Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea, Left: core.EnvSafeArea}}), Children: []core.Node{s.directory(cx)}}},
 		},
 	}}
+}
+
+func (s *State) compactHistoryButtons(cx *core.Scope) core.Node {
+	return core.Show{When: func() bool { return !customWindow(cx) || desktop.FullScreen(cx) }, Then: s.historyButtons}
 }
 
 func (s *State) mobileMenuButton(cx *core.Scope) core.Node {

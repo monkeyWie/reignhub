@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -71,7 +70,7 @@ func TestIPCLockedButUndiscoverableThreadIsNeverResumed(t *testing.T) {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
-	if err = p.Send(ctx, "held", "continue"); err == nil || !strings.Contains(err.Error(), "其他 Codex 窗口") {
+	if err = p.Send(ctx, "held", "continue"); !errors.Is(err, errOwnerUnreachable) {
 		t.Fatalf("unsafe route: %v", err)
 	}
 }
@@ -195,7 +194,7 @@ func TestIPCOwnerTimeoutThenWriterRelease(t *testing.T) {
 	err = p.Send(ctx, "held", "first attempt")
 	var discovery *ownerDiscoveryError
 	var unknown *codexipc.UnknownOutcome
-	if !errors.As(err, &discovery) || errors.As(err, &unknown) || !f.b.ownerUnreachable("held") {
+	if !errors.Is(err, errOwnerUnreachable) || !errors.As(err, &discovery) || errors.As(err, &unknown) || !f.b.ownerUnreachable("held") {
 		t.Fatalf("expected a definite pre-submit failure and recovery action: %v", err)
 	}
 	mu.Lock()

@@ -48,7 +48,7 @@ func TestEmailSignInCodeAndRetry(t *testing.T) {
 	send.result <- nil
 	app.WaitFor(otp, time.Second)
 	app.Type(otp, "12")
-	if !app.Find("id:account-verify").Props.Disabled {
+	if app.Exists("id:account-verify") || len(f.requests) != 0 {
 		t.Fatal("incomplete codes enable sign-in")
 	}
 	if nsgotest.Target() == "" {
@@ -61,17 +61,24 @@ func TestEmailSignInCodeAndRetry(t *testing.T) {
 	if app.Find(otp).Text != "012345" {
 		t.Fatal("pasting a six-digit code must replace the draft and keep the leading zero")
 	}
-	app.KeyPress(otp, "Backspace")
-	app.Type(otp, "6")
-	assertCodeFillsRow(t, app, "account-otp", "account-verify")
+	assertCodeFillsRow(t, app, "account-otp", "account-otp")
 	app.Screenshot("email-verification")
-	app.Press("id:account-verify")
 	verify := awaitFeedback(t, f)
-	if verify.method != "host.account.verify" || str(verify.params, "otp") != "012346" || str(verify.params, "email") != email {
-		t.Fatal("incorrect verify request")
+	if verify.method != "host.account.verify" || str(verify.params, "otp") != "012345" || str(verify.params, "email") != email {
+		t.Fatal("sixth digit did not submit the complete code")
+	}
+	if !app.Find("id:account-verify").Props.Disabled || !app.Find("id:account-start").Props.Disabled {
+		t.Fatal("verification and resend must be disabled while verifying")
 	}
 	verify.result <- errors.New("Test code rejected")
 	app.WaitFor("text:Test code rejected", time.Second)
+	app.Press("id:account-verify")
+	retry := awaitFeedback(t, f)
+	if str(retry.params, "otp") != "012345" {
+		t.Fatal("retry lost the code")
+	}
+	retry.result <- errors.New("Try a new code")
+	app.WaitFor("text:Try a new code", time.Second)
 	app.Press("id:account-start")
 	resend := awaitFeedback(t, f)
 	if resend.method != "host.account.send" {
@@ -80,7 +87,6 @@ func TestEmailSignInCodeAndRetry(t *testing.T) {
 	resend.result <- nil
 	app.WaitUntil(time.Second, func() bool { return app.Find(otp).Text == "" })
 	app.Type(otp, "001122")
-	app.Press("id:account-verify")
 	awaitFeedback(t, f).result <- nil
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-account") })
 }
@@ -198,7 +204,7 @@ func TestPhoneLoginCodeStaysVisibleWithKeyboard(t *testing.T) {
 		header := app.Find("id:dialog-account-close-header").Bounds()
 		top := max(body.Origin.Y, header.Origin.Y+header.Size.Height)
 		bottom := min(body.Origin.Y+body.Size.Height, cx.Env().Window().Height-cx.Env().KeyboardHeight())
-		for _, id := range []string{"account-otp", "account-verify"} {
+		for _, id := range []string{"account-otp", "account-start"} {
 			b := app.Find("id:" + id).Bounds()
 			if b.Size.Height < 44 || b.Origin.Y < top-1 || b.Origin.Y+b.Size.Height > bottom+1 {
 				t.Fatalf("%s: %s bounds %v outside visible form %g..%g", stage, id, b, top, bottom)
@@ -209,12 +215,96 @@ func TestPhoneLoginCodeStaysVisibleWithKeyboard(t *testing.T) {
 	const otp = "id:account-otp >> label:/.+/"
 	app.Type(otp, "012345")
 	check("complete")
+	awaitFeedback(t, f).result <- errors.New("Test code expired")
+	app.WaitFor("text:Test code expired", time.Second)
 	app.Press("id:account-start")
 	awaitFeedback(t, f).result <- nil
 	app.WaitUntil(time.Second, func() bool { return app.Find(otp).Text == "" })
 	check("resend")
 	app.Type(otp, "123456")
-	app.Press("id:account-verify")
 	awaitFeedback(t, f).result <- nil
 	app.WaitForGone("id:dialog-account", 2*time.Second)
+}
+
+type signOutFixture struct {
+	*demoAPI
+	read    chan struct{}
+	release chan struct{}
+	result  chan error
+}
+
+func (f *signOutFixture) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	switch method {
+	case "host.account.status":
+		close(f.read)
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return Object{"linked": true, "user": Object{"name": "旧账号"}}, nil
+	case "host.account.devices":
+		return Object{"devices": []Object{{"id": "account-device"}}, "service": DefaultService}, nil
+	case "client.list":
+		return []Object{{"id": "manually-paired"}}, nil
+	case "host.account.logout":
+		select {
+		case err := <-f.result:
+			return nil, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return f.demoAPI.Call(ctx, method, p, target, r)
+}
+func TestAccountMenuSignOut(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("isolated fixture")
+	}
+	f := &signOutFixture{newDemoAPI(), make(chan struct{}), make(chan struct{}), make(chan error, 1)}
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, f)
+		s.accountStatus = Object{"linked": true, "user": Object{"name": "林溪"}}
+		s.savedDevices = []Object{{"id": "manually-paired"}}
+		s.accountOrigin = DefaultService
+		s.accountDevices = []Object{{"id": "account-device"}}
+		s.mergeDevices()
+		return s.sidebarMenu(cx)
+	}, nsgotest.Size(360, 700))
+	app.Find("id:account-avatar >> text:林")
+	app.Press("id:sidebar-menu")
+	app.WaitUntil(time.Second, func() bool {
+		select {
+		case <-f.read:
+			return true
+		default:
+			return false
+		}
+	})
+	app.Press("id:account-logout")
+	f.result <- errors.New("offline")
+	app.WaitUntil(time.Second, func() bool { return s.error == "offline" })
+	app.Find("id:account-avatar >> text:林")
+	app.Press("id:account-logout")
+	f.result <- nil
+	app.WaitForGone("id:account-avatar", time.Second)
+	close(f.release)
+	app.WaitUntil(time.Second, func() bool { return !s.accountStatusLoading })
+	if app.Exists("id:account-avatar") || len(s.devices) != 1 || str(s.devices[0], "id") != "manually-paired" {
+		t.Fatal("stale account response restored the signed-out device or discarded manual pairing")
+	}
+	// A fresh directory starts empty, including when the app reopens offline.
+	var restored []Object
+	app.Post(func() {
+		restarted := newState(s.cx, newDemoAPI())
+		restarted.savedDevices = []Object{{"id": "manually-paired"}, {"id": "account-device", "accountLinked": true, "service": DefaultService}}
+		restarted.mergeDevices()
+		restored = restarted.devices
+	})
+	app.WaitUntil(time.Second, func() bool { return len(restored) > 0 })
+	if len(restored) != 1 || str(restored[0], "id") != "manually-paired" {
+		t.Fatal("offline startup exposed an account-only device after sign-out")
+	}
+
 }

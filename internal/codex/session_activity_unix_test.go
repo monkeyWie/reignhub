@@ -16,6 +16,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/codexipc"
 	"github.com/monkeyWie/reignhub/internal/config"
 	"github.com/monkeyWie/reignhub/internal/events"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
 
@@ -144,7 +145,7 @@ func TestLockedMissingOwnerWarnsOnlyAffectedSessionAndClearsOnRecovery(t *testin
 	checkRows := func(warn bool) {
 		t.Helper()
 		page, err := p.Sessions(ctx, "")
-		if err != nil || len(page.Sessions) != 2 || page.Sessions[0].CodexOwnerUnreachable != warn || page.Sessions[1].CodexOwnerUnreachable {
+		if err != nil || len(page.Sessions) != 2 || (page.Sessions[0].WriteAccess == provider.WriteReadOnly) != warn || page.Sessions[1].WriteAccess == provider.WriteReadOnly {
 			t.Fatalf("directory/restart availability: %+v %v", page, err)
 		}
 	}
@@ -153,10 +154,10 @@ func TestLockedMissingOwnerWarnsOnlyAffectedSessionAndClearsOnRecovery(t *testin
 		t.Fatalf("expected two read-only discovery attempts, got %d", misses.Load())
 	}
 	history, err := p.Transcript(ctx, "held", "")
-	if err != nil || !history.Session.CodexOwnerUnreachable {
+	if err != nil || history.Session.WriteAccess != provider.WriteReadOnly {
 		t.Fatalf("persisted history failed to retain session warning: %+v %v", history.Session, err)
 	}
-	if batch, err := p.Probe(ctx, "held", "", 0); !errors.Is(err, errOwnerUnreachable) || batch.CodexWriterReady {
+	if batch, err := p.Probe(ctx, "held", "", 0); !errors.Is(err, errOwnerUnreachable) || batch.WriteAccess == provider.WriteAllowed {
 		t.Fatalf("probe acknowledged an unreachable owner: %v", err)
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
@@ -168,7 +169,7 @@ func TestLockedMissingOwnerWarnsOnlyAffectedSessionAndClearsOnRecovery(t *testin
 	}
 	checkRows(true)
 	reachable.Store(true)
-	if batch, err := p.Probe(ctx, "held", "", 0); err != nil || !batch.CodexWriterReady {
+	if batch, err := p.Probe(ctx, "held", "", 0); err != nil || batch.WriteAccess != provider.WriteAllowed {
 		t.Fatalf("recovery probe: %+v, %v", batch, err)
 	}
 	checkRows(false)

@@ -23,11 +23,12 @@ const (
 )
 
 type tcpPath struct {
-	w    *wire
-	conn net.Conn
-	mu   sync.Mutex
-	once sync.Once
-	done chan struct{}
+	candidate connectivity.TCPCandidate
+	w         *wire
+	conn      net.Conn
+	mu        sync.Mutex
+	once      sync.Once
+	done      chan struct{}
 }
 
 func (w *wire) tcpSnapshot() *tcpPath {
@@ -57,6 +58,7 @@ func (w *wire) startTCP() {
 	}
 	w.tcpStarted = true
 	a, err := connectivity.NewTCPAgent(w.ctx, func(c connectivity.TCPCandidate) {
+		w.addresses.Observe(connectivity.CandidateAddress{Side: "local", Protocol: "TCP", Address: c.Address, Kind: c.Kind, Server: c.MappingServer}, w.opts.Progress)
 		w.progress("tcp-candidate:"+c.Address, "tcp", "发现 TCP 直连候选", c.Kind+" · "+c.Address, "info")
 		raw, _ := json.Marshal(struct {
 			Type      string                    `json:"type"`
@@ -87,8 +89,17 @@ func (w *wire) tcpSignal(raw []byte) {
 	var s struct {
 		Type      string                    `json:"type"`
 		Candidate connectivity.TCPCandidate `json:"tcpCandidate"`
+		Selected  string                    `json:"selectedAddress"`
 	}
 	if json.Unmarshal(raw, &s) != nil {
+		return
+	}
+	if s.Type == "tcp-selected" {
+		w.tcpMu.Lock()
+		if w.tcpAgent != nil {
+			w.tcpLocalCandidate = w.tcpAgent.LocalCandidate(s.Selected)
+		}
+		w.tcpMu.Unlock()
 		return
 	}
 	w.startTCP()
@@ -96,6 +107,9 @@ func (w *wire) tcpSignal(raw []byte) {
 	a := w.tcpAgent
 	w.tcpMu.Unlock()
 	if a != nil && s.Type == "tcp-candidate" {
+		if connectivity.ValidTCPCandidate(s.Candidate) {
+			w.addresses.Observe(connectivity.CandidateAddress{Side: "peer", Protocol: "TCP", Address: s.Candidate.Address, Kind: s.Candidate.Kind, Server: s.Candidate.MappingServer}, w.opts.Progress)
+		}
 		a.AddRemote(s.Candidate)
 	}
 }
@@ -211,6 +225,9 @@ func (w *wire) onTCPConn(c net.Conn) {
 	w.tcpMu.Lock()
 	w.tcp = p
 	a := w.tcpAgent
+	if dialed, ok := c.(*connectivity.DialedTCPConn); ok {
+		p.candidate = dialed.Candidate
+	}
 	w.tcpMu.Unlock()
 	if w.opts.TCPTrace != nil {
 		w.opts.TCPTrace("TCP selected host=%t remote=%s", w.host, c.RemoteAddr())
@@ -225,6 +242,10 @@ func (w *wire) onTCPConn(c net.Conn) {
 		a.Close()
 	}
 	go p.read()
+	if p.candidate.Address != "" {
+		raw, _ := json.Marshal(map[string]string{"type": "tcp-selected", "selectedAddress": p.candidate.Address})
+		go func() { _ = w.relaySend("signal", raw) }()
+	}
 	go p.heartbeat()
 }
 func (p *tcpPath) close() {

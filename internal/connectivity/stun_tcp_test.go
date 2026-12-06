@@ -121,6 +121,9 @@ func testTCPProbeAndPeerDialReuseSourcePort(t *testing.T, network, host string) 
 	case <-ctx.Done():
 		t.Fatal("TCP mapping not discovered")
 	}
+	if mapped.MappingServer != s.Addr().String() || a.LocalCandidate(mapped.Address) != mapped {
+		t.Fatal("mapping lost its responding TCP STUN service", mapped)
+	}
 	listener, err := net.Listen(network, net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Fatal(err)

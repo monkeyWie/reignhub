@@ -13,8 +13,9 @@ import (
 )
 
 type modelOption struct {
-	id, name string
-	vision   bool
+	id, name    string
+	vision      bool
+	unavailable bool
 }
 
 func effortControl(control Object) bool {
@@ -35,25 +36,33 @@ func (s *State) modelEffortControl() Object {
 func (s *State) modelOptions() []modelOption {
 	var options []modelOption
 	for _, m := range s.models {
-		options = append(options, modelOption{str(m, "id"), str(m, "name"), flag(m, "imageInput")})
+		options = append(options, modelOption{id: str(m, "id"), name: str(m, "name"), vision: flag(m, "imageInput")})
 	}
 	// Session-specific native choices can change independently of discovery.
 	if c := s.composerControl("model"); c != nil && s.composerControlsModel == s.model {
 		discovered := options
 		options = nil
+		offered := map[string]bool{}
 		for _, v := range objects(c["choices"]) {
 			id := str(v, "id")
+			offered[id] = true
 			index := slices.IndexFunc(discovered, func(m modelOption) bool { return m.id == id })
-			options = append(options, modelOption{id, str(v, "label"), index >= 0 && discovered[index].vision})
+			options = append(options, modelOption{id: id, name: str(v, "label"), vision: index >= 0 && discovered[index].vision})
+		}
+		for _, m := range discovered {
+			if !offered[m.id] {
+				m.unavailable = true
+				options = append(options, m)
+			}
 		}
 	}
 	if s.model != "" && !slices.ContainsFunc(options, func(m modelOption) bool { return m.id == s.model }) {
-		options = append([]modelOption{{id: s.model, name: s.model}}, options...)
+		options = append(options, modelOption{id: s.model, name: s.model, unavailable: true})
 	}
 	return options
 }
 
-func (s *State) composerModelPicker(cx *core.Scope, running func() bool) core.Node {
+func (s *State) composerModelPicker(cx *core.Scope, running func() bool, open *core.Signal[bool]) core.Node {
 	options := core.NewMemoFunc(cx, func() []modelOption { s.read(); return s.modelOptions() }, slices.Equal)
 	type caption struct{ model, effort string }
 	current := core.NewMemo(cx, func() caption {
@@ -96,7 +105,7 @@ func (s *State) composerModelPicker(cx *core.Scope, running func() bool) core.No
 	}
 	return core.Show{When: running, Then: func(cx *core.Scope) core.Node { return modelText(cx, current.Get, 12) }, Else: func(cx *core.Scope) core.Node {
 		l := locales.For(cx)
-		open := core.NewSignal(cx, false)
+		cx.Cleanup(func() { open.Set(false) })
 		query := core.NewSignal(cx, "")
 		closePicker := func() { open.Set(false); query.Set("") }
 		saving := func() bool { s.read(); return s.composerWrites[s.key()] || s.bindingProject() }
@@ -106,9 +115,12 @@ func (s *State) composerModelPicker(cx *core.Scope, running func() bool) core.No
 			}
 			return current.Get()
 		}
-		return base.Popover{TestID: "model-selector", LabelFunc: func() string { c := trigger(); return strings.TrimSpace(c.model + " " + c.effort) }, Open: open.Get, OnOpenChange: func(v bool, _ base.Reason) { open.Set(v); query.Set("") },
-			Placement: core.PlaceTop, Align: core.AlignEnd, Offset: 5, Margin: 8,
-			Style: core.Style{MaxWidth: core.Pt(220), MinWidth: core.Pt(0), FlexShrink: 1, MinHeight: core.Pt(30), Padding: core.Symmetric(2, 10), CornerRadius: 8, JustifyContent: core.JustifyCenter},
+		mobile := isMobile(cx)
+		changeOpen := func(v bool, _ base.Reason) { open.Set(v); query.Set("") }
+		triggerView := core.View{TestID: "model-selector", Role: core.RoleButton, Expanded: open.Get, ShowsExpanded: true,
+			LabelFunc: func() string { c := trigger(); return strings.TrimSpace(c.model + " " + c.effort) },
+			OnPress:   func(core.PressEvent) { open.Set(true) },
+			Style:     core.Style{MaxWidth: core.Pt(220), MinWidth: core.Pt(0), FlexShrink: 1, MinHeight: core.Pt(30), Padding: core.Symmetric(2, 10), CornerRadius: 8, JustifyContent: core.JustifyCenter},
 			StyleFunc: func() core.Style {
 				st := pressStyle(cx)
 				if open.Get() {
@@ -116,83 +128,111 @@ func (s *State) composerModelPicker(cx *core.Scope, running func() bool) core.No
 				}
 				return st
 			},
-			Trigger:    row(modelText(cx, trigger, 13), glyph(cx, lucide.ChevronDown, 12)),
+			Children: []core.Node{row(modelText(cx, trigger, 13), glyph(cx, lucide.ChevronDown, 12))},
+		}
+		children := []core.Node{core.View{Style: core.Style{Direction: core.Row, MinHeight: core.Pt(0), FlexShrink: 1, FlexGrow: 1}, Children: []core.Node{
+			s.modelAgentRail(cx, func() { query.Set("") }),
+			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)}, Children: []core.Node{
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: 0, Gap: 8, Padding: core.Symmetric(6, 13)}, Children: []core.Node{
+					label(cx, l.PickerModel(), 12, true), glyph(cx, lucide.Search, 14), editorInput{TestID: "model-search", OnKeyPress: func(key string) {
+						if strings.EqualFold(key, "escape") {
+							closePicker()
+						}
+					}, Label: l.PickerSearchModels(), Placeholder: l.PickerSearchModels(), Value: query.Get, OnChange: query.Set, AutoFocus: !isMobile(cx), Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, Height: core.Pt(30), FontSize: 13}, StyleFunc: func() core.Style { return textInputStyle(cx) }},
+				}},
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					needle := strings.ToLower(strings.TrimSpace(query.Get()))
+					room := func() core.Points { return min(238, max(48, cx.Env().Window().Height-cx.Env().KeyboardHeight()-210)) }
+					var rows []core.Node
+					for _, m := range options.Get() {
+						if !strings.Contains(strings.ToLower(m.name+" "+m.id), needle) {
+							continue
+						}
+						name := m.name
+						if name == "" {
+							name = m.id
+						}
+						selected := func() bool { s.read(); return s.model == m.id }
+						content := []core.Node{singleLine(cx, func() string { return name }, 14, false)}
+						if m.vision {
+							content = append(content, modelBadge(cx, l.PickerVision()))
+						}
+						content = append(content, spacer(), core.Show{When: selected, Then: func(cx *core.Scope) core.Node { return glyph(cx, lucide.Check, 15) }})
+						rows = append(rows, core.View{Role: core.RoleButton, Label: name, Selected: selected, Disabled: func() bool { return m.unavailable || saving() },
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, MinHeight: choose(mobile, core.Pt(44), core.Pt(34)), Padding: core.Symmetric(2, 9), CornerRadius: 6},
+							StyleFunc: func() core.Style {
+								st := pressStyle(cx)
+								if m.unavailable {
+									st.Opacity = core.Alpha(.5)
+								}
+								return st
+							},
+							OnPress: func(core.PressEvent) {
+								if m.unavailable || saving() || s.model == m.id {
+									return
+								}
+								if d := s.projectDraft(s.selected); d != nil {
+									if !d.Creating {
+										d.Model, d.Effort = m.id, ""
+										s.model = m.id
+										s.updateProjectEffort(d)
+										s.saveProjectDrafts()
+										s.changed()
+									}
+								} else if s.composerControl("model") != nil {
+									s.applyComposerChoice("model", m.id)
+								} else {
+									s.model = m.id
+									s.persistDraft()
+									s.changed()
+								}
+							}, Children: content})
+					}
+					if len(rows) == 0 {
+						message := choose(needle == "", l.PickerNoModels(), l.PickerNoMatches())
+						if needle == "" && s.projectDraft(s.selected) != nil {
+							message = l.AgentDefault()
+						}
+						empty := emptySearchResults(cx, "model-search-empty", message)
+						empty.StyleFunc = func() core.Style {
+							if mobile {
+								return core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0)}
+							}
+							h := max(48, core.Points(len(options.Get()))*choose(isMobile(cx), core.Points(44), 34)+5)
+							return core.Style{Height: core.Pt(min(room(), h)), MaxHeight: core.Pt(room())}
+						}
+						return empty
+					}
+					return core.Scroll{TestID: "model-results", StyleFunc: func() core.Style {
+						if mobile {
+							return core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), FlexBasis: core.Pt(0)}
+						}
+						return core.Style{MaxHeight: core.Pt(room()), FlexShrink: 1}
+					}, Children: []core.Node{core.View{Style: core.Style{Padding: core.Edges{Left: 5, Right: 5, Bottom: 5}}, Children: rows}}}
+				}),
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, closePicker)
+					return s.modelEffortPanel(cx)
+				}),
+			}}}}}
+		if mobile {
+			return core.Group{triggerView, base.Sheet{
+				TestID: "model-sheet", Label: l.PickerChooseModel(), Open: open.Get, OnOpenChange: changeOpen, BackdropStyle: sheetBackdrop,
+				PopupStyleFunc: func() core.Style {
+					st := bottomSheetStyle(cx)
+					st.Height = core.Pt(364)
+					return st
+				}, Children: children,
+			}}
+		}
+		return base.Popover{TestID: triggerView.TestID, LabelFunc: triggerView.LabelFunc, Trigger: triggerView.Children[0], Style: triggerView.Style, StyleFunc: triggerView.StyleFunc,
+			Open: open.Get, OnOpenChange: changeOpen, Placement: core.PlaceTop, Align: core.AlignEnd, Offset: 5, Margin: 8,
 			PopupStyle: core.Style{BorderWidth: 1, CornerRadius: 10},
 			PopupStyleFunc: func() core.Style {
 				c := palette(cx)
 				return core.Style{Width: core.Pt(min(358, cx.Env().Window().Width-16)), Background: c.elevated, BorderColor: c.border, Shadows: []core.BoxShadow{ui.Shadow(0, 5, 16, 0, ui.Black(.16))}}
-			},
-			Children: []core.Node{core.View{Style: core.Style{Direction: core.Row}, Children: []core.Node{
-				s.modelAgentRail(cx, func() { query.Set("") }),
-				core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(6, 13)}, Children: []core.Node{
-						label(cx, l.PickerModel(), 12, true), glyph(cx, lucide.Search, 14), editorInput{TestID: "model-search", OnKeyPress: func(key string) {
-							if strings.EqualFold(key, "escape") {
-								closePicker()
-							}
-						}, Label: l.PickerSearchModels(), Placeholder: l.PickerSearchModels(), Value: query.Get, OnChange: query.Set, AutoFocus: !isMobile(cx), Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, Height: core.Pt(30), FontSize: 13}, StyleFunc: func() core.Style { return textInputStyle(cx) }},
-					}},
-					core.Scroll{StyleFunc: func() core.Style {
-						room := cx.Env().Window().Height - cx.Env().KeyboardHeight()
-						return core.Style{MaxHeight: core.Pt(min(238, max(48, room-210))), FlexShrink: 1}
-					}, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-						needle := strings.ToLower(strings.TrimSpace(query.Get()))
-						var rows []core.Node
-						for _, m := range options.Get() {
-							if !strings.Contains(strings.ToLower(m.name+" "+m.id), needle) {
-								continue
-							}
-							name := m.name
-							if name == "" {
-								name = m.id
-							}
-							selected := func() bool { s.read(); return s.model == m.id }
-							content := []core.Node{singleLine(cx, func() string { return name }, 14, false)}
-							if m.vision {
-								content = append(content, modelBadge(cx, l.PickerVision()))
-							}
-							content = append(content, spacer(), core.Show{When: selected, Then: func(cx *core.Scope) core.Node { return glyph(cx, lucide.Check, 15) }})
-							rows = append(rows, core.View{Role: core.RoleButton, Label: name, Selected: selected, Disabled: saving,
-								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, MinHeight: choose(isMobile(cx), core.Pt(44), core.Pt(34)), Padding: core.Symmetric(2, 9), CornerRadius: 6}, StyleFunc: func() core.Style { return pressStyle(cx) },
-								OnPress: func(core.PressEvent) {
-									if !s.agentCapability("composerSettings") && s.projectDraft(s.selected) == nil {
-										open.Set(false)
-										query.Set("")
-									}
-									if saving() || s.model == m.id {
-										return
-									}
-									if d := s.projectDraft(s.selected); d != nil {
-										if !d.Creating {
-											d.Model, d.Effort = m.id, ""
-											s.model = m.id
-											s.updateProjectEffort(d)
-											s.saveProjectDrafts()
-											s.changed()
-										}
-									} else if s.composerControl("model") != nil {
-										s.applyComposerChoice("model", m.id)
-									} else {
-										s.model = m.id
-										s.persistDraft()
-										s.changed()
-									}
-								}, Children: content})
-						}
-						if len(rows) == 0 {
-							message := choose(needle == "", l.PickerNoModels(), l.PickerNoMatches())
-							if needle == "" && s.projectDraft(s.selected) != nil {
-								message = l.AgentDefault()
-							}
-							rows = append(rows, label(cx, message, 13, true))
-						}
-						return core.View{Style: core.Style{Padding: core.Edges{Left: 5, Right: 5, Bottom: 5}}, Children: rows}
-					})}},
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, closePicker)
-						return s.modelEffortPanel(cx)
-					}),
-				}}}}}}
+			}, Children: children,
+		}
 	}}
 }
 
@@ -231,6 +271,7 @@ func effortLabel(l locales.Messages, id, name string) string {
 func (s *State) modelEffortPanel(cx *core.Scope) core.Node {
 	type settings struct {
 		model, control string
+		pending        bool
 		levels         []effortLevel
 	}
 	l := locales.For(cx)
@@ -238,7 +279,10 @@ func (s *State) modelEffortPanel(cx *core.Scope) core.Node {
 		s.read()
 		c := s.modelEffortControl()
 		if c == nil || !s.canWriteSession() {
-			return settings{}
+			pending := isMobile(cx) && s.sessionWriteAccess() != writeLocked &&
+				(s.agentCapabilities() == nil || s.agentCapability("composerSettings")) &&
+				(!s.composerControlsResolved || s.composerControlsModel != s.model || c != nil)
+			return settings{model: s.model, pending: pending}
 		}
 		v := settings{model: s.model, control: str(c, "id")}
 		for _, opt := range objects(c["choices"]) {
@@ -247,11 +291,11 @@ func (s *State) modelEffortPanel(cx *core.Scope) core.Node {
 		}
 		return v
 	}, func(a, b settings) bool {
-		return a.model == b.model && a.control == b.control && slices.Equal(a.levels, b.levels)
+		return a.pending == b.pending && a.model == b.model && a.control == b.control && slices.Equal(a.levels, b.levels)
 	})
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		set := available.Get()
-		if len(set.levels) == 0 {
+		if len(set.levels) == 0 && !set.pending {
 			return nil
 		}
 		preview := core.NewSignal(cx, -1)
@@ -270,13 +314,16 @@ func (s *State) modelEffortPanel(cx *core.Scope) core.Node {
 			return slices.IndexFunc(set.levels, func(level effortLevel) bool { return level.id == id })
 		}
 		name := func() string {
+			if set.pending {
+				return ""
+			}
 			if i := selected(); i >= 0 {
 				return set.levels[i].name
 			}
 			return l.EffortUnspecified()
 		}
 		commit := func(i int) {
-			if !busy.GetUntracked() && set.model == s.model && s.pendingSend() == "" {
+			if i >= 0 && i < len(set.levels) && !busy.GetUntracked() && set.model == s.model && s.pendingSend() == "" {
 				s.applyComposerChoice(set.control, set.levels[i].id)
 			}
 			if !s.composerWrites[s.key()] {
@@ -296,8 +343,8 @@ func (s *State) modelEffortPanel(cx *core.Scope) core.Node {
 			cx.OnKeyWith("ctrl+t", core.KeyOptions{When: core.KeyAlways}, func() { commit((selected() + 1) % len(set.levels)) })
 			head.Children = append(head.Children, spacer(), modelBadge(cx, "⌃ T"))
 		}
-		panel := core.View{Style: core.Style{Padding: core.Symmetric(8, 13), Gap: 3}, Children: []core.Node{head}}
-		if len(set.levels) > 1 {
+		panel := core.View{Style: core.Style{FlexShrink: 0, Padding: core.Symmetric(8, 13), Gap: 3}, Children: []core.Node{head}}
+		if len(set.levels) > 1 || set.pending {
 			// The indicator measures travel between stop centers; its caps extend under the thumb.
 			const capRadius = 12
 			marks := []core.Node{core.View{
@@ -321,10 +368,10 @@ func (s *State) modelEffortPanel(cx *core.Scope) core.Node {
 					return set.levels[int(v)].name
 				},
 				Value: func() base.SliderValue { return base.SingleValue(float64(max(0, selected()))) },
-				Max:   func() float64 { return float64(len(set.levels) - 1) }, Step: func() float64 { return 1 },
+				Max:   func() float64 { return float64(max(1, len(set.levels)-1)) }, Step: func() float64 { return 1 },
 				OnChange:       func(v base.SliderValue) { preview.Set(int(v.End)) },
 				OnChangeEnd:    func(v base.SliderValue) { commit(int(v.End)) },
-				Disabled:       func() bool { return busy.Get() || s.pendingSend() != "" || !s.draftReady() },
+				Disabled:       func() bool { return set.pending || busy.Get() || s.pendingSend() != "" || !s.draftReady() },
 				Style:          core.Style{AlignSelf: core.AlignStretch, MinWidth: core.Pt(0)},
 				TrackStyle:     core.Style{Height: core.Pt(44), JustifyContent: core.JustifyCenter},
 				IndicatorStyle: core.Style{Height: core.Pt(2 * capRadius), Margin: core.Symmetric(0, 14)},

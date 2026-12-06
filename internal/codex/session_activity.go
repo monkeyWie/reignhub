@@ -27,13 +27,12 @@ func (p *Provider) enrichSessionActivity(ctx context.Context, sessions []provide
 	for i := range sessions {
 		ss := &sessions[i]
 		// Each directory page reports the current check, independently of earlier reads.
-		ss.CodexOwnerUnreachable = false
-		ss.CodexOwnerCheckPending = true
+		ss.WriteAccess = provider.WriteUnconfirmed
 		if ss.ID == "" || filepath.Base(ss.ID) != ss.ID || ss.ID == "." || ss.ID == ".." {
 			continue
 		}
 		if b.owns(ss.ID) || ss.Status != "notLoaded" && p.loadedRuntimeClient(ss.ID) != nil {
-			ss.CodexOwnerCheckPending = false
+			ss.WriteAccess = provider.WriteAllowed
 			continue // The private backend owns this thread and its list status.
 		}
 		locked, err := codexipc.WriterLocked(filepath.Join(b.home, "thread-writer-locks", ss.ID+".lock"))
@@ -43,7 +42,7 @@ func (p *Provider) enrichSessionActivity(ctx context.Context, sessions []provide
 		}
 		if !locked {
 			b.clearOwnerUnreachable(ss.ID)
-			ss.CodexOwnerCheckPending = false
+			ss.WriteAccess = provider.WriteAllowed
 			// Owners may release their writer immediately after publishing the
 			// final state. Preserve that terminal observation before unsubscribing.
 			if raw := b.activityState(ss.ID); len(raw) > 0 {
@@ -71,8 +70,9 @@ func (p *Provider) enrichSessionActivity(ctx context.Context, sessions []provide
 			if len(raw) == 0 {
 				owner, err := b.followForRead(ctx, ss.ID, true)
 				if err != nil || owner == "" {
-					ss.CodexOwnerUnreachable = errors.Is(err, errOwnerUnreachable) && b.ownerUnreachable(ss.ID)
-					ss.CodexOwnerCheckPending = !ss.CodexOwnerUnreachable
+					if errors.Is(err, errOwnerUnreachable) && b.ownerUnreachable(ss.ID) {
+						ss.WriteAccess = provider.WriteReadOnly
+					}
 					return
 				}
 				raw, err = b.waitState(ctx, ss.ID, owner)
@@ -80,7 +80,7 @@ func (p *Provider) enrichSessionActivity(ctx context.Context, sessions []provide
 					return
 				}
 			}
-			ss.CodexOwnerCheckPending = false
+			ss.WriteAccess = provider.WriteAllowed
 			applyIPCActivity(ss, raw)
 		}()
 	}

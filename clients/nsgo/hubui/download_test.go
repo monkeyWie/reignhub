@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -98,6 +99,44 @@ func TestAttachmentDownloadUsesFourReadsAndVerifiesBytes(t *testing.T) {
 	}
 }
 
+func TestAttachmentDownloadRetryAfterDirectoryGrantExpires(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses an isolated directory picker")
+	}
+	var picks, runs int
+	var state *State
+	var task *attachmentDownload
+	var picked func(string, error)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		state = newState(cx, newDemoAPI())
+		state.downloads.pick = func(_ *core.Scope, done func(string, error)) { picks++; picked = done }
+		task = &attachmentDownload{name: "sample.txt", directory: "old", status: core.NewSignal(cx, downloadStatus{phase: "queued"})}
+		task.run = func(context.Context) {
+			runs++
+			if task.directory == "old" {
+				state.finishDownload(task, savedDownload{}, errDownloadDirectoryExpired)
+			} else {
+				state.finishDownload(task, savedDownload{path: task.directory}, nil)
+			}
+		}
+		state.downloads.tasks.Set([]*attachmentDownload{task})
+		return core.View{Style: fill, Children: []core.Node{state.downloadButton(cx), core.Dynamic(func(cx *core.Scope) core.Node { return state.dialogView(cx, state.dialog.Get()) })}}
+	})
+	app.Post(func() { state.queueDownload(task) })
+	app.Press("id:downloads")
+	app.Press("id:resume-download")
+	app.WaitFor("text:选择下载目录…", time.Second)
+	app.Post(func() { picked("", nil) })
+	app.WaitFor("id:resume-download", time.Second)
+	app.Press("id:resume-download")
+	app.WaitFor("text:选择下载目录…", time.Second)
+	app.Post(func() { picked("new", nil) })
+	app.WaitUntil(time.Second, func() bool { return task.status.GetUntracked().phase == "complete" })
+	if picks != 2 || runs != 2 || task.status.GetUntracked().saved.path != "new" || len(state.downloads.tasks.GetUntracked()) != 1 {
+		t.Fatal("reselecting should resume the same task once in the new directory", picks, runs)
+	}
+}
+
 func TestAttachmentDownloadChoosesDirectoryBeforeReading(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("uses isolated native directory service")
@@ -139,8 +178,8 @@ func TestAttachmentDownloadChoosesDirectoryBeforeReading(t *testing.T) {
 	app.Press("id:downloads")
 	app.WaitFor("text:等待下载", time.Second)
 	// The oldest two downloads share a filename and destination. Cancel the queued one.
-	app.Press("id:cancel-download >> nth=0")
-	app.WaitFor("text:已取消", time.Second)
+	app.Press("id:remove-download >> nth=0")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("text:等待下载") })
 	if err := os.WriteFile(filepath.Join(dir, "ReignHub.apk"), []byte("existing"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -156,17 +195,17 @@ func TestAttachmentDownloadChoosesDirectoryBeforeReading(t *testing.T) {
 			t.Fatal("missing verified file", name, err)
 		}
 	}
-	if len(s.downloads.tasks.GetUntracked()) != 3 {
-		t.Fatal("lost history")
+	if len(s.downloads.tasks.GetUntracked()) != 2 {
+		t.Fatal("expected only the two completed downloads")
 	}
 	// Both file actions must use the copy actually saved on the controller.
 	// The same click must never activate both controls.
-	for i, task := range s.downloads.tasks.GetUntracked()[1:] {
+	for i, task := range s.downloads.tasks.GetUntracked() {
 		saved := task.status.GetUntracked().saved
 		if saved.path != filepath.Join(dir, saved.name) || saved.name == "ReignHub.apk" {
 			t.Fatalf("wrong saved destination: %+v", saved)
 		}
-		selectors := "id:download-row >> nth=" + fmt.Sprint(i+1) + " >> "
+		selectors := "id:download-row >> nth=" + fmt.Sprint(i) + " >> "
 		app.PressAt(selectors+"text:"+saved.name, core.Point{X: 4, Y: 4})
 		if len(app.OpenedFiles) != i || len(app.RevealedFiles) != i {
 			t.Fatal("clicking a filename activated a download action")
@@ -183,12 +222,19 @@ func TestAttachmentDownloadChoosesDirectoryBeforeReading(t *testing.T) {
 			t.Fatal("reveal did not select only its saved copy")
 		}
 	}
-	missing := s.downloads.tasks.GetUntracked()[1].status.GetUntracked().saved
+	missing := s.downloads.tasks.GetUntracked()[0].status.GetUntracked().saved
 	if err := os.Remove(missing.path); err != nil {
 		t.Fatal(err)
 	}
 	app.Press("id:open-download >> nth=0")
 	app.WaitUntil(time.Second, func() bool { return strings.Contains(s.notice, "无法打开文件") })
+	kept := s.downloads.tasks.GetUntracked()[1].status.GetUntracked().saved
+	app.Press("id:remove-download >> nth=1")
+	app.WaitUntil(time.Second, func() bool { return len(s.downloads.tasks.GetUntracked()) == 1 })
+	data, err := os.ReadFile(kept.path)
+	if err != nil || !bytes.Equal(data, f.data) {
+		t.Fatal("removing a completed record changed the saved file", err)
+	}
 
 }
 
@@ -217,7 +263,7 @@ func TestAttachmentDownloadAfterMenuDismissalAndTransferFailure(t *testing.T) {
 			s.downloadButton(cx), core.Dynamic(func(cx *core.Scope) core.Node {
 				rowGeneration.Get()
 				return s.fileTile(cx, f.attachment)
-			}), s.noticeOverlay(cx),
+			}), s.noticeOverlay(cx), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
 		}}
 	}, nsgotest.Size(360, 800), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}), nsgotest.Host(host))
 	confirm := func(attempt int) {
@@ -239,8 +285,8 @@ func TestAttachmentDownloadAfterMenuDismissalAndTransferFailure(t *testing.T) {
 	}
 	close(f.chunks)
 	app.WaitUntil(time.Second, func() bool { return s.downloads.tasks.GetUntracked()[0].status.GetUntracked().phase == "error" })
-	if !strings.Contains(s.notice, "附件完整性校验失败") || s.downloads.running != 0 {
-		t.Fatal("failure did not release the transfer slot or report the cause", s.notice)
+	if s.notice != "ReignHub.apk 下载失败" || s.downloads.running != 0 {
+		t.Fatal("failure did not release the transfer slot or report failure", s.notice)
 	}
 	f.corrupt = false
 	app.Press("id:downloads")
@@ -253,15 +299,54 @@ func TestAttachmentDownloadAfterMenuDismissalAndTransferFailure(t *testing.T) {
 	}
 }
 
+func TestPhoneDownloadManager(t *testing.T)     { testPhoneDownloadManager(t, false) }
+func TestPhoneDownloadManagerDark(t *testing.T) { testPhoneDownloadManager(t, true) }
+
+func testPhoneDownloadManager(t *testing.T, dark bool) {
+	var s *State
+	var runs int
+	var picked func(string, error)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.SetLocale("zh-Hans")
+		s = newState(cx, newDemoAPI())
+		s.setAppearance(choose(dark, "dark", "light"))
+		task := func(name string, status downloadStatus) *attachmentDownload {
+			return &attachmentDownload{name: name, status: core.NewSignal(cx, status)}
+		}
+		failed := task("项目设计稿与交互说明（最终修订版）.zip", downloadStatus{phase: "error", received: 28, total: 100})
+		failed.run = func(context.Context) { runs++ }
+		s.downloads.pick = func(_ *core.Scope, done func(string, error)) { picked = done }
+		s.downloads.tasks.Set([]*attachmentDownload{failed, task("交付清单.pdf", downloadStatus{phase: "downloading", received: 38, total: 100}), task("首页预览.png", downloadStatus{phase: "complete", saved: savedDownload{name: "首页预览.png", path: "saved"}})})
+		s.downloads.count.Set(1)
+		return core.View{Style: fill, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{row(spacer(), s.downloadButton(cx)), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
+	}, nsgotest.Size(320, 660), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Dark: dark}))
+	app.Press("id:downloads")
+	app.WaitFor("text:100 B · 下载失败", time.Second)
+	if app.Exists("id:dialog-downloads-close") {
+		t.Fatal("phone sheet has a close button")
+	}
+	app.Screenshot(fmt.Sprintf("phone-download-manager-%t", dark))
+	app.Press("id:resume-download")
+	app.WaitFor("text:100 B · 选择下载目录…", time.Second)
+	app.Press("id:remove-download >> nth=0")
+	app.Post(func() { picked("new", nil) })
+	app.Settle()
+	if runs != 0 || len(s.downloads.tasks.GetUntracked()) != 2 || s.downloads.count.GetUntracked() != 1 {
+		t.Fatal("late directory reply restarted a removed download")
+	}
+	app.DragAt("id:dialog-downloads", core.Point{X: 140, Y: 8}, core.Point{Y: 16}, core.Point{Y: 60}, core.Point{Y: 100})
+	app.WaitUntil(time.Second, func() bool { return s.dialog.GetUntracked() == "" })
+}
+
 func TestAttachmentDownloadProgressView(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.downloads.tasks.Set([]*attachmentDownload{{name: "file.zip", status: core.NewSignal(cx, downloadStatus{phase: "downloading", received: 38, total: 100})}})
-		return s.downloadButton(cx)
+		return core.View{Style: fill, Children: []core.Node{s.downloadButton(cx), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
 	}, nsgotest.Size(390, 844))
 	app.Press("id:downloads")
-	app.WaitFor("text:正在下载 38%", time.Second)
-	app.Find("id:cancel-download")
+	app.WaitFor("text:100 B · 正在下载 38%", time.Second)
+	app.Find("id:remove-download")
 	app.Screenshot("attachment-download-progress")
 }
 
@@ -305,9 +390,9 @@ func TestDownloadFromCardAnimatesOnlyAfterDirectoryChoice(t *testing.T) {
 		app.WaitUntil(2*time.Second, func() bool { return !app.Exists("id:download-flight") })
 	}
 	app.Press("id:downloads")
-	app.WaitFor("text:正在下载 0%", time.Second)
-	app.Press("id:cancel-download")
-	app.WaitFor("text:已取消", time.Second)
+	app.WaitFor("text:4 B · 正在下载 0%", time.Second)
+	app.Press("id:remove-download")
+	app.WaitFor("text:暂无下载记录", time.Second)
 }
 
 func TestDownloadCompletedRowUsesPopoverWidth(t *testing.T) {
@@ -320,20 +405,21 @@ func TestDownloadCompletedRowUsesPopoverWidth(t *testing.T) {
 				s := newState(cx, newDemoAPI())
 				s.setAppearance("dark")
 				file := savedDownload{name: "x-downloader-1.2.0.zip", path: "/Users/fixture/Downloads/x-downloader-1.2.0.zip", folderLabel: "/Users/fixture/Downloads"}
-				s.downloads.tasks.Set([]*attachmentDownload{{name: file.name, status: core.NewSignal(cx, downloadStatus{phase: "complete", saved: file})}})
+				s.downloads.tasks.Set([]*attachmentDownload{{name: file.name, status: core.NewSignal(cx, downloadStatus{phase: "complete", total: 17_130_000, saved: file})}})
 				return core.View{Style: fill, Children: []core.Node{row(spacer(), s.downloadButton(cx)), spacer()}}
 			}, nsgotest.Size(width, 360), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: true}))
 			app.Press("id:downloads")
 			app.WaitFor("id:reveal-download", time.Second)
 			panel := globalBounds(app.Find("role:dialog"))
 			open, reveal := globalBounds(app.Find("id:open-download")), globalBounds(app.Find("id:reveal-download"))
-			gap := panel.Origin.X + panel.Size.Width - reveal.Origin.X - reveal.Size.Width
+			remove := globalBounds(app.Find("id:remove-download"))
+			gap := panel.Origin.X + panel.Size.Width - remove.Origin.X - remove.Size.Width
 			name := globalBounds(app.Find("text:x-downloader-1.2.0.zip"))
 			actionGap := reveal.Origin.X - (open.Origin.X + open.Size.Width)
-			if gap < 5 || gap > 18 || open.Size != reveal.Size || actionGap < 0 || actionGap > 10 || name.Origin.X+name.Size.Width > open.Origin.X {
+			if gap < 5 || gap > 18 || remove.Origin.X < reveal.Origin.X+reveal.Size.Width-1 || open.Size != reveal.Size || actionGap < 0 || actionGap > 10 || name.Origin.X+name.Size.Width > open.Origin.X {
 				t.Fatalf("download actions do not span the popover: panel=%v file=%v folder=%v", panel, open, reveal)
 			}
-			app.Find("text:已保存 · /Users/fixture/Downloads")
+			app.Find("text:17.1 MB · 已保存 · /Users/fixture/Downloads")
 			app.Screenshot("completed-download-" + fmt.Sprint(width))
 		})
 	}
@@ -403,10 +489,95 @@ func TestAttachmentDownloadResumesMissingOffsetsAcrossReopen(t *testing.T) {
 		}
 	}
 	parts := newDownloadParts(&State{api: f}, target, "codex-app", "session", f.attachment())
+	// A verified read alone retains ranges for a possible destination failure.
+	parts.discard(ctx)
 	for _, suffix := range []string{"0", fmt.Sprint(32*downloadChunkSize) + "/partial", fmt.Sprint(32*downloadChunkSize) + "/4"} {
 		result, err := f.cache.Call(ctx, "client.assetCache.get", Object{"key": parts.prefix + suffix}, target, nil)
 		if err != nil || str(object(result), "data") != "" {
 			t.Fatal("completed transfer retained a checkpoint", suffix, err)
 		}
+	}
+}
+
+func TestAttachmentReadCacheFollowsUserAction(t *testing.T) {
+	ctx := t.Context()
+	f := &interruptedReadFixture{downloadFixture: &downloadFixture{demoAPI: newDemoAPI(), data: []byte("fixture content")}, cache: downloadTestCache(t)()}
+	s := &State{api: f}
+	target := fmt.Sprintf("preview-action-%d", time.Now().UnixNano())
+	defer f.cache.Call(ctx, "client.assetCache.clear", Object{}, target, nil)
+	defer f.cache.Call(ctx, "client.assetCache.clear", Object{}, "local", nil)
+	a := f.attachment()
+	read := func(device string, download bool) {
+		t.Helper()
+		var progress func(int64, int64)
+		if download {
+			progress = func(int64, int64) {}
+		}
+		b, err := s.attachmentBytesProgress(ctx, device, "agent", "session", a, false, progress)
+		if err != nil || !bytes.Equal(b, f.data) {
+			t.Fatal("read", err)
+		}
+	}
+	cached := func(device string) bool {
+		t.Helper()
+		v, err := f.cache.Call(ctx, "client.assetCache.get", Object{"key": attachmentCacheKey("agent", "session", a, false)}, device, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return str(object(v), "data") != ""
+	}
+	read(target, true)
+	if cached(target) {
+		t.Fatal("APK download populated previews")
+	}
+	a["kind"], a["name"], a["mime"] = "image", "fixture.png", "image/png"
+	read(target, true)
+	if cached(target) {
+		t.Fatal("image download populated previews")
+	}
+	read(target, false)
+	if !cached(target) {
+		t.Fatal("remote preview was not cached")
+	}
+	before := f.reads.Load()
+	read(target, false)
+	read(target, true)
+	if f.reads.Load() != before {
+		t.Fatal("cached preview was fetched again")
+	}
+	read(control.LocalTarget, false)
+	read(control.LocalTarget, true)
+	if cached(control.LocalTarget) || f.reads.Load() != before+2 {
+		t.Fatal("local read used controller cache")
+	}
+}
+
+func TestTextAttachmentReadsOnlyWhenOpened(t *testing.T) {
+	textPreviewOnPhone(t, false)
+}
+
+func TestTextAttachmentDarkPhone(t *testing.T) { textPreviewOnPhone(t, true) }
+
+func textPreviewOnPhone(t *testing.T, dark bool) {
+	f := &downloadFixture{demoAPI: newDemoAPI(), data: []byte("line one\nline two")}
+	a := f.attachment()
+	a["kind"], a["name"], a["mime"] = "file", "notes.txt", "text/plain"
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s := newState(cx, f)
+		s.target, s.selected = "fixture", Object{"providerId": "codex-app", "id": "session"}
+		return core.View{Style: fill, Children: []core.Node{s.fileTile(cx, func() Object { return a }), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
+	}, nsgotest.Size(360, 720), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Dark: dark}))
+	app.Press("id:attachment-apk")
+	app.Find("id:attachment-preview-text")
+	if f.reads.Load() != 0 {
+		t.Fatal("file listing or action sheet fetched the body")
+	}
+	app.Press("id:attachment-preview-text")
+	app.WaitFor("id:attachment-text", 2*time.Second)
+	app.Find("text:line one\nline two")
+	app.Screenshot(fmt.Sprintf("attachment-text-%t", dark))
+	if f.reads.Load() != 1 {
+		t.Fatalf("opening text issued %d reads", f.reads.Load())
 	}
 }

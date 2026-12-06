@@ -5,20 +5,35 @@ import (
 	"errors"
 )
 
+// PermissionMode identifies comparable behavior across providers. Choice IDs
+// stay opaque so native and custom modes round-trip unchanged.
+type PermissionMode string
+
+const (
+	PermissionReadOnly    PermissionMode = "read-only"
+	PermissionAsk         PermissionMode = "ask"
+	PermissionAcceptEdits PermissionMode = "accept-edits"
+	PermissionAutoReview  PermissionMode = "auto"
+	PermissionFull        PermissionMode = "full"
+)
+
 type ComposerChoice struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
-	FullAccess  bool   `json:"fullAccess,omitempty"`
+	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
+	ID             string         `json:"id"`
+	Label          string         `json:"label"`
+	Description    string         `json:"description,omitempty"`
+	FullAccess     bool           `json:"fullAccess,omitempty"`
 }
 
 type ComposerControl struct {
-	Kind          string           `json:"kind,omitempty"`
-	ID            string           `json:"id"`
-	Label         string           `json:"label"`
-	Selected      string           `json:"selected,omitempty"`
-	SelectedLabel string           `json:"selectedLabel,omitempty"`
-	Choices       []ComposerChoice `json:"choices"`
+	DuringTurn         bool             `json:"duringTurn,omitempty"`
+	SelectedPermission PermissionMode   `json:"selectedPermission,omitempty"`
+	Kind               string           `json:"kind,omitempty"`
+	ID                 string           `json:"id"`
+	Label              string           `json:"label"`
+	Selected           string           `json:"selected,omitempty"`
+	SelectedLabel      string           `json:"selectedLabel,omitempty"`
+	Choices            []ComposerChoice `json:"choices"`
 }
 
 type ComposerChange struct {

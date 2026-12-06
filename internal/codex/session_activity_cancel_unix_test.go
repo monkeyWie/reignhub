@@ -32,10 +32,10 @@ func TestDirectoryOwnerTimeoutPreservesMetadataAsUnknown(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	rows := []provider.Session{{ID: "waiting", Title: "Keep this metadata", Status: "idle", CodexOwnerUnreachable: true}, {ID: "unlocked", Status: "completed"}}
+	rows := []provider.Session{{ID: "waiting", Title: "Keep this metadata", Status: "idle", WriteAccess: provider.WriteReadOnly}, {ID: "unlocked", Status: "completed"}}
 	started := time.Now()
 	p.enrichSessionActivity(ctx, rows)
-	if time.Since(started) > time.Second || rows[0].Title != "Keep this metadata" || rows[0].Status != "unknown" || rows[0].CodexOwnerUnreachable || !rows[0].CodexOwnerCheckPending || rows[1].CodexOwnerCheckPending || rows[1].Status != "completed" {
+	if time.Since(started) > time.Second || rows[0].Title != "Keep this metadata" || rows[0].Status != "unknown" || rows[0].WriteAccess != provider.WriteUnconfirmed || rows[1].WriteAccess != provider.WriteAllowed || rows[1].Status != "completed" {
 		t.Fatal("slow owner blocked or falsified directory state", rows)
 	}
 }

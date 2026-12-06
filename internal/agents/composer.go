@@ -10,12 +10,16 @@ import (
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
-func (p *Provider) ProjectModels(ctx context.Context, _ string) ([]provider.Model, error) {
+func (p *Provider) ProjectModels(ctx context.Context, cwd string) ([]provider.Model, error) {
 	p.mu.Lock()
 	rt := p.probe
 	p.mu.Unlock()
 	if rt == nil {
 		return nil, provider.ErrUnavailable
+	}
+	if z, ok := rt.(*zcodeRuntime); ok {
+		settings, err := z.workspaceModels(ctx, cwd)
+		return settings.models(), err
 	}
 	models := rt.Models()
 	controls, err := rt.controls(ctx, "")
@@ -45,6 +49,10 @@ func (p *Provider) ProjectModels(ctx context.Context, _ string) ([]provider.Mode
 }
 
 func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]provider.ComposerControl, error) {
+	if p.def.Protocol == "zcode" {
+		settings, err := p.zcodeSessionModels(ctx, id)
+		return settings.controls(), err
+	}
 	rt, err := p.ensureRuntime(ctx, id)
 	if err != nil {
 		return nil, err
@@ -52,7 +60,16 @@ func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]pr
 	return rt.controls(ctx, model)
 }
 func (p *Provider) ConfigureComposer(ctx context.Context, id string, change provider.ComposerChange) error {
-	rt, err := p.ensureRuntime(ctx, id)
+	if p.def.Protocol == "zcode" {
+		access, err := p.SessionWriteAccess(ctx, id)
+		if err != nil {
+			return err
+		}
+		if access != provider.WriteAllowed {
+			return provider.ErrSessionReadOnly
+		}
+	}
+	rt, err := p.sessionRuntime(ctx, id, true)
 	if err != nil {
 		return err
 	}
@@ -78,24 +95,59 @@ func (p *Provider) ConfigureComposer(ctx context.Context, id string, change prov
 	return nil
 }
 
-// ACP exposes native mode IDs. Only recognized permission-bypass modes need
-// the full-access prompt. Model IDs and reasoning levels can be arbitrary.
-func acpFullAccess(category, value string) bool {
+// Only normalize native values with known permission semantics. In particular,
+// a generic ACP "mode" can also select a workflow or a personality.
+func acpPermissionMode(agent, category, value string) provider.PermissionMode {
 	switch category {
 	case "mode", "permission", "permission_mode":
-		switch value {
-		case "bypassPermissions", "yolo", "full-access", "danger-full-access":
-			return true
+	default:
+		return ""
+	}
+	switch value {
+	case "read-only", "readOnly":
+		return provider.PermissionReadOnly
+	case "ask", "on-request":
+		return provider.PermissionAsk
+	case "acceptEdits", "auto_edit", "autoEdit":
+		return provider.PermissionAcceptEdits
+	case "bypassPermissions", "yolo", "full-access", "danger-full-access":
+		return provider.PermissionFull
+	case "default":
+		if agent == "claude-code" || agent == "gemini" || category == "permission" || category == "permission_mode" {
+			return provider.PermissionAsk
+		}
+	case "auto":
+		if agent == "claude-code" {
+			return provider.PermissionAutoReview
 		}
 	}
-	return false
+	return ""
 }
 
-func selectChoices(v *acp.SessionConfigOptionSelect, category string) []provider.ComposerChoice {
+func acpChoice(agent, category, value, label string) provider.ComposerChoice {
+	mode := acpPermissionMode(agent, category, value)
+	return provider.ComposerChoice{ID: value, Label: label, PermissionMode: mode, FullAccess: mode == provider.PermissionFull}
+}
+
+func classifyACPControl(control *provider.ComposerControl, category string) {
+	if category == "permission" || category == "permission_mode" {
+		control.Kind = "permission"
+	}
+	for _, choice := range control.Choices {
+		if choice.PermissionMode != "" {
+			control.Kind = "permission"
+			if choice.ID == control.Selected {
+				control.SelectedPermission = choice.PermissionMode
+			}
+		}
+	}
+}
+
+func selectChoices(v *acp.SessionConfigOptionSelect, agent, category string) []provider.ComposerChoice {
 	var choices []provider.ComposerChoice
 	add := func(rows []acp.SessionConfigSelectOption) {
 		for _, row := range rows {
-			c := provider.ComposerChoice{ID: string(row.Value), Label: row.Name, FullAccess: acpFullAccess(category, string(row.Value))}
+			c := acpChoice(agent, category, string(row.Value), row.Name)
 			if row.Description != nil {
 				c.Description = *row.Description
 			}
@@ -132,7 +184,7 @@ func (r *acpRuntime) controls(_ context.Context, _ string) ([]provider.ComposerC
 		default:
 			continue
 		}
-		choices := selectChoices(v, category)
+		choices := selectChoices(v, r.host.id, category)
 		if len(choices) == 0 {
 			continue
 		}
@@ -147,17 +199,19 @@ func (r *acpRuntime) controls(_ context.Context, _ string) ([]provider.ComposerC
 		if category == "thought_level" || category == "reasoning_effort" {
 			control.Kind = "effort"
 		}
+		classifyACPControl(&control, category)
 		out = append(out, control)
 	}
 	if !hasMode && r.modes != nil && len(r.modes.AvailableModes) > 0 {
 		mode := provider.ComposerControl{ID: "mode", Label: "会话模式", Selected: string(r.modes.CurrentModeId)}
 		for _, v := range r.modes.AvailableModes {
-			c := provider.ComposerChoice{ID: string(v.Id), Label: v.Name, FullAccess: acpFullAccess("mode", string(v.Id))}
+			c := acpChoice(r.host.id, "mode", string(v.Id), v.Name)
 			if v.Description != nil {
 				c.Description = *v.Description
 			}
 			mode.Choices = append(mode.Choices, c)
 		}
+		classifyACPControl(&mode, "mode")
 		out = append(out, mode)
 	}
 	return out, nil
@@ -235,6 +289,11 @@ func (r *piRuntime) controls(ctx context.Context, _ string) ([]provider.Composer
 		}
 	}
 	out := []provider.ComposerControl{model}
+	if r.localID != "" && r.permissionReady.Load() {
+		r.mu.Lock()
+		out = append(out, piPermissionControl(r.permissionMode))
+		r.mu.Unlock()
+	}
 	data, err := r.request(ctx, map[string]any{"type": "get_available_thinking_levels"})
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unknown command") {
@@ -263,6 +322,9 @@ func (r *piRuntime) configure(ctx context.Context, c provider.ComposerChange) er
 	}
 	if err = provider.ValidateComposerChoice(controls, c); err != nil {
 		return err
+	}
+	if c.Control == "permission" {
+		return r.setPermission(provider.PermissionMode(c.Value))
 	}
 	if c.Control == "model" {
 		var m struct{ Provider, ID string }

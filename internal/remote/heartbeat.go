@@ -11,6 +11,7 @@ import (
 )
 
 type socketHeartbeat struct {
+	skipRenew    func() bool
 	lastReceived atomic.Int64
 }
 
@@ -43,6 +44,7 @@ func (h *socketHeartbeat) runWithPolicy(ctx context.Context, ws *websocket.Conn,
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	lastTick := time.Now()
+	lastRenew := lastTick
 	pulses := 0
 	for {
 		select {
@@ -62,7 +64,8 @@ func (h *socketHeartbeat) runWithPolicy(ctx context.Context, ws *websocket.Conn,
 			probe, stop := context.WithTimeout(ctx, writeTimeout)
 			err := ws.Write(probe, websocket.MessageText, []byte("reign:ping"))
 			pulses++
-			if err == nil && renew && pulses%3 == 0 {
+			if err == nil && renew && pulses%3 == 0 && (h.skipRenew == nil || !h.skipRenew() || time.Since(lastRenew) >= 6*time.Hour) {
+				lastRenew = time.Now()
 				err = ws.Write(probe, websocket.MessageText, []byte(`{"kind":"renew"}`))
 			}
 			stop()

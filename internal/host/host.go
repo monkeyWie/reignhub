@@ -48,6 +48,7 @@ type saved struct {
 	Alternates   []*relay.Enrollment `json:"alternates,omitempty"`
 	Policy       connectivity.Policy `json:"policy,omitempty"`
 	Node         *relay.Enrollment   `json:"node,omitempty"`
+	NodeExpires  int64               `json:"nodeExpires,omitempty"`
 	Port         string              `json:"port,omitempty"`
 	Identity     device.Identity     `json:"identity"`
 	PasswordHash string              `json:"passwordHash,omitempty"`
@@ -202,6 +203,9 @@ func (m *Manager) Run(ctx context.Context) {
 		}
 	}()
 	current := ""
+	var retryService string
+	var retryAfter time.Time
+	retryDelay := 2 * time.Second
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
@@ -209,7 +213,12 @@ func (m *Manager) Run(ctx context.Context) {
 		c := m.cfg
 		m.mu.Unlock()
 		signature := c.ServiceURL
-		if c.ServiceURL != "" && signature != current {
+		if signature != retryService {
+			retryService = signature
+			retryAfter = time.Time{}
+			retryDelay = 2 * time.Second
+		}
+		if c.ServiceURL != "" && signature != current && !time.Now().Before(retryAfter) {
 			if cancel != nil {
 				cancel()
 				background.Wait()
@@ -241,6 +250,8 @@ func (m *Manager) Run(ctx context.Context) {
 				}
 			}
 			if e != nil {
+				retryAfter = time.Now().Add(connectivity.RetryJitter(retryDelay))
+				retryDelay = min(2*time.Minute, 2*retryDelay)
 				n := remote.NewHostStatus(c.ServiceURL)
 				n.ReportError(e)
 				m.mu.Lock()
@@ -274,7 +285,20 @@ func (m *Manager) Run(ctx context.Context) {
 				opts.DirectoryChanged = directory.refresh
 				opts.AccountRemoved = m.removeAccountPeer
 				opts.OnClientInfo = m.updateClientInfo
-				m.startRoutes(life, i, opts, n, &background)
+				plans := make(chan relay.Routes, 1)
+				opts.HostRoutes = func(routes relay.Routes) {
+					select {
+					case <-plans:
+					default:
+					}
+					plans <- routes
+				}
+				opts.HasAccountPeers = func() bool {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					return len(m.accountKeys) > 0
+				}
+				m.startRoutes(life, i, opts, n, &background, plans)
 				background.Go(func() {
 					remote.RunHostObserved(life, remote.Pairing{Relay: "ws" + strings.TrimPrefix(i.Service, "http"), Host: i.ID, Key: device.Random(), RelayToken: i.Token}, opts, m.d, n)
 				})
@@ -539,6 +563,14 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 			m.d.Preview.CloseStreams()
 		}
 		return nil, nil
+	case "host.agent.authorize":
+		a, ok := m.d.Providers[in.Provider].(interface {
+			Authorize(context.Context) (string, error)
+		})
+		if !ok {
+			return nil, errors.New("此 Agent 无需授权")
+		}
+		return a.Authorize(ctx)
 	case "host.agent.enabled":
 		if in.Enabled == nil {
 			return nil, fmt.Errorf("缺少 Agent 开关状态")
@@ -568,7 +600,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		}
 		m.cfg.Agents[edit.ID] = edit.Agent
 		return map[string]bool{"restartRequired": true}, m.cfg.Save()
-	case "host.account.start", "host.account.poll", "host.account.password", "host.account.send", "host.account.verify", "host.account.status", "host.account.devices":
+	case "host.account.start", "host.account.poll", "host.account.password", "host.account.send", "host.account.verify", "host.account.status", "host.account.watch", "host.account.devices", "host.account.logout":
 		m.mu.Lock()
 		i := m.state.Identity
 		m.mu.Unlock()
@@ -582,7 +614,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 			return nil, fmt.Errorf("设备服务地址已变更，请重新登录")
 		}
 		out, err := device.AccountAction(ctx, i.Service, i.Token, strings.TrimPrefix(r.Method, "host.account."), params)
-		if err == nil && r.Method == "host.account.devices" {
+		if err == nil && (r.Method == "host.account.devices" || r.Method == "host.account.status" && out["devices"] != nil) {
 			out["self"], out["service"] = i.ID, i.Service
 		}
 		return out, err
@@ -619,7 +651,8 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 			return grants[a]["client"].(string) < grants[b]["client"].(string)
 		})
 		status := m.status
-		network := m.network.Snapshot()
+		network, activeRoutes := m.network.LocalSnapshot()
+		routes := relay.Routes{Node: m.state.Node, Alternates: m.state.Alternates, Expires: m.state.NodeExpires}
 		if m.network != nil {
 			switch network.State {
 			case "connected":
@@ -632,7 +665,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 				status = "离线"
 			}
 		}
-		return map[string]any{"deviceId": i.ID, "connectionId": i.ConnectionID, "public": i.Public, "name": i.Name, "serviceUrl": m.cfg.ServiceURL, "status": status, "network": network, "passwordEnabled": m.state.PasswordHash != "", "remotePreviewEnabled": m.cfg.AllowsRemotePreview(), "remoteTerminalEnabled": m.cfg.RemoteTerminalEnabled, "pending": pending, "grants": grants, "qr": map[string]any{"version": 2, "service": i.Service, "connectionId": i.ConnectionID, "public": i.Public}}, nil
+		return map[string]any{"deviceId": i.ID, "connectionId": i.ConnectionID, "public": i.Public, "name": i.Name, "serviceUrl": m.cfg.ServiceURL, "status": status, "network": network, "activeRoutes": activeRoutes, "relayNodes": routes.DiagnosticNodes(m.network.IsRegistered), "passwordEnabled": m.state.PasswordHash != "", "remotePreviewEnabled": m.cfg.AllowsRemotePreview(), "remoteTerminalEnabled": m.cfg.RemoteTerminalEnabled, "pending": pending, "grants": grants, "qr": map[string]any{"version": 2, "service": i.Service, "connectionId": i.ConnectionID, "public": i.Public}}, nil
 	case "host.configure":
 		url, e := device.ServiceURL(in.ServiceURL)
 		if e != nil {
@@ -773,12 +806,12 @@ func (m *Manager) saveGrant(id string, g *Grant) error {
 	return err
 }
 
-func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remote.Options, status *remote.HostStatus, background *sync.WaitGroup) {
+func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remote.Options, status *remote.HostStatus, background *sync.WaitGroup, plans <-chan relay.Routes) {
 	m.mu.Lock()
 	port := m.state.Port
-	cachedRoutes := relay.Routes{Node: m.state.Node, Alternates: m.state.Alternates}
+	initialRoutes := relay.Routes{Node: m.state.Node, Alternates: m.state.Alternates, Expires: m.state.NodeExpires}
 	opts.Credentials = &relay.RouteCredentials{}
-	opts.Credentials.Store(&cachedRoutes)
+	opts.Credentials.Store(&initialRoutes)
 	m.mu.Unlock()
 	background.Go(func() {
 		// Choose a stable service port outside the dynamic client port range.
@@ -847,32 +880,48 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 				background.Go(func() { remote.RegisterPaired(life, n, i.ID, opts, m.d, status) })
 			}
 		}
+		cachedRoutes := initialRoutes
 		reconcile(cachedRoutes)
+		var routes relay.Routes
+		var err error
+		retry := 5 * time.Second
+		pushed := false
 		for ctx.Err() == nil {
-			var routes relay.Routes
-			e := device.Post(ctx, i.Service, i.Token, "/p2p/v2/routes", map[string]string{"host": i.ID}, &routes)
-			if e == nil && ctx.Err() == nil {
-				opts.Credentials.Store(&routes)
+			if !pushed {
+				routes = relay.Routes{}
+				err = device.Post(ctx, i.Service, i.Token, "/p2p/v2/routes", map[string]string{"host": i.ID}, &routes)
+			}
+			pushed = false
+			if err == nil && ctx.Err() == nil {
+				published := routes
+				opts.Credentials.Store(&published)
 				reconcile(routes)
-				if !reflect.DeepEqual(cachedRoutes.Node, routes.Node) || !reflect.DeepEqual(cachedRoutes.Alternates, routes.Alternates) {
+				if !reflect.DeepEqual(cachedRoutes.Node, routes.Node) || !reflect.DeepEqual(cachedRoutes.Alternates, routes.Alternates) || (routes.Node != nil && cachedRoutes.Expires != routes.Expires) {
 					m.mu.Lock()
 					m.state.Node, m.state.Alternates = routes.Node, routes.Alternates
-					e = m.save()
+					m.state.NodeExpires = routes.Expires
+					err = m.save()
 					m.mu.Unlock()
-					if e == nil {
+					if err == nil {
 						cachedRoutes = routes
 					} else {
-						status.ReportError(e)
+						status.ReportError(err)
 					}
 				}
 			}
-			delay := time.Minute
-			if e != nil {
-				delay = 5 * time.Second
+			delay := routes.HostRefreshAfter(time.Now())
+			if err != nil {
+				delay = connectivity.RetryJitter(retry)
+				retry = min(2*time.Minute, 2*retry)
+			} else {
+				retry = 5 * time.Second
 			}
 			select {
 			case <-ctx.Done():
 				return
+			case routes = <-plans:
+				pushed = true
+				err = nil
 			case <-time.After(delay):
 			}
 		}

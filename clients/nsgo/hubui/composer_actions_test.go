@@ -71,7 +71,7 @@ func TestComposerImagePreviewAndIconDownload(t *testing.T) {
 		t.Fatal("single-image preview displayed gallery navigation")
 	}
 	title := globalBounds(app.Find("id:preview-filename"))
-	image := globalBounds(app.Find("id:preview-image"))
+	image := globalBounds(app.Find("id:preview-zoom"))
 	if title.Origin.X+title.Size.Width/2 != image.Origin.X+image.Size.Width/2 {
 		t.Fatal("single-image preview filename is off center", title, image)
 	}

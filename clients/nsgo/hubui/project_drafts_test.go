@@ -83,13 +83,17 @@ func TestNewCodexSessionFirstMessageHistory(t *testing.T) {
 				return s.workspaceView(cx)
 			}, nsgotest.Size(1024, 800), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 			app.Post(func() {
-				s.selectSession(s.newProjectDraft(projectLocation{Target: "remote", Provider: "codex-app", Path: "/remote/project"}))
+				s.selectSession(s.newProjectDraft(projectLocation{Target: "remote", Provider: "codex-app", Path: "/remote/project", NativeProjects: map[string]string{"codex-app": "native"}}, "/remote/project", "/remote/assets"))
 				s.changeDraft("first prompt")
 			})
 			app.WaitUntil(time.Second, s.canSend)
 			app.Press("id:send-message")
 			app.WaitUntil(time.Second, func() bool { return len(f.writes) == 1 })
-			(<-f.writes).result <- nil
+			creation := <-f.writes
+			if str(object(creation.request["options"]), "projectId") != "native" {
+				t.Fatal("first send lost selected project")
+			}
+			creation.result <- nil
 			app.WaitUntil(time.Second, func() bool { return f.sends.Load() == 1 && s.stream != nil && s.stream.epoch == "host" })
 			if f.reads.Load() != 0 {
 				t.Fatal("read history before the first turn")
@@ -224,6 +228,10 @@ func TestProjectFirstMessageKeepsRouteThroughNavigation(t *testing.T) {
 	if !strings.Contains(s.key(), "|design") || app.Find("id:chat-input").Text != "keep this draft" || len(f.writes) != 0 || len(f.requests) != 0 {
 		t.Fatal("first send disrupted navigation or repeated a write")
 	}
+	app.Press("id:navigate-back")
+	app.WaitUntil(time.Second, func() bool { return s.key() == "remote|pi|created" })
+	app.Press("id:navigate-forward")
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:chat-input").Text == "keep this draft" })
 }
 
 func TestUnknownProjectCreationStaysBlockedAfterReopen(t *testing.T) {

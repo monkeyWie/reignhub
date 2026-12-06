@@ -7,9 +7,10 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/codexipc"
+	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
-var errOwnerUnreachable = errors.New("此会话仍在另一个应用中打开，暂时无法发送消息。")
+var errOwnerUnreachable = provider.ErrSessionReadOnly
 
 func (b *appIPC) ownerUnreachable(id string) bool {
 	b.mu.Lock()

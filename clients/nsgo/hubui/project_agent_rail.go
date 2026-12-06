@@ -14,20 +14,24 @@ func (s *State) modelAgentRail(cx *core.Scope, resetSearch func()) core.Node {
 	return core.Scroll{TestID: "project-agents", Style: core.Style{Width: core.Pt(48), MaxHeight: core.Pt(260), FlexShrink: 0, Padding: core.All(5), Gap: 3}, Children: []core.Node{
 		core.Each(func() []Object {
 			s.read()
-			var agents []Object
+			var available, unavailable []Object
 			foundBound := false
 			for _, agent := range s.workspace(target).providers {
 				isBound := d == nil && str(agent, "id") == bound
 				foundBound = foundBound || isBound
 				if isBound || agent["enabled"] != false {
-					agents = append(agents, agent)
+					if isBound || d != nil && s.canCreateAt(target, str(agent, "id")) {
+						available = append(available, agent)
+					} else {
+						unavailable = append(unavailable, agent)
+					}
 				}
 			}
 			// A saved session still identifies its Agent before discovery completes.
 			if d == nil && bound != "" && !foundBound {
-				agents = append(agents, Object{"id": bound})
+				available = append(available, Object{"id": bound})
 			}
-			return agents
+			return append(available, unavailable...)
 		}, func(agent Object) string { return str(agent, "id") }, func(cx *core.Scope, get func() Object, _ func() int) core.Node {
 			id := str(get(), "id")
 			name := func() string { s.read(); return s.providerName(target, id) }

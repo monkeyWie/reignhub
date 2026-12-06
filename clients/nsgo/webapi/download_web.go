@@ -6,10 +6,14 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"github.com/monkeyWie/reignhub/pkg/attachmentcache"
 	"sort"
+	"strings"
 	"syscall/js"
 	"time"
 )
+
+var errDownloadQuota = errors.New("浏览器存储空间不足")
 
 // Binary content is separate from the eviction index, so evicting a large
 // entry does not copy it into the WASM heap. Both stores change atomically.
@@ -53,54 +57,62 @@ func (s *Store) Download(ctx context.Context, method, env string, p Object) (any
 			return nil, errors.New("附件超过缓存上限或格式无效")
 		}
 	}
-	now := float64(time.Now().UnixMilli())
-	err = s.envWrite(ctx, env, tables, func(tx js.Value) func() {
-		blobs := tx.Call("objectStore", "download_cache")
-		index := tx.Call("objectStore", "download_sizes")
-		if method == "client.assetCache.get" {
-			req = blobs.Call("get", key)
-			cb := js.FuncOf(func(js.Value, []js.Value) any {
-				if v := req.Get("result"); v.Truthy() {
-					index.Call("put", map[string]any{"env": env, "key": key[1], "size": v.Length(), "touched": now}, key)
-				}
-				return nil
-			})
-			req.Set("onsuccess", cb)
-			return cb.Release
-		}
-		r := index.Call("getAll")
-		cb := js.FuncOf(func(js.Value, []js.Value) any {
-			arr := r.Get("result")
-			var entries []js.Value
-			total := len(data)
-			for i := 0; i < arr.Length(); i++ {
-				v := arr.Index(i)
-				if v.Get("env").String() != env || v.Get("key").String() != key[1] {
-					entries = append(entries, v)
-					total += v.Get("size").Int()
-				}
-			}
-			sort.Slice(entries, func(i, j int) bool { return entries[i].Get("touched").Float() < entries[j].Get("touched").Float() })
-			for _, v := range entries {
-				if total <= 96<<20 {
-					break
-				}
-				victim := []any{v.Get("env").String(), v.Get("key").String()}
-				blobs.Call("delete", victim)
-				index.Call("delete", victim)
-				total -= v.Get("size").Int()
+	now := time.Now()
+	s.mu.Lock()
+	sweep := now.Sub(s.downloadSweep) >= attachmentcache.SweepInterval
+	if sweep {
+		s.downloadSweep = now
+	}
+	s.mu.Unlock()
+	if sweep {
+		_ = s.trimDownloads(ctx, now, 0)
+	}
+
+	write := func() error {
+		return s.envWrite(ctx, env, tables, func(tx js.Value) func() {
+			blobs := tx.Call("objectStore", "download_cache")
+			index := tx.Call("objectStore", "download_sizes")
+			entry := map[string]any{"env": env, "key": key[1], "touched": float64(now.UnixMilli())}
+			if method == "client.assetCache.get" {
+				meta := index.Call("get", key)
+				cb := js.FuncOf(func(js.Value, []js.Value) any {
+					v := meta.Get("result")
+					if !v.Truthy() {
+						return nil
+					}
+					cutoff := now.Add(-attachmentcache.Retention(str(p, "key"))).UnixMilli()
+					if v.Get("touched").Float() <= float64(cutoff) {
+						blobs.Call("delete", key)
+						index.Call("delete", key)
+						return nil
+					}
+					req = blobs.Call("get", key)
+					entry["size"] = v.Get("size")
+					index.Call("put", entry, key)
+					return nil
+				})
+				meta.Set("onsuccess", cb)
+				return cb.Release
 			}
 			bytes := js.Global().Get("Uint8Array").New(len(data))
 			js.CopyBytesToJS(bytes, data)
 			blobs.Call("put", bytes, key)
-			index.Call("put", map[string]any{"env": env, "key": key[1], "size": len(data), "touched": now}, key)
+			entry["size"] = len(data)
+			index.Call("put", entry, key)
 			return nil
 		})
-		r.Set("onsuccess", cb)
-		return cb.Release
-	})
+	}
+	err = write()
+	if method == "client.assetCache.put" && errors.Is(err, errDownloadQuota) {
+		if e := s.trimDownloads(ctx, now, len(data)); e == nil {
+			err = write()
+		}
+	}
 	if err != nil || method != "client.assetCache.get" {
 		return nil, err
+	}
+	if !req.Truthy() {
+		return nil, nil
 	}
 	v := req.Get("result")
 	if !v.Truthy() {
@@ -109,4 +121,50 @@ func (s *Store) Download(ctx context.Context, method, env string, p Object) (any
 	data = make([]byte, v.Length())
 	js.CopyBytesToGo(data, v)
 	return Object{"data": base64.StdEncoding.EncodeToString(data)}, nil
+}
+
+// Inspect only metadata. Ordinary reads and writes address a single entry.
+func (s *Store) trimDownloads(ctx context.Context, now time.Time, reclaim int) error {
+	return s.transaction(ctx, []any{"download_sizes", "download_cache"}, "readwrite", func(tx js.Value) func() {
+		index := tx.Call("objectStore", "download_sizes")
+		blobs := tx.Call("objectStore", "download_cache")
+		type candidate struct {
+			key     []any
+			touched float64
+			size    int
+		}
+		var candidates []candidate
+		r := index.Call("openCursor")
+		cb := js.FuncOf(func(js.Value, []js.Value) any {
+			cursor := r.Get("result")
+			if cursor.Truthy() {
+				v := cursor.Get("value")
+				key := v.Get("key").String()
+				touched := v.Get("touched").Float()
+				if touched <= float64(now.Add(-attachmentcache.Retention(key)).UnixMilli()) {
+					cursor.Call("delete")
+					blobs.Call("delete", cursor.Get("primaryKey"))
+					reclaim -= v.Get("size").Int()
+				} else if reclaim > 0 && !strings.HasPrefix(key, attachmentcache.CheckpointPrefix) {
+					candidates = append(candidates, candidate{[]any{v.Get("env").String(), key}, touched, v.Get("size").Int()})
+				}
+				cursor.Call("continue")
+				return nil
+			}
+			if reclaim > 0 {
+				sort.Slice(candidates, func(i, j int) bool { return candidates[i].touched < candidates[j].touched })
+				for _, v := range candidates {
+					index.Call("delete", v.key)
+					blobs.Call("delete", v.key)
+					reclaim -= v.size
+					if reclaim <= 0 {
+						break
+					}
+				}
+			}
+			return nil
+		})
+		r.Set("onsuccess", cb)
+		return cb.Release
+	})
 }

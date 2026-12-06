@@ -21,7 +21,7 @@ func (s *State) networkDevice(id string) Object {
 func (s *State) networkValue(cx *core.Scope, id, key string) string {
 	d := s.networkDevice(id)
 	m := object(d["network"])
-	if !flag(d, "connected") || len(m) == 0 {
+	if !flag(d, "connected") || m[key] == nil && key != "path" {
 		return "—"
 	}
 	switch key {
@@ -46,7 +46,13 @@ func (s *State) networkValue(cx *core.Scope, id, key string) string {
 	case "pendingRequests":
 		return i18n.FormatInteger(i18n.Language(cx), float64(number(m, key)))
 	case "path":
-		return connectivity.PathLabel(str(d, "path"))
+		if path := str(m, "activePath"); path != "" {
+			return connectivity.PathLabel(path)
+		}
+		if path := str(d, "path"); path != "" {
+			return connectivity.PathLabel(path)
+		}
+		return "—"
 	}
 	return "—"
 }
@@ -75,9 +81,9 @@ func (s *State) networkCard(cx *core.Scope, id string) core.Node {
 			}
 			cards = append(cards, item)
 		}
-		return core.View{TestID: "connection-network", Style: core.Style{Padding: core.All(12), Gap: 8, CornerRadius: 10}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{
+		return core.View{TestID: "active-channel-metrics", Style: core.Style{Padding: core.All(12), Gap: 8, CornerRadius: 10}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{
 			singleLine(cx, func() string { s.read(); return msgs.CurrentChannel() + " · " + s.networkValue(cx, id, "path") }, 11, true),
-			cardGrid(cx, "network-grid", 130, 10, cards...),
+			core.View{TestID: "network-grid", Style: core.Style{Display: core.DisplayGrid, GridTemplateColumns: "repeat(3, minmax(0, 1fr))", Gap: 8}, Children: cards},
 		}}
 	})
 }

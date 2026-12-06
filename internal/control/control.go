@@ -385,6 +385,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		}
 		return transcript, err
 	case "create":
+		if r.Options.ProjectID != "" && !status.Capabilities.ProjectCreate {
+			return nil, fmt.Errorf("此 Agent 不支持在原生项目中创建会话")
+		}
 		return p.Create(ctx, r.Options)
 	case "send":
 		if len(r.Attachments) > 0 {

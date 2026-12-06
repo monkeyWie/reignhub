@@ -91,7 +91,7 @@ func testHostAuthorizationClose(t *testing.T, width core.Points, dark bool) {
 		s.host = Object{"pending": []Object{{"id": "fixture", "name": "Microsoft Edge 157", "kind": "browser", "remember": true}}}
 		s.promptHost()
 		return s.hostAuthorizationLayer()
-	}, nsgotest.Size(width, 600), nsgotest.Environment(core.Environment{Dark: dark}))
+	}, nsgotest.Size(width, 600), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: dark}))
 	x := app.Find("id:dialog-authorize-close")
 	xb := globalBounds(x)
 	header := globalBounds(app.Find("id:dialog-authorize-close-header"))
@@ -134,7 +134,7 @@ func hostAuthorizationFixture(t *testing.T, expires int64) (*nsgotest.App, *Stat
 			s.hostAuthorizationLayer(),
 			core.Show{When: func() bool { s.read(); return s.error != "" }, Then: func(cx *core.Scope) core.Node { return s.errorOverlay(cx, false) }},
 		}}
-	}, nsgotest.Size(800, 600))
+	}, nsgotest.Size(800, 600), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	return app, s, f
 }
 
@@ -380,8 +380,8 @@ func TestTouchRowsShowPressFeedbackAndIconNames(t *testing.T) {
 		app.PressUp("id:" + id)
 		app.Press("id:" + id)
 		if id == "device-demo-device" {
-			app.Press("id:dialog-device-close")
-			app.Press("id:dialog-devices-close")
+			app.Back()
+			app.Back()
 		}
 	}
 	for _, id := range []string{"mobile-menu", "conversation-more", "attach-files"} {
@@ -390,8 +390,8 @@ func TestTouchRowsShowPressFeedbackAndIconNames(t *testing.T) {
 		}
 	}
 	app.Press("id:conversation-more")
-	if app.Find("id:attachment-cache").Props.Label == "" {
-		t.Fatal("attachment cache action has no accessible name")
+	if app.Find("id:downloads").Props.Label == "" {
+		t.Fatal("downloads action has no accessible name")
 	}
 	app.Screenshot("touch-action-feedback")
 }

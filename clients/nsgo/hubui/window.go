@@ -55,7 +55,7 @@ func (s *State) windowFrame(cx *core.Scope, content core.Node) core.Node {
 		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 		Children: []core.Node{core.Show{When: func() bool { return !s.narrowLayout() }, Then: func(cx *core.Scope) core.Node {
 			return core.Group{s.sidebarToolbarSlot(cx, func() core.Points { return desktop.TitleBar(cx).Left }), s.contentToolbarSlot(cx)}
-		}}},
+		}, Else: func(cx *core.Scope) core.Node { return s.historyButtons(cx) }}},
 	})
 	return core.View{TestID: "window-frame", Style: fill, Children: []core.Node{
 		core.Show{When: func() bool { return !desktop.FullScreen(cx) }, Then: func(*core.Scope) core.Node { return bar }},
@@ -100,15 +100,54 @@ func (s *State) sidebarToggle(cx *core.Scope) core.Node {
 	return v
 }
 
+func (s *State) navigationButton(cx *core.Scope, step int) core.View {
+	id, title, icon := "navigate-back", locales.For(cx).NavigateBack(), lucide.ArrowLeft
+	if step > 0 {
+		id, title, icon = "navigate-forward", locales.For(cx).NavigateForward(), lucide.ArrowRight
+	}
+	v := contextualIconButton(cx, id, title, icon, func() { s.moveWorkspace(step) })
+	disabled := func() bool {
+		s.read()
+		h := &s.navigation
+		return h.destination(h.current+step) == h.current
+	}
+	v.Disabled = disabled
+	v.Desktop.WindowDrag = core.WindowDragOff
+	v.StyleFunc = func() core.Style {
+		if disabled() {
+			return core.Style{Color: palette(cx).mutedText, Opacity: core.Alpha(.38)}
+		}
+		return contextualIconStyle(cx)
+	}
+	if s.mobileClient {
+		v.Style.Width, v.Style.Height, v.Style.MinHeight = core.Pt(44), core.Pt(44), core.Pt(44)
+	}
+	return v
+}
+
+func (s *State) historyButtons(cx *core.Scope) core.Node {
+	if s.mobileClient {
+		if !isWeb() && cx.Env().OS() == core.OSIOS {
+			return core.Show{When: func() bool {
+				s.read()
+				h := &s.navigation
+				return h.destination(h.current-1) != h.current
+			}, Then: func(cx *core.Scope) core.Node { return s.navigationButton(cx, -1) }}
+		}
+		return nil
+	}
+	return core.Group{s.navigationButton(cx, -1), s.navigationButton(cx, 1)}
+}
+
 // The same control stays reachable after collapse, including in Web/full screen.
 // Native title-bar insets reserve space for platform-owned window controls.
 func (s *State) sidebarToolbarSlot(cx *core.Scope, leading func() core.Points) core.Node {
-	return core.View{TestID: "sidebar-toolbar-slot", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyEnd, Height: core.Pct(100), Padding: core.Edges{Right: 12}, FlexShrink: 0}, StyleFunc: func() core.Style {
+	return core.View{TestID: "sidebar-toolbar-slot", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pct(100), Padding: core.Edges{Left: 4, Right: 4}, FlexShrink: 0}, StyleFunc: func() core.Style {
 		width := s.sidebarWidth() - leading()
 		if s.sidebarCollapsed() {
-			width = 44
+			width = 108
 		}
-		return core.Style{Width: core.Pt(max(56, width))}
+		return core.Style{Width: core.Pt(max(108, width))}
 	}, Children: []core.Node{
 		core.Show{When: func() bool { return s.inlineSidebarHeading(cx) && !s.sidebarCollapsed() }, Then: func(cx *core.Scope) core.Node {
 			useSidebarTheme(cx)
@@ -117,7 +156,7 @@ func (s *State) sidebarToolbarSlot(cx *core.Scope, leading func() core.Points) c
 				spacer(),
 			}
 		}},
-		s.sidebarToggle(cx),
+		s.sidebarToggle(cx), s.historyButtons(cx),
 	}}
 }
 

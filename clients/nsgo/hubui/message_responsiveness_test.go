@@ -33,9 +33,9 @@ func TestLargeHistoryKeepsMessageControlsResponsive(t *testing.T) {
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1000, 844))
 	app.Type("id:chat-input", "Keep this draft")
-	app.Press("id:attachment-cache")
-	app.WaitFor("id:dialog-clear-cache", time.Second)
-	app.Press("id:dialog-clear-cache-close")
+	app.Press("id:ports")
+	app.WaitFor("id:ports-panel", time.Second)
+	app.Back()
 	for _, suffix := range []string{"\n| -", "-- | --- |", "\n| Web | No |", "\n| Desktop | Yes |"} {
 		app.Post(func() {
 			s.cx.Post(func() {
@@ -46,9 +46,9 @@ func TestLargeHistoryKeepsMessageControlsResponsive(t *testing.T) {
 			})
 		})
 		app.Settle()
-		app.Press("id:attachment-cache")
-		app.WaitFor("id:dialog-clear-cache", time.Second)
-		app.Press("id:dialog-clear-cache-close")
+		app.Press("id:ports")
+		app.WaitFor("id:ports-panel", time.Second)
+		app.Back()
 	}
 	app.Press("id:message-tick-0|u")
 	app.WaitFor("id:jump-to-latest", time.Second)

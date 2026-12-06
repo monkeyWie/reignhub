@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"github.com/monkeyWie/reignhub/pkg/attachmentcache"
 	"image"
 	"image/color"
 	"image/png"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func uploadBytes(t *testing.T, s *Store, scope string, data []byte) providerUpload {
@@ -71,7 +73,7 @@ func readBytes(t *testing.T, s *Store, scope, id string, thumb bool) []byte {
 		}
 	}
 }
-func TestUploadResumeScopeAndImmutableInput(t *testing.T) {
+func TestUploadResumeScopeAndVerifiedInput(t *testing.T) {
 	s := New(t.TempDir())
 	scope := Scope("codex-app", "one")
 	data := bytes.Repeat([]byte("test file bytes"), 10000)
@@ -91,8 +93,8 @@ func TestUploadResumeScopeAndImmutableInput(t *testing.T) {
 	if e = os.WriteFile(path, []byte("agent edited input"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if !bytes.Equal(readBytes(t, s, scope, u.id, false), data) {
-		t.Fatal("input mutated archive")
+	if _, err := s.Handle(t.Context(), scope, "attachment.read", Params{ID: u.id}); err == nil {
+		t.Fatal("served modified input under its original digest")
 	}
 }
 func TestImportPreservesTempImageAcrossRestarts(t *testing.T) {
@@ -161,27 +163,49 @@ func TestUploadRejectsInvalidDataAndAborts(t *testing.T) {
 	}
 }
 func TestControllerCacheIsolationAndEviction(t *testing.T) {
-	c := &Cache{Root: t.TempDir(), Limit: 10}
-	for _, device := range []string{"one", "two"} {
-		if e := c.Put(device, "same", []byte(device)); e != nil {
-			t.Fatal(e)
+	c := &Cache{Root: t.TempDir()}
+	for _, env := range []string{"one", "two"} {
+		for _, key := range []string{"recent", "cold", attachmentcache.CheckpointPrefix + "part"} {
+			if err := c.Put(env, key, []byte(env)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	c = &Cache{Root: c.Root, Limit: 10}
-	b, e := c.Get("one", "same")
-	if e != nil || string(b) != "one" {
-		t.Fatal("cache restart", e)
+	db, err := c.open()
+	if err != nil {
+		t.Fatal(err)
 	}
-	c.Clear("one")
-	b, _ = c.Get("two", "same")
-	if string(b) != "two" {
-		t.Fatal("device isolation")
+	defer db.Close()
+	now := time.Now()
+	if _, err := db.Exec("UPDATE download_cache SET touched=?", now.Add(-25*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
 	}
-	c.Put("two", "large", []byte("0123456789"))
-	b, _ = c.Get("two", "same")
-	if b != nil {
-		t.Fatal("LRU budget not enforced")
+	if _, err := db.Exec("UPDATE download_cache SET touched=? WHERE key='cold'", now.Add(-8*24*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
 	}
+	c = &Cache{Root: c.Root}
+	b, err := c.Get("two", "recent")
+	if err != nil || string(b) != "two" {
+		t.Fatal("lost recent preview", err)
+	}
+	var touched int64
+	if err := db.QueryRow("SELECT touched FROM download_cache WHERE env='two' AND key='recent'").Scan(&touched); err != nil || touched < now.UnixNano() {
+		t.Fatal("hit did not extend expiry", err)
+	}
+	for _, key := range []string{"cold", attachmentcache.CheckpointPrefix + "part"} {
+		b, err := c.Get("two", key)
+		if err != nil || b != nil {
+			t.Fatal("expired entry", key, err)
+		}
+	}
+	if err := c.Clear("one"); err != nil {
+		t.Fatal(err)
+	}
+	b, err = c.Get("two", "recent")
+	if err != nil || string(b) != "two" {
+		t.Fatal("cross-device clear", err)
+	}
+
 }
 
 func TestClientUploadIdentitySurvivesLostAcknowledgements(t *testing.T) {
@@ -225,6 +249,66 @@ func TestClientUploadIdentitySurvivesLostAcknowledgements(t *testing.T) {
 	p.Name = "different.txt"
 	if _, err := s.Handle(ctx, scope, "attachment.begin", p); err == nil {
 		t.Fatal("same ID accepted different metadata")
+	}
+}
+
+func TestFinishImageAtStoreQuota(t *testing.T) {
+	s := New(t.TempDir())
+	ctx := t.Context()
+	scope := Scope("codex-app", "phone")
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 20, 30))); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	if err := s.init(); err != nil {
+		t.Fatal(err)
+	}
+	occupied := s.object("pressure")
+	if err := os.WriteFile(occupied, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(occupied, MaxStoreSize); err != nil {
+		t.Fatal(err)
+	}
+	p := Params{ID: strings.Repeat("a", 64), Name: "phone.png", Size: int64(len(data)), SHA256: Hash(data)}
+	if _, err := s.Handle(ctx, scope, "attachment.begin", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Handle(ctx, scope, "attachment.write", Params{ID: p.ID, Data: base64.StdEncoding.EncodeToString(data)}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s = New(s.Root)
+		result, err := s.Handle(ctx, scope, "attachment.finish", Params{ID: p.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := result.(UploadState).Attachment
+		if a == nil || a.ID != p.ID || a.SHA256 != p.SHA256 || a.Size != p.Size || a.Kind != "image" {
+			t.Fatal(a)
+		}
+	}
+	_, input, err := s.Input(scope, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo := s.Import(ctx, scope, "reimport", input, false)
+	if echo.State != "ready" || echo.SHA256 != p.SHA256 {
+		t.Fatal("could not send and import at archive quota", echo)
+	}
+	inline := s.Import(ctx, scope, "data-echo", "data:image/png;base64,"+base64.StdEncoding.EncodeToString(data), false)
+	if inline.State != "ready" || inline.SHA256 != p.SHA256 || !bytes.Equal(readBytes(t, s, scope, inline.ID, false), data) {
+		t.Fatal("inline echo unavailable at full quota", inline)
+	}
+	if entries, err := os.ReadDir(filepath.Join(s.Root, "uploads")); err != nil || len(entries) != 0 {
+		t.Fatal("retained transfer staging", err)
+	}
+	if used := s.usage(); used != MaxStoreSize {
+		t.Fatalf("store uses %d bytes after finish, want %d", used, MaxStoreSize)
+	}
+	if !bytes.Equal(readBytes(t, s, scope, p.ID, false), data) {
+		t.Fatal("original not preserved")
 	}
 }
 
@@ -288,5 +372,48 @@ func TestFullStoreExportsVerifiedWorkspaceFile(t *testing.T) {
 	}
 	if value, err := s.Handle(ctx, scope, "attachment.read", params); err == nil || value != nil {
 		t.Fatal("returned content after an in-place edit to the requested range")
+	}
+}
+
+func TestFinishUploadRecoversRenamedInput(t *testing.T) {
+	s := New(t.TempDir())
+	scope := Scope("agent", "session")
+	var imageBytes bytes.Buffer
+	if err := png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 12, 9))); err != nil {
+		t.Fatal(err)
+	}
+	data := imageBytes.Bytes()
+	p := Params{ID: strings.Repeat("9", 64), Name: "photo.png", Size: int64(len(data)), SHA256: Hash(data)}
+	if _, err := s.Handle(t.Context(), scope, "attachment.begin", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Handle(t.Context(), scope, "attachment.write", Params{ID: p.ID, Data: base64.StdEncoding.EncodeToString(data)}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.Root, "inputs", p.ID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(s.Root, "uploads", p.ID+".part"), filepath.Join(dir, p.Name)); err != nil {
+		t.Fatal(err)
+	}
+	s = New(s.Root)
+	if v, err := s.Handle(t.Context(), scope, "attachment.begin", p); err != nil || v.(UploadState).Offset != p.Size {
+		t.Fatal("cannot reconcile after rename", err)
+	}
+	if _, err := s.Handle(t.Context(), scope, "attachment.finish", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Handle(t.Context(), scope, "attachment.abort", p); err == nil {
+		t.Fatal("abort accepted a committed input")
+	}
+	if !bytes.Equal(readBytes(t, s, scope, p.ID, false), data) {
+		t.Fatal("committed input changed")
+	}
+	if b := readBytes(t, s, scope, p.ID, true); bytes.Equal(b, data) || len(b) == 0 {
+		t.Fatal("missing derived thumbnail")
+	}
+	if other := s.Import(t.Context(), Scope("agent", "other"), "echo", filepath.Join(dir, p.Name), false); other.State == "ready" {
+		t.Fatal("input echo crossed sessions")
 	}
 }

@@ -99,7 +99,7 @@ func TestAllEnvironmentsLoadWithoutSelectionAndKeepRoutes(t *testing.T) {
 	f.remoteOffline.Store(false)
 	app.WaitUntil(4*time.Second, func() bool { return app.Find("id:connection-status-remote").Props.Label == "连接正常" })
 	app.Press("id:new-session")
-	app.Press("id:" + projectChoiceID(projectLocation{Target: "local", Provider: "codex-app", Path: "/local/repo"}))
+	app.Press("id:" + (deviceProjectKey{"local", sessionProjectKey(Object{"projectKey": "git:fixture:."})}).rowID())
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") && !app.Find("id:chat-input").Props.Disabled })
 	if len(f.routes) > 0 {
 		t.Fatal("opened native session before first send")

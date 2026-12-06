@@ -16,9 +16,10 @@ import (
 
 type homeDashboardAPI struct {
 	*localDemo
-	enable  chan error
-	enabled atomic.Bool
-	calls   atomic.Int32
+	enable     chan error
+	enabled    atomic.Bool
+	calls      atomic.Int32
+	authorized atomic.Bool
 }
 
 func (a *homeDashboardAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
@@ -32,8 +33,15 @@ func (a *homeDashboardAPI) Call(ctx context.Context, method string, p Object, ta
 		return []any{
 			Object{"id": "codex-app", "name": "Codex", "state": "connected", "installed": true, "detail": "已通过本地 IPC 接入"},
 			Object{"id": "fixture-acp", "name": "Fixture Agent", "state": choose(a.enabled.Load(), "ready", "disabled"), "enabled": a.enabled.Load(), "installed": true, "detail": "隔离测试 Agent"},
+			Object{"id": "zcode", "name": "ZCode", "installed": true, "state": "ready", "enabled": true, "needsAuthorization": !a.authorized.Load()},
 			Object{"id": "fixture-missing", "name": "Optional Agent", "state": "unavailable", "installed": false},
 		}, nil
+	case "host.agent.authorize":
+		if str(p, "provider") != "zcode" {
+			return nil, errors.New("unexpected provider")
+		}
+		a.authorized.Store(true)
+		return "https://example.invalid/login", nil
 	case "host.agent.enabled":
 		a.calls.Add(1)
 		select {
@@ -80,6 +88,12 @@ func TestHomeOverviewKeepsSidebarAndAgentFeedback(t *testing.T) {
 	app.Screenshot("home-device-agents-light")
 	sidebarMenuAction(app, "theme-toggle")
 	app.Screenshot("home-device-agents-dark")
+	app.Find("text:授权")
+	app.Press("id:authorize-agent-zcode")
+	app.WaitForGone("id:authorize-agent-zcode", 3*time.Second)
+	if len(app.OpenedURLs) != 1 || app.OpenedURLs[0] != "https://example.invalid/login" {
+		t.Fatal("authorization link did not open the provider's login")
+	}
 	app.Press("id:home-copy-device-id")
 	if app.Clipboard != "266556" {
 		t.Fatal("home did not copy connection ID")

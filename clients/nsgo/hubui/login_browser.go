@@ -100,13 +100,17 @@ func (s *State) browserApproval(cx *core.Scope, origin, prefix string, login Obj
 				status.Set(msg.BrowserLoginExpired())
 				return
 			}
-			s.refreshAccountStatus()
+			s.didSignIn(origin, "")
 			close()
 			s.showNotice(msg.SignedIn())
 		})
 	}()
+	var code core.Node = label(cx, str(login, "code"), 20, false)
+	if isWeb() {
+		code = row(code, s.copyButton(cx, "copy-login-code", msg.Copy(), "ghost", func() string { return str(login, "code") }))
+	}
 	return core.View{Style: core.Style{Gap: 12}, Children: []core.Node{
-		dynamicText(cx, status.Get, 13, true), label(cx, str(login, "code"), 20, false),
+		dynamicText(cx, status.Get, 13, true), code,
 		button(cx, "account-reopen", msg.OpenLoginBrowser(), nil, "primary", launch),
 		button(cx, "account-back", msg.BackToLogin(), nil, "ghost", back),
 	}}

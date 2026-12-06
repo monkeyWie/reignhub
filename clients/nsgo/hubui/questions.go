@@ -8,6 +8,14 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
+const questionKeyboardGap core.Points = 8
+
+type focusedQuestion struct {
+	bar    *core.Ref
+	height core.Points
+	index  int
+}
+
 type questionDraft struct {
 	Value  string
 	Custom bool
@@ -32,7 +40,7 @@ func (s *State) pruneQuestionDrafts() {
 	}
 }
 
-func (s *State) questionCard(cx *core.Scope, a Object) core.Node {
+func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core.Node {
 	questions := objects(a["questions"])
 	id, key, session := str(a, "id"), s.approvalKey(a), s.key()
 	if s.questionDrafts == nil {
@@ -191,26 +199,64 @@ func (s *State) questionCard(cx *core.Scope, a Object) core.Node {
 			setCustom(text)
 			advance()
 		}
+		const lineHeight core.Points = 22
+		height := core.NewSignal(cx, lineHeight)
 		input := editorInput{TestID: fmt.Sprintf("question-input-%s-%d", id, i), Label: "自定义回答", Placeholder: choose(len(options) > 0, "或输入其他回答…", "输入你的回答…"), Disabled: disabled, Masked: flag(q, "isSecret"), Multiline: !flag(q, "isSecret"),
 			Value: customText, OnChange: setCustom, SubmitBehavior: messageSubmitBehavior(cx), OnSubmit: submitCustom,
-			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(22), MaxHeight: core.Pt(100), FontSize: 14, LineHeight: 22, Padding: core.All(0)}, StyleFunc: func() core.Style { return textInputStyle(cx) }}
-		response := []core.Node{questionLeadingIcon(cx, "question-input-icon-"+id, lucide.Pencil), input}
+			OnContentSizeChange: func(size core.Size) { height.Set(min(5*lineHeight, max(lineHeight, size.Height))) },
+			Style:               core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), FontSize: 14, LineHeight: lineHeight, TextAlignVertical: core.TextAlignVerticalTop, Overflow: core.Hidden},
+			StyleFunc:           func() core.Style { return textInputStyle(cx).Merge(core.Style{Height: core.Pt(height.Get())}) }}
+		pencil := questionLeadingIcon(cx, "question-input-icon-"+id, lucide.Pencil)
+		var actions []core.Node
 		if flag(a, "allowSkip") {
 			skip := button(cx, "question-skip-"+id, "跳过", nil, "ghost", func() {
 				set(questionDraft{})
 				advance()
 			}).(core.View)
 			skip.Disabled = disabled
-			response = append(response, questionResponseButton(cx, skip))
+			actions = append(actions, questionResponseButton(cx, skip))
 		}
 		customReady := func() bool { return strings.TrimSpace(customText()) != "" }
 		next := busyButton(cx, "question-submit-"+id, choose(i+1 < len(questions), "下一题", "发送"), nil, "primary", func() bool { return busy() && customReady() }, func() {
 			submitCustom(customText())
 		}).(core.View)
 		next.Disabled = func() bool { return disabled() || !customReady() }
-		response = append(response, questionResponseButton(cx, next))
-		children = append(children, core.View{TestID: "question-response-" + id,
-			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(5, 7), Margin: core.Edges{Top: 4}, MinWidth: core.Pt(0), BorderWidth: 1, CornerRadius: 12},
+		actions = append(actions, questionResponseButton(cx, next))
+		bar := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(5, 7), Margin: core.Edges{Top: 4}, MinWidth: core.Pt(0), BorderWidth: 1, CornerRadius: 12}
+		var response []core.Node
+		var responseRef *core.Ref
+		var onResponseLayout func(core.Bounds)
+		if isMobile(cx) {
+			responseRef = new(core.Ref)
+			if timeline := s.timeline; timeline != nil {
+				focus := timeline.questionEditor
+				input.OnFocus = func() {
+					b, _ := responseRef.Bounds()
+					focus.Set(focusedQuestion{responseRef, b.Size.Height, rowIndex()})
+				}
+				onResponseLayout = func(b core.Bounds) {
+					if focus.GetUntracked().bar == responseRef {
+						focus.Set(focusedQuestion{responseRef, b.Size.Height, rowIndex()})
+					}
+				}
+				clear := func() {
+					if focus.GetUntracked().bar == responseRef {
+						focus.Set(focusedQuestion{})
+					}
+				}
+				input.OnBlur = clear
+				cx.Cleanup(clear)
+			}
+			bar.Direction, bar.AlignItems, bar.Gap = core.Column, core.AlignStretch, 2
+			response = []core.Node{
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, MinWidth: core.Pt(0), Gap: 8, Padding: core.Symmetric(5, 0)}, Children: []core.Node{pencil, input}},
+				core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 4}, Children: actions},
+			}
+		} else {
+			response = append([]core.Node{pencil, input}, actions...)
+		}
+		children = append(children, core.View{TestID: "question-response-" + id, Ref: responseRef, OnLayout: onResponseLayout,
+			Style: bar,
 			StyleFunc: func() core.Style {
 				c := palette(cx)
 				return core.Style{BorderColor: c.mutedText.Faded(.22), FocusWithin: &core.Style{BorderColor: c.focus}}

@@ -164,3 +164,78 @@ func checkViewportPixels(t *testing.T, app *nsgotest.App) {
 		}
 	}
 }
+
+// A long running turn can fill several storage pages but only a few phone
+// rows because adjacent tool calls share one activity summary.
+func TestPhoneFirstDragFromToolHeavyLiveTail(t *testing.T) {
+	ctx := context.Background()
+	dao := timelineTestDAO(t)
+	key := persistence.Session{Env: "fixture-" + persistence.Revision(), Provider: "demo", ID: "first-drag"}
+	t.Cleanup(func() { dao.ForgetHistory(ctx, key.Env) })
+	older := Object{"id": "old", "status": "completed", "items": []Object{{"id": "question", "role": "user", "text": "Earlier question"}, {"id": "answer", "role": "assistant", "text": strings.Repeat("Earlier reply.\n\n", 35)}}}
+	var items []Object
+	for i := 0; i < 181; i++ {
+		item := Object{"id": fmt.Sprint(i), "role": "tool", "type": "commandExecution", "activities": []Object{{"kind": "command", "title": "Run"}}}
+		if i == 145 || i == 170 {
+			item = Object{"id": fmt.Sprint(i), "role": "assistant", "phase": "commentary", "text": strings.Repeat("Current progress. ", 6)}
+		}
+		items = append(items, item)
+	}
+	active := Object{"id": "active", "status": "inProgress", "items": items}
+	if err := dao.ApplyHistory(ctx, key, persistence.Diff("", nil, Object{"turns": []Object{older, active}})); err != nil {
+		t.Fatal(err)
+	}
+	page, err := dao.ReadPage(ctx, key, openingPageQuery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := sessionOpening{tail: page.View()}
+	// A bounded handoff can have two sparse prefix pages even while the
+	// newer on-screen replies still belong to the live page.
+	o.prefix.end = page.Start
+	beforePage := page.Before
+	for range historyWindowPages - 1 {
+		olderPage, err := dao.ReadPage(ctx, key, persistence.PageQuery{Before: beforePage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		olderPage.View()
+		olderPage.Transcript, _ = displayRecords(olderPage.Transcript)
+		o.prefix.pages = append([]persistence.HistoryPage{olderPage}, o.prefix.pages...)
+		beforePage = olderPage.Before
+	}
+	var s *State
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, &scrollingHistoryAPI{newDemoAPI(), dao})
+		s.width.Set(390)
+		s.target, s.selected = key.Env, Object{"id": key.ID, "providerId": key.Provider}
+		s.transcript, s.historyPrefix = o.tail, o.prefix
+		s.rebuildMessages()
+		return s.conversation(cx, true)
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}), nsgotest.Measure())
+	const id = "id:message-active|170"
+	app.WaitUntil(3*time.Second, func() bool {
+		v := app.Find(viewportList)
+		return app.Exists(id) && v.Offset.Y >= 8 && !s.actionPending("history:"+s.key())
+	})
+	rowY := func() core.Points {
+		return globalBounds(app.Find(id)).Origin.Y - globalBounds(app.Find(viewportList)).Origin.Y
+	}
+	before := rowY()
+	distance := core.Points(8)
+	if nsgotest.Target() == "android" || nsgotest.Target() == "ios_simulator" || nsgotest.Target() == "ios" {
+		// Allow the native recognizer to cross touch slop.
+		distance = 24
+		app.DragAt(viewportList, core.Point{X: 100, Y: before + 12}, core.Point{Y: 8}, core.Point{Y: 16}, core.Point{Y: 24}, core.Point{Y: 24}, core.Point{Y: 24}, core.Point{Y: 24})
+	} else {
+		app.Scroll(viewportList, -distance)
+	}
+
+	app.WaitUntil(3*time.Second, func() bool { return s.reading != nil && !s.actionPending("history:"+s.key()) })
+	if !app.Exists(id) {
+		t.Fatal("first drag removed the active reply from the viewport")
+	}
+	if dy := rowY() - before; dy < -2 || dy > distance+3 {
+		t.Fatalf("%.0f-point drag moved the same reply by %.1f points", distance, dy)
+	}
+}

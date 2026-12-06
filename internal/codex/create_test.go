@@ -46,9 +46,20 @@ func TestNewThreadFirstSendDoesNotResumeUnmaterializedHistory(t *testing.T) {
 					var rpcError *rpc.Error
 					switch m.Method {
 					case "initialize":
+					case "project/read":
+						result = map[string]any{"project": map[string]any{"id": "game", "name": "Game", "roots": []map[string]string{{"path": "/project"}, {"path": "/assets"}}}}
 					case "thread/start":
+						var start struct {
+							ProjectID             string
+							RuntimeWorkspaceRoots []string
+						}
+						_ = json.Unmarshal(m.Params, &start)
+						if attachments && (start.ProjectID != "game" || strings.Join(start.RuntimeWorkspaceRoots, ",") != "/project,/assets") {
+							t.Error("missing native project context", start)
+						}
+
 						starts.Add(1)
-						result = map[string]any{"thread": map[string]any{"id": "fresh", "cwd": "/project", "status": map[string]any{"type": "idle"}}}
+						result = map[string]any{"runtimeWorkspaceRoots": start.RuntimeWorkspaceRoots, "thread": map[string]any{"id": "fresh", "projectId": start.ProjectID, "cwd": "/project", "status": map[string]any{"type": "idle"}}}
 					case "thread/resume":
 						resumes.Add(1)
 						rpcError = &rpc.Error{Code: -32600, Message: "no rollout found for thread id fresh"}
@@ -91,7 +102,18 @@ func TestNewThreadFirstSendDoesNotResumeUnmaterializedHistory(t *testing.T) {
 			}
 			p.client = dial()
 			defer p.Close()
-			session, e := p.Create(ctx, provider.CreateOptions{CWD: "/project"})
+			opts := provider.CreateOptions{CWD: "/project"}
+			if attachments {
+				opts.ProjectID = "game"
+				if _, err := p.Create(ctx, provider.CreateOptions{CWD: "/elsewhere", ProjectID: "game"}); err == nil || starts.Load() != 0 {
+					t.Fatal("started a thread outside its selected project", err)
+				}
+			}
+			session, e := p.Create(ctx, opts)
+			if attachments && (!session.ProjectAssigned || session.Project.Root != "/project" || len(session.Project.Roots) != 2) {
+				t.Fatal("lost creation metadata", session, e)
+			}
+
 			if e != nil || session.ID != "fresh" {
 				t.Fatal(session, e)
 			}

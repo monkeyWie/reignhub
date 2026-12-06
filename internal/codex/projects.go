@@ -7,27 +7,18 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
-	"github.com/monkeyWie/reignhub/internal/workspace"
 )
 
 type codexProject struct {
 	ID, Name string
 	Roots    []struct{ Path string }
 }
-type projectRoot struct {
-	path, gitDir string
-	project      provider.Project
-}
 type projectIndex struct {
 	byID        map[string]provider.Project
 	assignments map[string]provider.Project
-	roots       []projectRoot
-	directories sync.Map
 }
 
 // Project metadata is small and shared by every session page. Failure is
@@ -77,12 +68,6 @@ func newProjectIndex(projects []codexProject) *projectIndex {
 			info.Root = info.Roots[0]
 		}
 		index.byID[project.ID] = info
-		for _, root := range project.Roots {
-			if root.Path == "" {
-				continue
-			}
-			index.roots = append(index.roots, projectRoot{workspace.CanonicalPath(root.Path), workspace.GitCommonDir(root.Path), info})
-		}
 	}
 	return index
 }
@@ -91,52 +76,19 @@ func (p *Provider) sessionProject(t thread) *provider.Project {
 	index := p.projects
 	p.projectMu.Unlock()
 	if index != nil {
-		if project, ok := index.byID[t.ProjectID]; ok {
+		if project, ok := index.byID[t.ProjectID]; t.ProjectID != "" && ok {
 			return &project
 		}
 		if t.ProjectID == "" {
 			if project, ok := index.assignments[t.ID]; ok {
 				return &project
 			}
-			return index.forDirectory(t.Cwd)
 		}
 	}
 	if t.ProjectID != "" {
 		return &provider.Project{ID: t.ProjectID}
 	}
 	return nil
-}
-func (index *projectIndex) forDirectory(cwd string) *provider.Project {
-	if cwd == "" {
-		return nil
-	}
-	if cached, ok := index.directories.Load(cwd); ok {
-		return cached.(*provider.Project)
-	}
-	path := workspace.CanonicalPath(cwd)
-	var best *provider.Project
-	longest := 0
-	for _, root := range index.roots {
-		if (path == root.path || strings.HasPrefix(path, root.path+string(filepath.Separator))) && len(root.path) > longest {
-			project := root.project
-			best = &project
-			longest = len(root.path)
-		}
-	}
-	if best == nil {
-		gitDir := workspace.GitCommonDir(path)
-		if gitDir != "" {
-			for _, root := range index.roots {
-				if root.gitDir == gitDir {
-					project := root.project
-					best = &project
-					break
-				}
-			}
-		}
-	}
-	index.directories.Store(cwd, best)
-	return best
 }
 
 // Desktop can still own assignments while its app-server migration is pending.

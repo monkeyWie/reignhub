@@ -16,6 +16,24 @@ import (
 // Each candidate owns an authenticated peer, encryption counters and request inbox.
 func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.Routes, fetch func(context.Context) (relay.Routes, error)) (*Client, error) {
 	pool := connectivity.NewPathPool(ctx, connectivity.PathOps[*Client]{
+		Mapping: func(c *Client, path string) connectivity.Mapping {
+			c.mu.Lock()
+			peer := c.pc
+			c.mu.Unlock()
+			if p, ok := peer.(interface{ Mapping() connectivity.Mapping }); ok {
+				return p.Mapping()
+			}
+			return connectivity.Mapping{}
+		},
+		Signal: func(c *Client) string {
+			if c.ws == nil {
+				return ""
+			}
+			if c.signalLost.Load() {
+				return "disconnected"
+			}
+			return "connected"
+		},
 		Standby: func(ctx context.Context, c *Client) {
 			if c.node != nil {
 				_ = c.node.Send(ctx, 0, []byte{4})
@@ -43,7 +61,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	var failure error
-	start := func(name string, connect func() (*Client, error)) {
+	start := func(name, path, via, address string, connect func(context.Context) (*Client, error)) {
 		mu.Lock()
 		if seen[name] {
 			mu.Unlock()
@@ -51,8 +69,11 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 		}
 		seen[name] = true
 		mu.Unlock()
+		finish := pool.BeginDial(name, path, via, address)
 		wg.Go(func() {
-			c, err := connect()
+			dial := connectivity.WithProgress(race, pool.ObserveDial(name, connectivity.Observer(ctx)))
+			c, err := connect(dial)
+			defer finish(err)
 			if err != nil {
 				mu.Lock()
 				failure = errors.Join(failure, err)
@@ -60,7 +81,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 				return
 			}
 			connectivity.Note(race, "route:"+name, "transport", "已验证连接路径", name, "success")
-			pool.Add(race, c, c.meter.ProbeDuration())
+			pool.AddRoute(race, c, c.meter.ProbeDuration(), name)
 		})
 	}
 	addNode := func(r relay.Routes) {
@@ -76,11 +97,13 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 				opts.RelayOnly = !direct
 				opts.directOnly = direct
 				opts.RouteName = "WSS"
+				path := "Relay · WSS"
 				name := "relay:"
 				if direct {
 					name = "webrtc:"
+					path = "P2P · WebRTC"
 				}
-				start(name+n.WSS, func() (*Client, error) { return connectNode(race, opts, n, r.Grant, creds) })
+				start(name+n.WSS, path, "node", n.WSS, func(ctx context.Context) (*Client, error) { return connectNode(ctx, opts, n, r.Grant, creds) })
 			}
 		}
 	}
@@ -91,11 +114,13 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 		opts := p
 		opts.RelayOnly = !direct
 		opts.directOnly = direct
+		path := "Relay · WebSocket"
 		name := "signal-relay"
 		if direct {
 			name = "signal-webrtc"
+			path = "P2P · WebRTC"
 		}
-		start(name, func() (*Client, error) { return Connect(race, opts) })
+		start(name, path, "service", p.Relay, func(ctx context.Context) (*Client, error) { return Connect(ctx, opts) })
 	}
 	addNode(cached)
 	if fetch != nil {
@@ -122,7 +147,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 	}
 	if fetch != nil {
 		go func() {
-			t := time.NewTicker(time.Minute)
+			t := time.NewTicker(30 * time.Second)
 			defer t.Stop()
 			for {
 				select {
@@ -131,7 +156,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 				case <-t.C:
 				}
 				// Self-hosted grants do not expire. Refresh managed leases before expiry.
-				if r := creds.Load(); r != nil && r.Grant != "" && r.Expires == 0 {
+				if !creds.NeedsRenewal(time.Now()) {
 					continue
 				}
 				refresh, cancel := context.WithTimeout(pool.Context(), connectivity.StageTimeout)

@@ -15,7 +15,7 @@ func TestConnectionDiagnosticsKeepTransitionsAndRedactSecrets(t *testing.T) {
 	for _, state := range []string{"running", "success", "warning"} {
 		a.record(connectivity.Progress{ID: "same", Stage: "relay", Message: state, Detail: "wss://example.test/p2p/v2/relay?token=hidden", State: state})
 	}
-	if len(a.events) != 3 || len(a.steps) != 1 {
+	if len(a.events) != 3 {
 		t.Fatal("lost transitions or duplicated timeline")
 	}
 	s.observeTransports()

@@ -47,7 +47,10 @@ func testTouchConnectionButtons(t *testing.T, height, keyboard core.Points) {
 			top = scope.Env().SafeArea().Top
 		})
 		app.Settle()
-		for _, id := range []string{"dialog-cancel", "connect-submit", "dialog-connect-close"} {
+		if app.Exists("id:dialog-connect-close") {
+			t.Fatal("phone sheet has a second dismiss control")
+		}
+		for _, id := range []string{"dialog-cancel", "connect-submit"} {
 			b := globalBounds(app.Find("id:" + id))
 			if b.Origin.Y < top || b.Origin.Y+b.Size.Height > bottom+1 || b.Size.Height < 44 {
 				t.Fatalf("%s is outside the usable viewport [%v,%v] or too small: %+v", id, top, bottom, b)

@@ -22,6 +22,7 @@ type sessionStream struct {
 	ctx                                   context.Context
 	target, provider, session, key, epoch string
 	cursor, resetCursor                   int64
+	snapshotFloor                         int64
 	baseline, snapshotInFlight, invalid   bool
 	snapshotAgain                         bool
 	journal                               []Object
@@ -89,6 +90,7 @@ func (w *sessionStream) startSnapshot() {
 	}
 	w.historyRetryVersion++
 	w.snapshotInFlight = true
+	w.snapshotFloor = w.cursor
 	w.historyError = nil
 	w.snapshotAgain = false
 	w.invalid = false
@@ -256,7 +258,12 @@ func (w *sessionStream) finishSnapshot(started time.Time, epoch string, t Object
 	if str(t, "nextCursor") == "" {
 		t["_baseline"] = true
 	}
-	w.s.setTranscript(t)
+	// A verified terminal snapshot can replace a live turn that the host
+	// imported under a different ID. Previews and older reads keep the tail.
+	summary := object(t["session"])
+	settled := str(t, "streamEpoch") != "" && number(t, "streamCursor") >= w.snapshotFloor &&
+		terminalTurn(summary) && str(summary, "activeTurnId") == ""
+	w.s.applyTranscript(t, true, !settled)
 	w.s.reconcileOutgoing(started)
 	w.s.rebuildMessages()
 	w.s.trackNativeTask(w.target, w.provider, w.session, t)
@@ -443,8 +450,15 @@ func (w *sessionStream) run(epoch string, cursor int64) {
 				w.s.setConnectionIssue(w.target, "watch", err)
 				if err != nil {
 					w.writerReady = false
-				} else if probe && w.provider == "codex-app" {
-					w.writerReady = flag(object(v), "codexWriterReady") && w.s.sessionWriteAccess() != writeLocked
+					if control.ErrorCode(err) == control.SessionReadOnly {
+						w.s.recordWriteAccess(w.target, w.provider, w.session, writeLocked)
+					}
+				} else if probe {
+					access := reportedWriteAccess(object(v))
+					if access == writeLocked {
+						w.s.recordWriteAccess(w.target, w.provider, w.session, writeLocked)
+					}
+					w.writerReady = access == writeAllowed && w.s.sessionWriteAccess() != writeLocked
 				}
 				if err == nil {
 					w.batch(object(v))

@@ -167,12 +167,12 @@ func (h *Hub) List() ([]map[string]any, error) {
 			path = c.Path()
 		}
 		connected := c != nil && path != "Disconnected"
-		r = append(r, map[string]any{"id": s.ID, "service": s.Service, "connectionId": s.ConnectionID, "name": s.Name, "platform": s.Platform, "webPreview": features.WebPreview, "terminal": features.Terminal, "terminalProfiles": features.TerminalProfiles, "host": s.Host, "public": s.Public, "path": path, "connected": connected, "network": func() any {
+		r = append(r, map[string]any{"id": s.ID, "service": s.Service, "connectionId": s.ConnectionID, "name": s.Name, "platform": s.Platform, "webPreview": features.WebPreview, "terminal": features.Terminal, "terminalProfiles": features.TerminalProfiles, "host": s.Host, "public": s.Public, "relayOnly": s.RelayOnly, "path": path, "connected": connected, "network": func() any {
 			if c != nil {
 				return c.Metrics()
 			}
 			return nil
-		}(), "independentRoutes": s.Routes.Grant != "" && (s.Routes.Node != nil || !s.RelayOnly && (len(s.Direct) > 0 || len(s.Networks) > 0)), "accountLinked": s.AccountBinding != "", "reconnectDisabled": s.ReconnectDisabled, "autoReconnect": s.HasConnected && !s.ReconnectDisabled && s.Key != "" && (s.Expires == 0 || s.Expires > time.Now().Unix())})
+		}(), "relayNodes": s.Routes.DiagnosticNodes(nil), "independentRoutes": s.Routes.Grant != "" && (s.Routes.Node != nil || !s.RelayOnly && (len(s.Direct) > 0 || len(s.Networks) > 0)), "accountLinked": s.AccountBinding != "", "reconnectDisabled": s.ReconnectDisabled, "autoReconnect": s.HasConnected && !s.ReconnectDisabled && s.Key != "" && (s.Expires == 0 || s.Expires > time.Now().Unix())})
 	}
 	return r, nil
 }
@@ -187,7 +187,7 @@ func (h *Hub) CheckPaths(id string) {
 }
 
 // Presence reads saved hosts without initiating any peer connection.
-func (h *Hub) Presence(ctx context.Context) ([]device.DeviceStatus, error) {
+func (h *Hub) Presence(ctx context.Context, ids ...string) ([]device.DeviceStatus, error) {
 	keys, err := h.DB.Environments()
 	if err != nil {
 		return nil, err
@@ -197,6 +197,9 @@ func (h *Hub) Presence(ctx context.Context) ([]device.DeviceStatus, error) {
 		var saved Saved
 		if err = h.DB.LoadEnvironment(key, &saved); err != nil {
 			return nil, err
+		}
+		if len(ids) > 0 && !slices.Contains(ids, saved.ID) {
+			continue
 		}
 		var identity device.Identity
 		_ = h.DB.LoadIdentity(saved.Service, "controller", &identity)
@@ -239,12 +242,12 @@ func (h *Hub) Reconnect(ctx context.Context, id string) (Saved, error) {
 	h.mu.Lock()
 	old := h.connections[id]
 	h.mu.Unlock()
-	if old != nil {
+	if old != nil && connectivity.RequestedRelayOnly(ctx, s.RelayOnly) == s.RelayOnly {
 		connectivity.Report(ctx, "resume", "正在恢复原有连接", connectivity.StageTimeout)
 		probe, stop := context.WithTimeout(ctx, connectivity.ResumeTimeout)
 		err := old.Resume(probe)
 		stop()
-		if err == nil {
+		if err == nil && connectivity.RequestedRelayOnly(ctx, s.RelayOnly) == s.RelayOnly {
 			var identity device.Identity
 			_ = h.DB.LoadIdentity(s.Service, "controller", &identity)
 			publishClientInfo(old, device.CurrentClientInfo(ctx, identity.Info))
@@ -253,6 +256,8 @@ func (h *Hub) Reconnect(ctx context.Context, id string) (Saved, error) {
 		if ctx.Err() != nil {
 			return s, ctx.Err()
 		}
+	}
+	if old != nil {
 		_ = old.Close()
 	}
 	connectivity.Report(ctx, "resume", "正在复用设备配对与连接配置", connectivity.StageTimeout)
@@ -302,7 +307,9 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		r.Online = true // The new signal lease and encrypted handshake verify liveness and authorization.
 	} else {
 		connectivity.Report(ctx, "resolve", "正在查找设备并检查在线状态", connectivity.StageTimeout)
-		if e = device.Post(ctx, service, i.Token, "/p2p/v2/devices/resolve", map[string]any{"connectionId": code, "accountAccess": true}, &r); e != nil {
+		e = device.Post(ctx, service, i.Token, "/p2p/v2/devices/resolve", map[string]any{"connectionId": code, "accountAccess": true}, &r)
+		device.ReportLookup(ctx, e, r.Online)
+		if e != nil {
 			return Saved{}, e
 		}
 	}
@@ -411,28 +418,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 			}
 		}
 	}
-	connectCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	opts := remote.Options{RelayOnly: relayOnly}
-	if !relayOnly {
-		connectivity.Report(ctx, "network", "授权已通过，正在获取直连配置", connectivity.StageTimeout)
-		var cache struct {
-			Policy connectivity.Policy
-			At     time.Time
-		}
-		_ = h.DB.Get("network:"+service, &cache)
-		policy := cache.Policy
-		if cached == nil || (cache.At.IsZero() && s.Routes.Grant == "") {
-			policy = device.Network(connectCtx, service)
-			cache.Policy, cache.At = policy, time.Now()
-			if err := h.DB.Put("network:"+service, cache); err != nil {
-				return s, err
-			}
-		}
-		opts.PublicSTUN, opts.SelfSTUN = policy.PublicSTUN, policy.SelfSTUN
-		opts.ICEServers = policy.Servers()
-		opts.TCPSTUN = policy.TCPSTUN
-	}
+	var baseOptions remote.Options
 	pairKey := s.Key
 	network := remote.NetworkKey()
 	direct := s.Direct
@@ -442,7 +428,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 			break
 		}
 	}
-	opts.RememberAddresses = func(endpoints []nativepath.Endpoint) {
+	baseOptions.RememberAddresses = func(endpoints []nativepath.Endpoint) {
 		if len(endpoints) == 0 {
 			return
 		}
@@ -461,7 +447,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		current.Networks = networks
 		_ = h.DB.SaveEnvironment(id, current)
 	}
-	opts.FetchRoutes = func(refresh context.Context) (relay.Routes, error) {
+	baseOptions.FetchRoutes = func(refresh context.Context) (relay.Routes, error) {
 		var routes relay.Routes
 		err := device.Post(refresh, service, i.Token, "/p2p/v2/routes", map[string]string{"host": d.ID}, &routes)
 		if err != nil {
@@ -482,7 +468,33 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		current.Routes = routes
 		return routes, h.DB.SaveEnvironment(id, current)
 	}
-	c, e := remote.ConnectRoutes(connectCtx, remote.Pairing{Relay: "ws" + strings.TrimPrefix(service, "http"), Host: d.ID, Key: s.Key, RelayToken: i.Token}, opts, i.ID, s.Routes, direct)
+	c, relayOnly, e := connectivity.DialRoutes(ctx, relayOnly, func(connectCtx context.Context, relayOnly bool) (*remote.Client, error) {
+		opts := baseOptions
+		opts.RelayOnly = relayOnly
+		if !relayOnly {
+			connectivity.Report(ctx, "network", "授权已通过，正在获取直连配置", connectivity.StageTimeout)
+			var cache struct {
+				Policy connectivity.Policy
+				At     time.Time
+			}
+			_ = h.DB.Get("network:"+service, &cache)
+			policy := cache.Policy
+			if cached == nil || (cache.At.IsZero() && s.Routes.Grant == "") {
+				policy = device.Network(connectCtx, service)
+				if err := connectCtx.Err(); err != nil {
+					return nil, err
+				}
+				cache.Policy, cache.At = policy, time.Now()
+				if err := h.DB.Put("network:"+service, cache); err != nil {
+					return nil, err
+				}
+			}
+			opts.PublicSTUN, opts.SelfSTUN = policy.PublicSTUN, policy.SelfSTUN
+			opts.ICEServers = policy.Servers()
+			opts.TCPSTUN = policy.TCPSTUN
+		}
+		return remote.ConnectRoutes(connectCtx, remote.Pairing{Relay: "ws" + strings.TrimPrefix(service, "http"), Host: d.ID, Key: s.Key, RelayToken: i.Token}, opts, i.ID, s.Routes, direct)
+	}, func(c *remote.Client) { c.Close() })
 	if e != nil {
 		return s, e
 	}

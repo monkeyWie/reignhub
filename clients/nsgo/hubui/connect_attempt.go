@@ -2,10 +2,10 @@ package hubui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -19,17 +19,22 @@ type connectionStep struct {
 }
 
 type connectAttempt struct {
-	steps                          []connectionStep
-	events                         []connectionStep
-	target                         string
-	complete                       bool
-	savedPairing                   bool
-	params                         Object
-	cancel                         context.CancelFunc
-	step                           connectivity.Progress
-	started, stepStarted, finished time.Time
-	active                         bool
-	err                            string
+	mode                            *connectivity.RouteMode
+	probes                          connectivity.ProbeNodes
+	addresses                       connectivity.CandidateAddresses
+	candidates                      map[string]connectivity.Progress
+	directory, availability         connectionStep
+	signalObserved, signalAttempted bool
+	events                          []connectionStep
+	target                          string
+	complete                        bool
+	savedPairing                    bool
+	params                          Object
+	cancel                          context.CancelFunc
+	step                            connectivity.Progress
+	started, finished               time.Time
+	active                          bool
+	err                             string
 }
 
 func (s *State) connect(p Object) {
@@ -38,7 +43,8 @@ func (s *State) connect(p Object) {
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	a := &connectAttempt{params: copyObject(p), cancel: cancel, active: true, started: time.Now(), stepStarted: time.Now(), step: connectivity.Progress{Stage: "service", Message: "正在连接服务并验证本机身份", Timeout: connectivity.StageTimeout}}
+	ctx, mode := connectivity.WithRouteMode(ctx, flag(p, "relayOnly"))
+	a := &connectAttempt{mode: mode, params: copyObject(p), cancel: cancel, active: true, started: time.Now(), step: connectivity.Progress{Stage: "service", Message: "正在连接服务并验证本机身份", Timeout: connectivity.StageTimeout}}
 	a.inherit(s.connectAttempt)
 	if s.connectAttempt != nil {
 		a.record(connectivity.Progress{ID: "retry", Stage: "retry", Message: "手动重试连接", State: "info"})
@@ -64,22 +70,6 @@ func (s *State) connect(p Object) {
 		})
 	})
 	go func() {
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				s.cx.Post(func() {
-					if s.connectAttempt == a && a.active {
-						s.changed()
-					}
-				})
-			}
-		}
-	}()
-	go func() {
 		v, err := s.api.Call(ctx, "client.connect", a.params, "", nil)
 		finished := time.Now()
 		cancel()
@@ -101,7 +91,12 @@ func (s *State) connect(p Object) {
 					a.target = str(d, "id")
 					s.connection(a.target).attempt = a
 					s.acceptConnection(a.target, devices)
+					if s.target != a.target {
+						s.navigation.record(nil)
+						s.restoreSession = nil
+					}
 					s.selectDevice(a.target)
+					s.reconcileRouteMode(a.target, a, d)
 					break
 				}
 			}
@@ -133,12 +128,20 @@ func connectionFailure(a *connectAttempt) (string, string) {
 		return "找不到这台设备", "请检查设备 ID，并确认手机与电脑使用相同的服务地址。"
 	case strings.Contains(raw, "主机拒绝") || strings.Contains(raw, "授权被拒绝") || strings.Contains(raw, "密码错误"):
 		return "连接未获授权", "请检查访问密码，或在电脑上的 ReignHub 中允许连接。"
+	case a.mode != nil && a.mode.RelayOnly() && len(a.candidates) > 0:
+		return "中继连接未建立", "请检查中继节点和中继权限，或关闭强制中继再试。"
 	case strings.Contains(raw, "中继权限") || strings.Contains(raw, "不包含中继"):
 		return "直连未能建立", "当前网络未能建立直连，且此服务未授予中继权限。可换用同一局域网，或使用支持中继的服务后重试。"
 	case a.step.Stage == "approval":
 		return "等待授权未完成", "请检查电脑上的 ReignHub 是否收到了连接申请，并点击允许；也可以使用电脑设置的访问密码。"
-	case a.step.Stage == "service" || a.step.Stage == "resolve" || a.step.Stage == "request" || a.step.Stage == "signal":
-		return "无法连接服务", "请检查网络和服务地址。如果浏览器也无法打开这个地址，请先恢复网络连接。"
+	case a.directory.Detail == "unreachable":
+		return "无法访问中控服务器", "请检查当前网络和两端使用的服务地址。"
+	case a.directory.Detail == "denied":
+		return "中控服务器拒绝访问", "请检查当前设备在此服务上的授权。"
+	case a.directory.Detail == "error":
+		return "中控服务响应异常", "可复制日志查看服务返回的错误。"
+	case a.signalAttempted && !a.signalObserved:
+		return "信令连接未建立", "请检查服务地址，以及网络是否允许 WebSocket 连接。"
 	case a.step.Stage == "direct":
 		return "连接验证未完成", "请检查电脑是否仍在线，或切换网络后重试。"
 	default:
@@ -152,53 +155,38 @@ func (a *connectAttempt) inherit(previous *connectAttempt) {
 		return
 	}
 	a.events = append(a.events, previous.events...)
-	for _, step := range previous.steps {
-		if !strings.HasPrefix(step.ID, "history:") {
-			step.ID = fmt.Sprintf("history:%d:%s", previous.started.UnixNano(), step.ID)
-		}
-		if step.State == "running" {
-			step.State = "warning"
-		}
-		step.Timeout = 0
-		a.steps = append(a.steps, step)
-	}
-	if len(a.steps) > 60 {
-		a.steps = a.steps[len(a.steps)-60:]
-	}
 	if previous.err != "" {
-		a.record(connectivity.Progress{ID: fmt.Sprintf("history:%d:failure", previous.started.UnixNano()), Stage: "retry", Message: "上一轮连接失败", Detail: previous.err, State: "warning"})
+		a.record(connectivity.Progress{Stage: "retry", Message: "上一轮连接失败", Detail: previous.err, State: "warning"})
 	}
 }
 
 func (a *connectAttempt) record(p connectivity.Progress) {
-	// Timeline rows update in place; the diagnostic history preserves transitions.
+	if p.Stage == "address" {
+		a.addresses.Observe(p.Address, nil)
+		return
+	}
 	a.events = appendDiagnostic(a.events, p)
-	if p.ID == "" {
-		p.ID = p.Stage
+	a.probes.Observe(p)
+	if p.Timeout > 0 {
+		a.step = p
 	}
-	if p.State == "" {
-		p.State = "running"
-	}
-	if p.Timeout > 0 || p.Stage == "connected" {
-		for i := range a.steps {
-			if a.steps[i].State == "running" && a.steps[i].Timeout > 0 {
-				a.steps[i].State = "success"
-			}
+	switch p.Stage {
+	case "candidate":
+		if a.candidates == nil {
+			a.candidates = map[string]connectivity.Progress{}
 		}
-		if p.Timeout > 0 {
-			a.step, a.stepStarted = p, time.Now()
-		}
-	}
-	for i := range a.steps {
-		if a.steps[i].ID == p.ID {
-			a.steps[i].Progress = p
-			return
+		a.candidates[p.ID] = p
+	case "directory":
+		a.directory = connectionStep{p, time.Now()}
+	case "directory-device":
+		a.availability = connectionStep{p, time.Now()}
+	case "signal":
+		a.signalAttempted = true
+		if p.ID == "signal" && p.State == "success" {
+			a.signalObserved = true
 		}
 	}
-	a.steps = append(a.steps, connectionStep{Progress: p, at: time.Now()})
-	if len(a.steps) > 80 {
-		a.steps = a.steps[len(a.steps)-80:]
-	}
+
 }
 
 func (s *State) connectAttemptView(cx *core.Scope) core.Node {
@@ -211,120 +199,45 @@ func (s *State) connectionPanel(cx *core.Scope, id string, a *connectAttempt, in
 	if initial {
 		close = s.closeConnectAttempt
 	}
-	d := ui.Dialog{TestID: choose(initial, "dialog-connecting", "dialog-connection-status"), Title: "连接", Open: func() bool { return true }, NoCloseOnBackdropPress: true,
+	msgs := locales.For(cx)
+	d := ui.Dialog{TestID: choose(initial, "dialog-connecting", "dialog-connection-status"), Label: msgs.NetworkStatus(), Open: func() bool { return true }, NoCloseOnBackdropPress: !ui.Touch(cx) || initial && a != nil && a.active,
 		OnOpenChange: func(v bool, _ base.Reason) {
 			if !v {
 				close()
 			}
 		}, Style: core.Style{Width: core.Pt(448), MaxWidth: core.Pct(96)}}
-	target := dynamicText(cx, func() string {
-		s.read()
-		for _, device := range s.devices {
-			if str(device, "id") == id {
-				return deviceName(device)
-			}
-		}
-		if a != nil {
-			return "设备 " + str(a.params, "code")
-		}
-		return "服务连接"
-	}, 14, false)
-	target.Style.FontWeight = core.FontWeightSemibold
-	d.Children = []core.Node{target}
-	if id != "" {
-		d.Children = append(d.Children, dynamicText(cx, func() string {
+	d.Children = []core.Node{s.connectionOverview(cx, id, a)}
+
+	if a != nil && a.active {
+		approval := core.NewMemo(cx, func() string {
 			s.read()
-			for _, device := range s.devices {
-				if str(device, "id") == id {
-					return deviceStatus(device)
-				}
+			if a.step.Stage == "approval" {
+				return a.step.Message
 			}
 			return ""
-		}, 11, true))
-	}
-	if a != nil {
-		d.Children = append(d.Children, singleLine(cx, func() string { return str(a.params, "service") }, 11, true))
-	}
-
-	header := []core.Node{}
-	if a != nil && a.active || s.connectionRecovering(id) {
-		header = append(header, ui.Spinner{TestID: "connection-loading", Label: "正在连接", Variant: ui.SpinnerSpokes, Size: 16})
-	}
-	header = append(header, dynamicText(cx, func() string {
-		s.read()
-		if a != nil && a.active {
-			return "正在连接"
-		}
-		if a != nil && a.err == context.Canceled.Error() && !s.connectionRecovering(id) {
-			return "连接已取消"
-		}
-		if a != nil && a.err != "" && !s.connectionRecovering(id) {
-			summary, _ := connectionFailure(a)
-			return summary
-		}
-		if s.connectionProblem(id) {
-			return s.connectionTitle(id)
-		}
-		return "传输通道已连接；同步状态以实际响应为准。"
-	}, 13, false), spacer())
-	if a != nil {
-		elapsed := dynamicText(cx, func() string { s.read(); return fmt.Sprintf("已用 %d 秒", int(a.elapsed().Seconds())) }, 11, true)
-		elapsed.TestID = "connect-elapsed"
-		header = append(header, elapsed)
-	}
-	d.Children = append(d.Children, row(header...))
-	if id != "" {
-		d.Children = append(d.Children, s.networkCard(cx, id))
-	}
-	if a != nil {
-		ref := &core.Ref{}
-		follow := core.NewSignal(cx, true)
-		d.Children = append(d.Children, core.Scroll{Ref: ref, OnScroll: func(e core.ScrollEvent) { follow.Set(e.ContentSize.Height-e.Offset.Y-e.Size.Height < 36) }, TestID: "connection-timeline", Style: core.Style{MaxHeight: core.Pt(260)}, Children: []core.Node{core.View{OnLayout: func(core.Bounds) {
-			if follow.Get() {
-				ref.ScrollToEnd(false)
+		})
+		d.Children = append(d.Children, core.Dynamic(func(cx *core.Scope) core.Node {
+			if tip := approval.Get(); tip != "" {
+				return label(cx, tip, 12, true)
 			}
-		}, Children: []core.Node{core.Each(func() []connectionStep { s.read(); return append([]connectionStep{}, a.steps...) }, func(p connectionStep) string { return p.ID }, func(cx *core.Scope, p func() connectionStep, _ func() int) core.Node {
-			return core.Dynamic(func(cx *core.Scope) core.Node {
-				v := p()
-				icon := lucide.Circle
-				if v.State == "success" {
-					icon = lucide.Check
-				} else if v.State == "warning" {
-					icon = lucide.Minus
-				}
-				title := label(cx, v.Message, 12, false)
-				title.TestID = "connect-stage"
-				children := []core.Node{row(glyph(cx, icon, 12), core.View{Style: fill, Children: []core.Node{title}}, label(cx, s.localTime(v.at).Format("15:04:05"), 10, true))}
-				if v.Detail != "" {
-					detail := label(cx, v.Detail, 11, true)
-					detail.Selectable = core.SelectableOn
-					children = append(children, core.View{Style: core.Style{Padding: core.Edges{Left: 20}}, Children: []core.Node{detail}})
-				}
-				return core.View{Style: core.Style{Padding: core.Symmetric(6, 0), Gap: 3}, Children: children}
-			})
-		})}}}})
+			return nil
+		}))
+	} else if a != nil && a.err != "" && a.err != context.Canceled.Error() {
+		summary, hint := connectionFailure(a)
+		d.Children = append(d.Children, core.View{Style: core.Style{Gap: 3}, Children: []core.Node{label(cx, summary, 13, false), label(cx, hint, 12, true)}})
 	}
-	raw := s.connectionDetails(id)
-	if a != nil {
-		if a.active {
-			raw = ""
-		} else if a.err != "" {
-			raw = a.err
-		}
+	var actions []core.Node
+	if initial && a != nil && !a.active && !a.complete {
+		actions = append(actions, button(cx, "connect-edit", msgs.NetworkEdit(), nil, "outline", func() { s.scanned = a.retryParams(); s.connectAttempt = nil; s.dialog.Set("connect") }))
 	}
-	if raw != "" {
-		text := label(cx, raw, 11, true)
-		text.TestID = "connection-error-raw"
-		text.Selectable = core.SelectableOn
-		d.Children = append(d.Children, core.Scroll{Style: core.Style{MaxHeight: core.Pt(90)}, Children: []core.Node{text}})
+	actions = append(actions, spacer())
+	if a != nil || id != "" && id != "local" {
+		relay := s.routeModeSwitch(cx, id, a)
+		actions = append(actions, row(label(cx, relay.Label, 13, false), relay))
 	}
-	if a != nil && !a.active && a.err != "" {
-		_, hint := connectionFailure(a)
-		d.Children = append(d.Children, label(cx, hint, 12, true))
-	}
-	active := a != nil && a.active
-	if active {
-		d.Footer = []core.Node{button(cx, "connect-cancel", "取消", nil, "outline", func() {
+	switch {
+	case a != nil && a.active:
+		actions = append(actions, button(cx, "connect-cancel", msgs.CancelRemoval(), nil, "outline", func() {
 			if id != "" {
 				s.cancelDeviceAttempt(id, "用户取消连接")
 				s.connection(id).established = false
@@ -333,45 +246,32 @@ func (s *State) connectionPanel(cx *core.Scope, id string, a *connectAttempt, in
 			}
 			close()
 			s.changed()
-		})}
-	} else {
-		if initial && a != nil && !a.complete {
-			d.Footer = append(d.Footer, button(cx, "connect-edit", "修改", nil, "outline", func() { s.scanned = copyObject(a.params); s.connectAttempt = nil; s.dialog.Set("connect") }), button(cx, "connect-retry", "重试", lucide.RefreshCw, "primary", func() { s.connect(a.params) }))
-		} else if id != "" {
-			d.Footer = append(d.Footer, button(cx, "connection-retry", "重试", lucide.RefreshCw, "primary", func() { s.reconnectDevice(id) }))
-		}
+		}))
+	case initial && a != nil && !a.complete:
+		actions = append(actions, button(cx, "connect-retry", msgs.NetworkRetry(), lucide.RefreshCw, "primary", func() { s.connect(a.retryParams()) }))
+	case id != "":
+		actions = append(actions, button(cx, "connection-retry", msgs.NetworkRetry(), lucide.RefreshCw, "primary", func() { s.reconnectDevice(id) }))
 	}
-	d.Children = append(d.Children, core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd}, Children: []core.Node{s.copyButton(cx, "copy-connection-log", "复制日志", "ghost", func() string { return s.connectionLog(id, a) })}})
-	// Keep the close control and footer outside the scrolling diagnostics.
-	body := d.Children
-	d.Children = []core.Node{core.Scroll{TestID: "connection-body", Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, StyleFunc: func() core.Style { return core.Style{MaxHeight: core.Pt(max(120, cx.Env().Window().Height-220))} }, Children: []core.Node{core.View{Style: core.Style{Gap: 12}, Children: body}}}}
-	return modalDialog(cx, d, close)
-}
-
-func (a *connectAttempt) elapsed() time.Duration {
-	if !a.finished.IsZero() {
-		return a.finished.Sub(a.started)
+	if len(actions) > 1 {
+		d.Footer = []core.Node{row(actions...)}
 	}
-	if a.active {
-		return max(0, time.Since(a.started))
+	if !ui.Touch(cx) {
+		d.Children = []core.Node{core.Scroll{TestID: "connection-body", Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, Children: []core.Node{core.View{Style: core.Style{Gap: 12}, Children: d.Children}}}}
 	}
-	// An inactive attempt never keeps a wall-clock timer running, even if
-	// restored state has no terminal timestamp.
-	if len(a.events) > 0 {
-		return max(0, a.events[len(a.events)-1].at.Sub(a.started))
-	}
-	return 0
+	header := core.View{Style: core.Style{Gap: 10, FlexShrink: 0}, Children: []core.Node{
+		s.connectionHeader(cx, id, a, d.TestID, close),
+		core.Show{When: func() bool {
+			s.read()
+			return id != "" && id != "local" && s.connectionReady(id)
+		}, Then: func(cx *core.Scope) core.Node { return s.networkCard(cx, id) }},
+	}}
+	return modalWithHeader(cx, d, header)
 }
 
 func (a *connectAttempt) finish(at time.Time, err error) {
 	a.active, a.complete, a.finished = false, err == nil, at
 	if err != nil {
 		a.err = err.Error()
-		for i := range a.steps {
-			if a.steps[i].State == "running" {
-				a.steps[i].State = "warning"
-			}
-		}
 	}
 }
 

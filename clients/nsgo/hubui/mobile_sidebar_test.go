@@ -16,6 +16,41 @@ func TestCompactSidebarPreservesConversationDark(t *testing.T) {
 	testCompactSidebar(t, true)
 }
 
+func TestCompactSidebarKeepsWorkingExpansionAcrossSessions(t *testing.T) {
+	var older, latest string
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s := workspaceLayoutFixture(cx)
+		s.sessions[1]["status"] = "running"
+		s.observeSessionActivity("remote", []Object{s.sessions[1]})
+		older = "id:" + sessionRowID("working", s.sessions[0])
+		latest = "id:" + sessionRowID("working", s.sessions[1])
+		return s.workspaceView(cx)
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+
+	const heading = "id:section:working"
+	showSessionDirectory(t, app)
+	app.WaitFor(latest, time.Second)
+	if app.Find(heading).Props.Expanded || app.Exists(older) {
+		t.Fatal("Working should start collapsed with the latest session")
+	}
+	app.Press(heading)
+	app.WaitFor(older, time.Second)
+	app.Press(older)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:mobile-sidebar") })
+	showSessionDirectory(t, app)
+	if !app.Find(heading).Props.Expanded || !app.Exists(older) || !app.Exists(latest) {
+		t.Fatal("switching sessions collapsed Working")
+	}
+	app.Press(heading)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists(older) })
+	app.Press(latest)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:mobile-sidebar") })
+	showSessionDirectory(t, app)
+	if app.Find(heading).Props.Expanded || app.Exists(older) || !app.Exists(latest) {
+		t.Fatal("switching sessions lost the user's collapsed choice")
+	}
+}
+
 func testCompactSidebar(t *testing.T, dark bool) {
 	t.Helper()
 	var s *State

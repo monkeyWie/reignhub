@@ -1,12 +1,15 @@
 package hubui
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/pkg/messagecontent"
 	"net/http"
 	"strings"
@@ -135,6 +138,8 @@ func (s *State) pumpUploads() {
 }
 func (s *State) runUpload(ctx context.Context, u *Upload) {
 	id := u.ID
+	generation := s.cacheGeneration.Load()
+	mime := u.MIME
 	sum := hashBytes(u.Data)
 	// Only these scoped, idempotent file operations may replay after a lost ACK.
 	// Never apply this retry policy to Agent send/steer or other mutations.
@@ -217,10 +222,18 @@ func (s *State) runUpload(ctx context.Context, u *Upload) {
 		if err == nil && (str(a, "id") != id || str(a, "sha256") != sum || number(a, "size") != int64(len(u.Data))) {
 			err = fmt.Errorf("上传结果校验失败")
 		}
-	}
-	if err == nil && !u.cancelled.Load() && strings.HasPrefix(http.DetectContentType(u.Data), "image/") {
-		// The provider may import the same image under a different transcript ID.
-		_, _ = s.api.Call(ctx, "client.assetCache.put", Object{"key": originalImageKey(u.Provider, u.Session, sum), "data": base64.StdEncoding.EncodeToString(u.Data)}, u.Target, nil)
+		if err == nil && str(a, "kind") == "image" {
+			if detected := str(a, "mime"); strings.HasPrefix(detected, "image/") {
+				mime = detected
+			}
+			if u.Target != "" && u.Target != control.LocalTarget {
+				// The confirmed message can use another host ID for these bytes.
+				// Seed the same scoped original used by previews and downloads.
+				write, stop := context.WithTimeout(ctx, 3*time.Second)
+				_ = s.putAttachmentCache(write, generation, u.Target, originalImageKey(u.Provider, u.Session, sum), u.Data)
+				stop()
+			}
+		}
 	}
 	if u.cancelled.Load() {
 		cleanup, stop := context.WithTimeout(s.ctx, 3*time.Second)
@@ -236,7 +249,7 @@ func (s *State) runUpload(ctx context.Context, u *Upload) {
 			if err != nil {
 				u.Status, u.Error = "failed", err.Error()
 			} else {
-				u.Status, u.SHA256 = "ready", sum
+				u.Status, u.SHA256, u.MIME = "ready", sum, mime
 			}
 		}
 		s.pumpUploads()
@@ -356,15 +369,21 @@ func attachmentStrip(cx *core.Scope, id string, tiles core.Node, sent bool) core
 }
 
 func originalImageKey(provider, session, digest string) string {
-	return provider + "|" + session + "|original:" + digest
+	return previewKey(provider, session, "original", digest, "")
 }
 
 // The host can assign a new attachment ID when importing an uploaded image.
+func previewKey(provider, session, variant, digest, id string) string {
+	identity, _ := json.Marshal([]string{provider, session, variant, digest, id})
+	return "preview/v2/" + hashBytes(identity)
+}
+
 func attachmentCacheKey(provider, session string, a Object, thumbnail bool) string {
-	if !thumbnail && str(a, "kind") == "image" && str(a, "sha256") != "" {
-		return originalImageKey(provider, session, str(a, "sha256"))
+	digest := str(a, "sha256")
+	if !thumbnail && digest != "" {
+		return originalImageKey(provider, session, digest)
 	}
-	return provider + "|" + session + "|" + str(a, "id") + fmt.Sprint("|", thumbnail)
+	return previewKey(provider, session, fmt.Sprint("thumbnail:", thumbnail), digest, str(a, "id"))
 }
 
 func (s *State) imageKey(a Object, thumbnail bool) string {
@@ -375,13 +394,29 @@ func (s *State) attachmentBytes(ctx context.Context, target, p, session string, 
 	return s.attachmentBytesProgress(ctx, target, p, session, a, thumbnail, nil)
 }
 
+// A clear waits for earlier cache writes. Reads already in flight may still
+// display their result, but cannot republish it under the cleared generation.
+func (s *State) putAttachmentCache(ctx context.Context, generation uint64, target, key string, data []byte) error {
+	s.cacheWriteMu.RLock()
+	defer s.cacheWriteMu.RUnlock()
+	if generation != s.cacheGeneration.Load() || ctx.Err() != nil {
+		return context.Canceled
+	}
+	_, err := s.api.Call(ctx, "client.assetCache.put", Object{"key": key, "data": base64.StdEncoding.EncodeToString(data)}, target, nil)
+	return err
+}
+
 func (s *State) cachedAttachmentBytes(ctx context.Context, target, key, expectedDigest string) []byte {
 	cached, err := s.api.Call(ctx, "client.assetCache.get", Object{"key": key}, target, nil)
 	if err != nil || ctx.Err() != nil {
 		return nil
 	}
-	b, err := base64.StdEncoding.DecodeString(str(object(cached), "data"))
-	if err != nil || len(b) == 0 || expectedDigest != "" && hashBytes(b) != expectedDigest {
+	encoded, ok := object(cached)["data"].(string)
+	if !ok {
+		return nil
+	}
+	b, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || expectedDigest != "" && hashBytes(b) != expectedDigest {
 		return nil
 	}
 	return b
@@ -392,19 +427,31 @@ func (s *State) cachedAttachmentBytes(ctx context.Context, target, key, expected
 func (s *State) attachmentBytesProgress(ctx context.Context, target, p, session string, a Object, thumbnail bool, progress func(int64, int64)) ([]byte, error) {
 	key := attachmentCacheKey(p, session, a, thumbnail)
 	digest := str(a, "sha256")
+	generation := s.cacheGeneration.Load()
+	download := progress != nil
+	remote := target != "" && target != control.LocalTarget
+	preview := remote && digest != "" && (str(a, "kind") == "image" || str(a, "kind") == "visualization" || previewableText(a))
 	var b []byte
-	if thumbnail {
-		b = s.cachedAttachmentBytes(ctx, target, key, "")
+	if preview && thumbnail {
+		if entry := s.cachedAttachmentBytes(ctx, target, key, ""); len(entry) > sha256.Size {
+			sum := sha256.Sum256(entry[sha256.Size:])
+			if bytes.Equal(sum[:], entry[:sha256.Size]) {
+				b = entry[sha256.Size:]
+			}
+		}
 		if len(b) == 0 && digest != "" && str(a, "kind") == "image" && ctx.Err() == nil {
 			b = s.cachedAttachmentBytes(ctx, target, originalImageKey(p, session, digest), digest)
 		}
-	} else if digest != "" {
+	} else if preview {
 		b = s.cachedAttachmentBytes(ctx, target, key, digest)
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if len(b) > 0 {
+	if b != nil {
+		if !download && previewableText(a) && !validPreviewText(b) {
+			return nil, fmt.Errorf("此文件无法显示为文本")
+		}
 		if progress != nil {
 			progress(int64(len(b)), int64(len(b)))
 		}
@@ -445,8 +492,9 @@ func (s *State) attachmentBytesProgress(ctx context.Context, target, p, session 
 	var first Object
 	var firstChunk []byte
 	_, hasSize := a["size"]
-	if !thumbnail && progress != nil && hasSize && len(digest) == sha256.Size*2 && size > 0 {
+	if remote && !thumbnail && download && hasSize && len(digest) == sha256.Size*2 && size > 0 {
 		parts = newDownloadParts(s, target, p, session, a)
+		parts.generation = generation
 	} else {
 		var err error
 		first, firstChunk, err = read(ctx, 0)
@@ -461,7 +509,7 @@ func (s *State) attachmentBytesProgress(ctx context.Context, target, p, session 
 	if size < 0 || size > 50<<20 {
 		return nil, fmt.Errorf("附件大小无效")
 	}
-	if !thumbnail && expected != digest {
+	if !thumbnail && (expected != digest || hasSize && size != number(a, "size")) {
 		return nil, fmt.Errorf("附件完整性校验失败")
 	}
 	out := make([]byte, int(size))
@@ -492,9 +540,16 @@ func (s *State) attachmentBytesProgress(ctx context.Context, target, p, session 
 		}
 		return nil, fmt.Errorf("附件完整性校验失败")
 	}
-	_, err := s.api.Call(ctx, "client.assetCache.put", Object{"key": key, "data": base64.StdEncoding.EncodeToString(out)}, target, nil)
-	if err == nil && parts.state != nil {
-		parts.discard(ctx)
+	if !download && previewableText(a) && !validPreviewText(out) {
+		return nil, fmt.Errorf("此文件无法显示为文本")
+	}
+	if preview && !download && ctx.Err() == nil {
+		data := out
+		if thumbnail {
+			sum := sha256.Sum256(out)
+			data = append(sum[:], out...)
+		}
+		_ = s.putAttachmentCache(ctx, generation, target, key, data)
 	}
 	return out, nil
 }
@@ -551,18 +606,16 @@ func (s *State) imageTile(cx *core.Scope, message func() Message, get func() Obj
 		s.read()
 		return core.ImageSource{Data: s.images[key]}
 	}
-	return s.messagePhoto(cx, message, get, source, false)
+	return s.messagePhoto(cx, message, get, source)
 }
 
-func (s *State) messagePhoto(cx *core.Scope, message func() Message, get func() Object, source func() core.ImageSource, compact bool) core.Node {
+func (s *State) messagePhoto(cx *core.Scope, message func() Message, get func() Object, source func() core.ImageSource) core.Node {
 	image := core.Image{
 		LabelFunc: func() string { return str(get(), "name") }, SourceFunc: source,
-		ResizeMode: core.Contain, Style: core.Style{Width: core.Pct(100), AspectRatio: 1},
+		ResizeMode: core.Cover, Style: core.Style{Width: core.Pct(100), AspectRatio: 1},
 	}
 	card := messageAttachmentCard(cx, str(core.Untracked(cx, get), "id"), image)
-	if compact {
-		card.Style.Width, card.Style.MaxWidth = core.Pt(88), core.Pct(100)
-	}
+	card.Style.Width, card.Style.MaxWidth = core.Pt(88), core.Pct(100)
 	return s.attachmentActions(cx, get, card, func() { s.previewAttachment(message(), get()) }, true)
 }
 
@@ -605,6 +658,13 @@ func (s *State) attachmentActions(cx *core.Scope, get func() Object, card core.V
 	fullName := dynamicText(cx, name, 13, false)
 	fullName.TestID = "attachment-full-name"
 	fullName.Style.WhiteSpace = core.WhiteSpaceNormal
+	var openText func()
+	if preview == nil && previewableText(core.Untracked(cx, get)) {
+		openText = func() {
+			s.preview = []Object{get()}
+			s.dialog.Set("text-preview")
+		}
+	}
 	if s.mobileClient || !cx.Env().Desktop() {
 		if preview != nil {
 			card.Role = core.RoleButton
@@ -612,12 +672,15 @@ func (s *State) attachmentActions(cx *core.Scope, get func() Object, card core.V
 			card.OnPress = func(core.PressEvent) { preview() }
 			return card
 		}
-		return attachmentFileSheet(cx, card, name, get, download)
+		return attachmentFileSheet(cx, card, name, get, download, openText)
 	}
 	fullName.StyleFunc = func() core.Style {
 		return core.Style{MaxWidth: core.Pt(tooltipMaxWidth(cx) - 2*tooltipInset), Color: palette(cx).foreground}
 	}
 	card.Tooltip = tooltipCard(cx, fullName)
+	if openText != nil {
+		card.Children = []core.Node{core.View{TestID: "text-" + id, Role: core.RoleButton, LabelFunc: func() string { return "预览文本 " + name() }, OnPress: func(core.PressEvent) { openText() }, Children: card.Children}}
+	}
 	if preview != nil {
 		previewStyle := core.Style{MinWidth: core.Pt(0)}
 		if thumbnail {
@@ -737,9 +800,9 @@ func (s *State) attachmentGallery(cx *core.Scope, get func() Message) core.Node 
 	return core.Show{When: func() bool { return len(images())+len(files()) > 0 }, Then: func(cx *core.Scope) core.Node {
 		return core.View{TestID: "attachments-" + get().ID, Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0), Gap: 8, Padding: core.Edges{Top: 10}}, Children: []core.Node{
 			core.Show{When: func() bool { return len(images()) > 0 }, Then: func(cx *core.Scope) core.Node {
-				return cardGrid(cx, "attachment-photos-"+get().ID, 260, 8,
+				return core.View{TestID: "attachment-photos-" + get().ID, Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: []core.Node{
 					core.Each(images, key, func(cx *core.Scope, a func() Object, _ func() int) core.Node { return s.imageTile(cx, get, a) }),
-				)
+				}}
 			}},
 			core.Show{When: func() bool { return len(files()) > 0 }, Then: func(cx *core.Scope) core.Node {
 				return cardGrid(cx, "attachment-files-"+get().ID, 260, 8,
@@ -815,7 +878,7 @@ func (s *State) userImageTile(cx *core.Scope, message func() Message, attachment
 		}
 		return core.ImageSource{Data: s.images[displayedKey]}
 	}
-	return s.messagePhoto(cx, message, attachment, source, true)
+	return s.messagePhoto(cx, message, attachment, source)
 }
 
 func (s *State) previewDraftImage(selected *Upload) {

@@ -18,7 +18,8 @@ var errHistoryBoundary = errors.New("历史消息位置已变化，请刷新会�
 type itemCursor struct {
 	Session, Source, Turn, Item string
 	IPC                         bool
-	Index                       int // inclusive last record still owed; -1 denotes an empty turn
+	SplitTurn                   bool `json:"splitTurn,omitempty"`
+	Index                       int  // inclusive last record still owed; -1 denotes an empty turn
 }
 type itemBoundaryKey struct{}
 
@@ -93,7 +94,10 @@ func itemWindow(turns []map[string]any, limit int, session, source, next string,
 		keep := turns[i+1:]
 		at := len(items) - 1
 		partial := ""
-		if left > 0 {
+		// Once this page contains a whole turn, leave the preceding turn
+		// for the next read. Otherwise finishing one split turn can open
+		// another and force a reconnect to walk unrelated history.
+		if len(keep) == 0 {
 			first := len(items) - left
 			head := maps.Clone(t)
 			head["items"] = items[first:]
@@ -101,7 +105,7 @@ func itemWindow(turns []map[string]any, limit int, session, source, next string,
 			at = first - 1
 			partial = stringValue(t["id"])
 		}
-		c := itemCursor{Session: session, Source: source, IPC: ipc, Turn: stringValue(t["id"]), Index: at}
+		c := itemCursor{Session: session, Source: source, IPC: ipc, SplitTurn: partial != "", Turn: stringValue(t["id"]), Index: at}
 		if at >= 0 {
 			c.Item = stringValue(object(items[at])["id"])
 		}

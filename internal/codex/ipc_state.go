@@ -113,7 +113,7 @@ func stateTurns(state map[string]any) ([]map[string]any, bool, error) {
 func stateThread(s map[string]any) thread {
 	var t thread
 	model, _ := stateModelEffort(s)
-	_ = json.Unmarshal(rawJSON(map[string]any{"id": s["id"], "name": s["title"], "cwd": s["cwd"], "model": model, "source": s["source"], "originator": s["originator"]}), &t)
+	_ = json.Unmarshal(rawJSON(map[string]any{"id": s["id"], "name": s["title"], "projectId": s["projectId"], "cwd": s["cwd"], "model": model, "source": s["source"], "originator": s["originator"]}), &t)
 	if ms, ok := ipcTimestamp(s["updatedAt"]); ok {
 		t.UpdatedAt = ms
 	}
@@ -423,6 +423,9 @@ func (p *Provider) ipcTranscript(ctx context.Context, id, cursor string) (provid
 			}
 		}
 		p.attachments(ctx, id, out.Session.CWD, &normalized, attachmentItems)
+		if anchor == nil || !anchor.SplitTurn || anchor.Turn != normalized.ID {
+			p.appendTurnDiff(id, &normalized)
+		}
 		out.Turns = append(out.Turns, normalized)
 		out.Session.RecencyAt = max(out.Session.RecencyAt, provider.ConversationRecency([]provider.Turn{normalized}))
 		progress := out
@@ -715,8 +718,8 @@ func (b *appIPC) ownerState(id string, o *ownedThread) map[string]any {
 		handle := map[string]any{"cursor": metadata["_olderCursor"], "oldestLoadedTurnId": oldest}
 		olderBoundary = map[string]any{"status": "available", "boundaryId": "tail:0:older", "handle": handle, "progressKey": string(rawJSON([]any{metadata["_olderCursor"], oldest}))}
 	}
-	roots := []any{}
-	if cwd := stringValue(metadata["cwd"]); cwd != "" {
+	roots := array(settings["runtimeWorkspaceRoots"])
+	if cwd := stringValue(metadata["cwd"]); len(roots) == 0 && cwd != "" {
 		roots = append(roots, cwd)
 	}
 	permissions := map[string]any{"runtimeWorkspaceRoots": roots, "approvalPolicy": settings["approvalPolicy"], "approvalsReviewer": settings["approvalsReviewer"], "sandboxPolicy": settings["sandbox"], "activePermissionProfile": settings["activePermissionProfile"]}
@@ -752,6 +755,10 @@ func (b *appIPC) ownerState(id string, o *ownedThread) map[string]any {
 	result := map[string]any{"id": id, "hostId": "local", "sessionId": id, "title": metadata["name"], "cwd": metadata["cwd"], "rolloutPath": metadata["path"], "source": metadata["source"], "originator": metadata["originator"], "threadSource": "user", "threadStartKind": "default", "threadRuntimeStatus": map[string]any{"type": status}, "resumeState": "resumed", "historyMode": "paginated", "requests": requests, "turns": turns,
 		"turnHistory":     map[string]any{"kind": "canonical", "history": map[string]any{"entitiesByKey": entities, "generation": 0, "isComplete": complete, "islands": []any{map[string]any{"id": "tail:0", "entries": entries, "olderBoundary": olderBoundary, "newerBoundary": map[string]any{"status": "exhausted", "boundaryId": "tail:0:newer"}}}}},
 		"turnsPagination": map[string]any{"olderCursor": metadata["_olderCursor"], "isLoadingOlder": false, "hasLoadedOldest": complete}, "paginatedHistory": map[string]any{"itemsBackwardsCursor": nil}, "latestModel": model, "latestReasoningEffort": settings["reasoningEffort"], "latestCollaborationMode": collaboration, "latestThreadSettings": latest, "currentPermissions": permissions, "modelProvider": settings["modelProvider"], "mode": "default", "createdAt": createdAt, "updatedAt": updatedAt, "recencyAt": updatedAt, "hasUnreadTurn": false, "unreadMessageCount": 0, "gitInfo": metadata["gitInfo"], "environments": []any{map[string]any{"environmentId": "local", "cwd": metadata["cwd"], "runtimeWorkspaceRoots": roots}}, "environmentSelectionEvidence": map[string]any{"source": "live", "updatedAt": float64(now) / 1000}, "workspaceKind": "projectless", "workspaceBrowserRoot": metadata["cwd"], "daybreakEnabled": nil, "threadGoal": nil, "threadGoalResumeConfirmation": nil, "latestTokenUsageInfo": nil, "latestTurnStartMessageId": nil, "previousTurnModel": nil, "forkedFromId": metadata["forkedFromId"], "parentThreadId": metadata["parentThreadId"], "agentNickname": metadata["agentNickname"], "projectlessOutputDirectory": nil, "shellEnvironmentPolicy": nil, "boundedCloudHistory": nil, "canonicalVoiceHistory": nil}
+	if projectID := stringValue(metadata["projectId"]); projectID != "" {
+		result["projectId"], result["workspaceKind"] = projectID, "project"
+	}
+
 	return result
 }
 

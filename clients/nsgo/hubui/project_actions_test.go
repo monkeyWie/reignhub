@@ -108,7 +108,11 @@ func (f *projectCreationAPI) Call(ctx context.Context, method string, p Object, 
 	}
 	select {
 	case err := <-w.result:
-		return Object{"id": "created", "providerId": str(r, "provider"), "cwd": str(object(r["options"]), "cwd"), "title": "Created fixture"}, err
+		row := Object{"id": "created", "providerId": str(r, "provider"), "cwd": str(object(r["options"]), "cwd"), "title": "Created fixture"}
+		if id := str(object(r["options"]), "projectId"); id != "" {
+			row["project"], row["projectAssigned"] = Object{"id": id}, true
+		}
+		return row, err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -142,10 +146,9 @@ func TestProjectChoicesFollowSidebarOrder(t *testing.T) {
 			for _, loc := range choices {
 				paths = append(paths, loc.Path)
 			}
-			if len(paths) != 12 {
-				t.Fatalf("%s lost device/Agent choices: %v", tc.grouping, paths)
+			if len(paths) != 6 {
+				t.Fatalf("%s expected one row per device and project: %v", tc.grouping, paths)
 			}
-			paths = slices.Compact(paths)
 			if paths[len(paths)-1] != "/remote/000-extra" {
 				t.Fatal("registered-only project displaced a sidebar project", paths)
 			}
@@ -154,6 +157,68 @@ func TestProjectChoicesFollowSidebarOrder(t *testing.T) {
 				t.Errorf("%s project order = %v, want %v", tc.grouping, paths, tc.paths)
 			}
 		}
+		return core.View{}
+	})
+}
+
+func TestProjectPickerMergesCheckoutsPerDevice(t *testing.T) {
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s := sidebarInteractionFixture(cx)
+		s.sessions = []Object{
+			{"id": "one", "deviceId": "local", "providerId": "pi", "projectKey": "git:example", "cwd": "/repo", "recencyAt": 10},
+			{"id": "two", "deviceId": "local", "providerId": "codex-app", "projectKey": "git:example", "cwd": "/checkout", "recencyAt": 20},
+			{"id": "three", "deviceId": "local", "providerId": "pi", "cwd": "/checkout", "recencyAt": 30},
+			{"id": "four", "deviceId": "remote", "providerId": "pi", "projectKey": "git:example", "cwd": "/checkout"},
+		}
+		registered := map[string][]Object{"local": {{"providerId": "codex-app", "id": "project", "nativeCreateId": "project", "root": "/checkout", "name": "Example"}}}
+		choices := s.projectChoices(nil, registered, s.sidebarProjectOrder())
+		if len(choices) != 2 {
+			t.Fatalf("expected one choice on each device, got %d", len(choices))
+		}
+		for _, c := range choices {
+			if c.Target == "local" && (c.Path != "/checkout" || c.Title != "Example" || c.Count != 3 || len(c.Directories) != 2 || c.multiRoot || c.nativeIDs["/checkout"]["codex-app"] != "project") {
+				t.Fatalf("unexpected local checkout or native assignment: %+v", c)
+			}
+		}
+		return core.View{}
+	})
+}
+
+func TestNativeProjectChoicesKeepAssignmentAndRoots(t *testing.T) {
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s := sidebarInteractionFixture(cx)
+		for _, agent := range s.workspaces["local"].providers {
+			if str(agent, "id") == "codex-app" {
+				object(agent["capabilities"])["projectCreate"] = true
+			}
+		}
+		pr := Object{"id": "game", "name": "Game", "root": "/game", "roots": []string{"/game", "/assets"}}
+		ss := Object{"id": "one", "deviceId": "local", "providerId": "codex-app", "cwd": "/game", "projectAssigned": true, "project": pr}
+		other := copyObject(ss)
+		other["id"] = "two"
+		other["project"] = Object{"id": "review", "name": "Review", "roots": []string{"/game", "/docs"}}
+		s.sessions = []Object{ss, other}
+		scoped := s.projectChoices(&directoryRow{Target: "local", Provider: "codex-app", Project: sessionProjectKey(ss)}, nil, nil)
+		if len(scoped) != 1 || scoped[0].Project != sessionProjectKey(ss) || scoped[0].Path != "/game" || len(scoped[0].Directories) != 2 {
+			t.Fatal("expected a single multi-root project", scoped)
+		}
+		choices := s.projectChoices(nil, nil, nil)
+		if len(choices) != 2 || choices[0].ID == choices[1].ID {
+			t.Fatal("distinct native projects sharing a directory must have separate rows", choices)
+		}
+		loc := scoped[0]
+		native := loc.nativeIDs[projectPath(loc.Path)]
+		d := s.newProjectDraft(projectLocation{Target: loc.Target, Provider: "pi", Title: loc.Title, Path: loc.Path, NativeProjects: native}, "/game", "/assets")
+		s.selected = d
+		draft := s.projectDraft(d)
+		if draft.nativeProjectID() != "" {
+			t.Fatal("Pi received a Codex project ID")
+		}
+		s.selectProjectAgent(draft, "codex-app")
+		if draft.nativeProjectID() != "game" || sessionProjectKey(s.selected) != sessionProjectKey(ss) {
+			t.Fatal("switching to the owner lost the native project")
+		}
+
 		return core.View{}
 	})
 }
@@ -203,7 +268,7 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 		app.RightClick("id:" + project.ID)
 		app.Press("id:project-create-action")
 	}
-	remoteProject := "id:" + projectChoiceID(projectLocation{Target: "remote", Provider: "pi", Path: `C:\work\reign`})
+	remoteProject := "id:" + (deviceProjectKey{"remote", sessionProjectKey(s.sessions[1])}).rowID()
 	app.WaitFor(remoteProject, time.Second)
 	if app.Find("id:dialog-create").Props.Label != "新建会话" || app.Find("id:project-search").Style.BorderWidth != 0 || app.Exists("id:dialog-create >> role:header") {
 		t.Fatal("project picker should open with a borderless search and an accessible dialog name")
@@ -214,8 +279,8 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 		t.Fatal("project row should contain the project name and a single metadata row")
 	}
 	metadata := row.Children[1].Children
-	if len(metadata) != 3 || metadata[1].Text != `Linux Studio · C:\work\reign` || metadata[2].Kind != metadata[0].Kind {
-		t.Fatal("the host and path should share a caption between the device and Agent icons")
+	if len(metadata) != 2 || metadata[1].Text != `Linux Studio · C:\work\reign` {
+		t.Fatal("expected only the device icon and the device/path caption")
 	}
 	if app.Exists("id:dialog-create-close") || globalBounds(app.Find("id:project-search-icon")).Origin.X != globalBounds(row.Children[0]).Origin.X {
 		t.Fatal("the picker should start at the project list inset and omit the close button")
@@ -249,14 +314,16 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 	app.Press("id:" + sessionFilterID("agent", "pi"))
 	leaveFilterDimension(app, "agent")
 	closeSectionFilters(app)
-	if app.Exists("id:"+projectChoiceID(projectLocation{Target: "local", Provider: "pi", Path: "/local/reign"})) || s.filters.count() != 0 {
+	if app.Exists("id:"+(deviceProjectKey{"local", sessionProjectKey(s.sessions[0])}).rowID()) || s.filters.count() != 0 {
 		t.Fatal("creation did not independently filter the device and Agent")
 	}
 	app.Type("id:project-search", "no-matching-project")
 	app.WaitUntil(time.Second, func() bool { return !app.Exists(remoteProject) })
+	assertSearchMessageCentered(t, app, "project-search-results", "没有匹配的项目")
+	app.Screenshot("project-search-empty-dark")
 	app.Press("id:project-search-clear")
 	app.WaitFor(remoteProject, time.Second)
-	if app.Exists("id:project-search-clear") || app.Exists("id:"+projectChoiceID(projectLocation{Target: "local", Provider: "pi", Path: "/local/reign"})) {
+	if app.Exists("id:project-search-clear") || app.Exists("id:"+(deviceProjectKey{"local", sessionProjectKey(s.sessions[0])}).rowID()) {
 		t.Fatal("clearing project search should retain the active filters")
 	}
 	app.Type("id:project-search", "REIGN")
@@ -267,10 +334,20 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 		t.Fatal("project selection must only open a draft")
 	}
 	app.Type("id:chat-input", "first message")
+	app.Press("id:model-selector")
+	if !app.Find("id:project-agent-pi").Props.Selected {
+		t.Fatal("the Agent filter did not set the initial draft Agent")
+	}
+	app.Press("id:project-agent-codex-app")
+	app.Key("Escape")
+	if len(f.writes) != 0 || app.Find("id:chat-input").Text != "first message" {
+		t.Fatal("switching Agents changed the draft or issued a host create")
+	}
+
 	app.Press("id:send-message")
 	app.WaitUntil(time.Second, func() bool { return len(f.writes) > 0 })
 	w := <-f.writes
-	if w.target != "remote" || str(w.request, "provider") != "pi" || str(object(w.request["options"]), "cwd") != `C:\work\reign` {
+	if w.target != "remote" || str(w.request, "provider") != "codex-app" || str(object(w.request["options"]), "cwd") != `C:\work\reign` {
 		t.Fatal("creation used another device's Agent/path", w.target, w.request)
 	}
 	app.Post(func() { s.send("send") })
@@ -334,16 +411,16 @@ func TestProjectCreateTouchAndOfflineScope(t *testing.T) {
 		s.devices[1]["connected"] = true
 		s.openSessionCreation(nil)
 	})
-	loc := projectLocation{Target: "remote", Provider: "pi", Path: "/srv/reign"}
-	localProject := "id:" + projectChoiceID(projectLocation{Target: "local", Provider: "codex-app", Path: str(s.sessions[0], "cwd")})
+	remoteID := (deviceProjectKey{"remote", sessionProjectKey(s.sessions[1])}).rowID()
+	localProject := "id:" + (deviceProjectKey{"local", sessionProjectKey(s.sessions[0])}).rowID()
 	app.WaitFor(localProject, time.Second)
 	longPath := app.Find(localProject).Children[1].Children[1]
 	if longPath.Text != "本机 · "+str(s.sessions[0], "cwd") || globalBounds(longPath).Size.Height <= longPath.TextStyle.LineHeight {
 		t.Fatal("the full project path should wrap on a narrow screen")
 	}
 	app.ScrollTo("id:project-choices", core.Point{})
-	app.WaitFor("id:"+projectChoiceID(loc), time.Second)
-	app.LongPress("id:" + projectChoiceID(loc))
+	app.WaitFor("id:"+remoteID, time.Second)
+	app.LongPress("id:" + remoteID)
 	app.WaitFor("id:project-info-device >> text:Linux Studio", time.Second)
 	app.Find(`id:group-info-card >> text:"/srv/reign"`)
 	if app.Exists("id:create-session-confirm-loading") {

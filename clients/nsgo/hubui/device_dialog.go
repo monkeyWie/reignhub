@@ -35,8 +35,10 @@ func (s *State) deviceDialog(cx *core.Scope, id string, d ui.Dialog, close func(
 		StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{s.hostGlyph(cx, id, 22)}}
 	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
 		icon, core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 3}, Children: []core.Node{title, status}},
-		dialogCloseButton(cx, d.TestID+"-close", close),
 	}}
+	if !ui.Touch(cx) {
+		header.Children = append(header.Children, dialogCloseButton(cx, d.TestID+"-close", close))
+	}
 
 	row := func(v core.View) core.View {
 		v.Style.JustifyContent = core.JustifyStart
@@ -67,13 +69,20 @@ func (s *State) deviceDialog(cx *core.Scope, id string, d ui.Dialog, close func(
 	remove.Disabled = disconnecting
 	remove.StyleFunc = func() core.Style { return pressStyle(cx).Merge(core.Style{Color: ui.ColorsOf(cx).Now().Danger}) }
 	line := core.View{Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(4, 12)}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }}
+	relay := s.routeModeSwitch(cx, id, nil)
 	d.LabelFunc = name
 	d.Style.Width = core.Pt(368)
-	d.Children = []core.Node{core.View{Style: core.Style{Gap: 2}, Children: []core.Node{details, action, line, remove}},
+	d.Children = []core.Node{core.View{Style: core.Style{Gap: 2}, Children: []core.Node{details, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{label(cx, relay.Label, 13, false), spacer(), relay}}, action, row(s.deviceCacheButton(cx, id)), line, remove}},
 		core.Show{When: func() bool { s.read(); return s.error != "" }, Then: func(cx *core.Scope) core.Node {
 			return dynamicText(cx, func() string { s.read(); return s.error }, 12, false)
 		}}}
 	return modalWithHeader(cx, d, header)
+}
+
+func (s *State) deviceCacheButton(cx *core.Scope, id string) core.View {
+	return button(cx, "device-manage-cache", locales.ManageCache(cx), lucide.HardDrive, "ghost", func() {
+		s.dialog.Set("clear-cache:" + id)
+	}).(core.View)
 }
 
 // Device actions can also be reached from the workspace overview.
@@ -88,17 +97,24 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 	l := locales.For(cx)
 	d.Label = l.RemoteAccess()
 	d.Style.Width = core.Pt(620)
-	header := dialogHeader(cx, "dialog-devices-close", d.Label, close)
+	var headerActions []core.Node
 	var sections []core.Node
 	if s.api.CanHost() {
 		sections = append(sections, s.devicePairingSection(cx), sectionDivider(cx))
 	}
 
-	actions := []core.Node{label(cx, l.ControlList(), 16, false), spacer()}
+	var actions []core.Node
 	if isMobile(cx) {
 		actions = append(actions, sidebarIconButton(cx, "scan-qr", l.ScanDeviceCode(), lucide.ScanLine, func() { s.scanned = nil; s.openDeviceAction("scan") }))
 	}
 	actions = append(actions, sidebarIconButton(cx, "connect-device", l.AddDevice(), lucide.Plus, func() { s.scanned = nil; s.openDeviceAction("connect") }))
+	var listHeader []core.Node
+	if ui.Touch(cx) && !s.api.CanHost() {
+		headerActions = actions
+	} else {
+		listHeader = []core.Node{row(append([]core.Node{label(cx, l.ControlList(), 16, false), spacer()}, actions...)...)}
+	}
+	header := dialogHeader(cx, "dialog-devices-close", d.Label, close, headerActions...)
 	remotes := core.NewMemoFunc(cx, func() []Object {
 		s.read()
 		var devices []Object
@@ -109,8 +125,7 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 		}
 		return devices
 	}, nil)
-	sections = append(sections, core.View{TestID: "device-control-list", Style: core.Style{Gap: 2, MinHeight: core.Pt(84)}, Children: []core.Node{
-		row(actions...),
+	sections = append(sections, core.View{TestID: "device-control-list", Style: core.Style{Gap: 2, MinWidth: core.Pt(0)}, Children: append(listHeader,
 		core.Show{When: func() bool { return len(remotes.Get()) == 0 }, Then: func(cx *core.Scope) core.Node { return label(cx, l.NoDevices(), 13, true) }},
 		core.Each(remotes.Get, func(d Object) string { return str(d, "id") }, func(cx *core.Scope, d func() Object, _ func() int) core.Node {
 			id := str(d(), "id")
@@ -127,7 +142,7 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 				}}, s.connectionIndicator(cx, func() string { return id }, "sidebar-"),
 			}}
 		}),
-	}})
+	)})
 	body := core.View{Style: core.Style{Gap: 16, MinWidth: core.Pt(0)}, Children: sections}
 	d.Children = []core.Node{body}
 	if !ui.Touch(cx) {

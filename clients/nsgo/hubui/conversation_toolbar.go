@@ -64,8 +64,7 @@ func (s *State) compactConversationActions(cx *core.Scope, open *core.Signal[boo
 	if !isWeb() {
 		items = append(items, compactActionRow(cx, "ports", l.Ports(), lucide.Cable, func() { s.dialog.Set("ports") }, nil))
 	}
-	items = append(items, compactActionRow(cx, "downloads", l.Downloads(), lucide.Download, func() { s.dialog.Set("downloads") }, nil),
-		compactActionRow(cx, "attachment-cache", l.ManageAttachmentCache(), lucide.HardDrive, func() { s.dialog.Set("clear-cache") }, nil))
+	items = append(items, compactActionRow(cx, "downloads", l.Downloads(), lucide.Download, func() { s.dialog.Set("downloads") }, nil))
 	return core.View{Ref: s.downloadTarget(cx), Children: []core.Node{base.Menu{
 		TestID: "conversation-more", Label: l.MoreConversationActions(), Open: open.Get,
 		OnOpenChange: func(value bool, _ base.Reason) { open.Set(value) },
@@ -86,14 +85,11 @@ func (s *State) compactConversationActions(cx *core.Scope, open *core.Signal[boo
 }
 
 func (s *State) conversationToolbar(cx *core.Scope) core.Node {
-	cache := contextualIconButton(cx, "attachment-cache", locales.For(cx).ManageAttachmentCache(), lucide.HardDrive, func() { s.dialog.Set("clear-cache") })
-	cache.Desktop.WindowDrag = core.WindowDragOff
-	cache.Style.Width = core.Pt(32)
 	return core.View{TestID: "conversation-header", Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Height: core.Pct(100)}),
 		Children: []core.Node{
 			core.View{TestID: "conversation-title-control", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{MaxWidth: core.Pt(360), MinWidth: core.Pt(0), FlexShrink: 1}, Children: []core.Node{s.conversationDetails(cx)}},
 			spacer(),
-			core.View{TestID: "conversation-toolbar-actions", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: 0}, Children: []core.Node{s.conversationConnectionIndicator(cx), s.terminalButton(cx), cache}},
+			core.View{TestID: "conversation-toolbar-actions", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: 0}, Children: []core.Node{s.conversationConnectionIndicator(cx), s.terminalButton(cx)}},
 		},
 	}
 }

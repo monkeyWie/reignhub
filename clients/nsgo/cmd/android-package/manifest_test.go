@@ -23,6 +23,9 @@ func TestSDKManifestRetainsServiceAndSigningApplicationIdentity(t *testing.T) {
 			t.Fatalf("missing SDK manifest field %s", required)
 		}
 	}
+	if !strings.Contains(text, `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"`) {
+		t.Fatal("opening a downloaded APK requires the installation source declaration")
+	}
 	if strings.Count(text, `android:name="android.permission.POST_NOTIFICATIONS"`) != 1 {
 		t.Fatal("duplicated notification permission")
 	}

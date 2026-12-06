@@ -62,7 +62,7 @@ func TestDeviceListShowsServerPresenceWithoutConnecting(t *testing.T) {
 	app.WaitFor("text:请在被控电脑的 ReignHub 中允许此次连接", time.Second)
 	f.finish <- errors.New("被控设备离线")
 	app.WaitFor("text:被控电脑不在线", time.Second)
-	app.Press("id:dialog-connection-status-close")
+	app.Back()
 	if !app.Exists("id:session-sidebar") || f.calls.Load() != 1 {
 		t.Fatal("failed connection discarded cached page or retried")
 	}
@@ -120,7 +120,7 @@ func TestOfflineDeviceOpensCacheAndConnectsOnceWhenPresenceReturns(t *testing.T)
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("text:离线", time.Second)
-	app.Press("id:dialog-devices-close")
+	app.Back()
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)
 	app.Press(sessionSelector("demo-device", "codex-app", "demo-chat"))
 	app.WaitFor("text:本地保存的完整消息", time.Second)
@@ -276,12 +276,70 @@ func checkPairedDeviceMenu(t *testing.T, phone bool) {
 	}
 	app.Press("id:device-details")
 	app.WaitFor("id:dialog-connection-status", time.Second)
-	app.Press("id:dialog-connection-status-close")
+	if phone {
+		app.Back()
+	} else {
+		app.Press("id:dialog-connection-status-close")
+	}
 	app.Press("id:device-fixture-host")
 	app.Press("id:forget-device")
 	app.WaitFor("id:confirm-forget", time.Second)
 	app.Press("id:dialog-cancel")
 	if len(s.devices) != 1 {
 		t.Fatal("cancelling removal forgot the device")
+	}
+}
+
+type cacheScopeAPI struct {
+	*demoAPI
+	cleared chan string
+}
+
+func (f *cacheScopeAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.assetCache.clear" {
+		f.cleared <- target
+		return nil, nil
+	}
+	return f.demoAPI.Call(ctx, method, p, target, r)
+}
+
+func TestManageCacheScopes(t *testing.T) {
+	var s *State
+	api := &cacheScopeAPI{newDemoAPI(), make(chan string, 3)}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.api = api
+		s.devices = []Object{{"id": "offline-mac", "name": "Studio", "connected": false}}
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1000, 760), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	app.Press("id:remote-devices")
+	for _, device := range []string{"offline-mac", "local"} {
+		app.Press("id:device-" + device)
+		app.Press("id:device-manage-cache")
+		if device == "offline-mac" {
+			app.Find("text:清除「Studio」的缓存？")
+			app.Press("id:dialog-cancel")
+			if len(api.cleared) != 0 {
+				t.Fatal("cancel cleared the cache")
+			}
+			app.Press("id:device-manage-cache")
+		}
+		app.Press("id:confirm-clear-cache")
+		app.WaitFor("id:device-manage-cache", time.Second)
+		if len(api.cleared) != 1 || <-api.cleared != device {
+			t.Fatalf("cache clear did not target %s", device)
+		}
+		app.Back()
+		app.WaitFor("id:dialog-devices", time.Second)
+	}
+	app.Back()
+	app.Post(func() { s.cx.Post(func() { s.openSettings("general") }) })
+	app.WaitFor("id:settings-clear-cache", time.Second)
+	app.Press("id:settings-clear-cache")
+	app.Find("text:清除所有设备的缓存？")
+	app.Press("id:confirm-clear-cache")
+	app.WaitFor("id:settings-clear-cache", time.Second)
+	if len(api.cleared) != 1 || <-api.cleared != "" {
+		t.Fatal("global cache management did not clear all partitions")
 	}
 }

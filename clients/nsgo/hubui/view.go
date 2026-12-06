@@ -48,6 +48,18 @@ func label(cx *core.Scope, value string, size core.Points, muted bool) core.Text
 		return core.Style{Color: c}
 	}}
 }
+
+// Center feedback in the result viewport while keeping the search field available.
+func emptySearchResults(cx *core.Scope, id, message string) core.View {
+	text := label(cx, message, 13, true)
+	text.Style.TextAlign = core.TextAlignCenter
+	text.Style.MaxWidth = core.Pct(100)
+	text.Role = core.RoleStatus
+	return core.View{TestID: id, Style: fill.Merge(core.Style{
+		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.Symmetric(6, 12),
+	}), Children: []core.Node{text}}
+}
+
 func singleLine(cx *core.Scope, value func() string, size core.Points, muted bool) core.Text {
 	t := dynamicText(cx, value, size, muted)
 	t.MaxLines = 1
@@ -237,6 +249,7 @@ func (s *State) workspaceView(cx *core.Scope) core.Node {
 			return s.errorOverlay(cx, false)
 		}},
 		s.noticeOverlay(cx),
+		s.exitHintOverlay(cx),
 		core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
 		s.hostAuthorizationLayer(),
 	}})

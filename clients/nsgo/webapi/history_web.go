@@ -35,7 +35,14 @@ func (s *Store) transaction(ctx context.Context, tables []any, mode string, issu
 	s.mu.Unlock()
 	done := make(chan error, 1)
 	complete := js.FuncOf(func(js.Value, []js.Value) any { done <- nil; return nil })
-	aborted := js.FuncOf(func(js.Value, []js.Value) any { done <- errors.New("IndexedDB transaction aborted"); return nil })
+	aborted := js.FuncOf(func(js.Value, []js.Value) any {
+		if cause := tx.Get("error"); cause.Truthy() && cause.Get("name").String() == "QuotaExceededError" {
+			done <- errDownloadQuota
+		} else {
+			done <- errors.New("IndexedDB transaction aborted")
+		}
+		return nil
+	})
 	tx.Set("oncomplete", complete)
 	tx.Set("onabort", aborted)
 	cleanup := issue(tx)
