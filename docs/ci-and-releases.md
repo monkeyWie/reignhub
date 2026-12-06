@@ -67,4 +67,4 @@ git push origin v0.1.0
 
 可选地为实际部署的 Worker 设置 `GITHUB_RELEASE_TOKEN` secret，提高 GitHub API 配额；公开仓库读取无需 token。token 仅在 Worker 使用，不进入浏览器或响应。下载目录仅在官网部署中启用，开源自部署不包含官网路由或下载缓存运行代码。
 
-桌面安装包使用 NSGo 官方 `build.installers: true` 生成。Linux 构建环境安装 NSIS，确保 Windows 的安装 EXE 实际生成；缺失任何安装包都会阻止发版。CI 会挂载 DMG 验证应用和签名、检查 NSIS 内的程序，以及验证 DEB 的架构、GTK 依赖、桌面入口、Arch 包和 AppImage 标识。
+桌面安装包使用 NSGo 的 `build.installers: true` 生成。CI 挂载 DMG 验证应用和签名，并使用对应 NSGo 版本的安装包读取器验证 Windows 安装程序、内置应用和卸载程序的架构。Linux 检查覆盖 DEB 架构、GTK 依赖、桌面入口、Arch 包和 AppImage 标识。缺失任何安装包都会阻止发布。

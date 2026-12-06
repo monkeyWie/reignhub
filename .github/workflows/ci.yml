@@ -139,11 +139,6 @@ jobs:
             go.sum
             clients/nsgo/go.sum
             scripts/build.sh
-      - name: Install native installer tools
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y nsis p7zip-full
       - name: Build native clients
         run: ./scripts/build.sh "$TARGETS" -version "$VERSION" -build-number "$BUILD_NUMBER"
       - name: Package public assets and checksums

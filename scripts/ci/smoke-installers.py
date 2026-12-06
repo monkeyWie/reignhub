@@ -33,9 +33,9 @@ def validate(directory, version, targets):
                 finally:
                     subprocess.run(['hdiutil', 'detach', str(mount)], check=True)
         elif target.startswith('windows_'):
-            listing = output('7z', 'l', str(stem) + '-setup.exe')
-            assert 'type = nsis' in listing.lower(), 'Expected an NSIS setup executable'
-            assert 'ReignHub.exe' in listing, 'Installer is missing ReignHub.exe'
+            script = Path(__file__).resolve().with_name('check-windows-installer.go')
+            subprocess.run(['go', 'run', script, target, str(stem.resolve()) + '-setup.exe'],
+                           cwd=script.parents[2] / 'clients/nsgo', check=True)
         elif target.startswith('linux_'):
             deb = str(stem) + '.deb'
             arch = 'amd64' if target.endswith('x64') else 'arm64'
