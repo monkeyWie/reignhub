@@ -5,13 +5,12 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestCopyFeedbackTimerStopsWithWorkspace(t *testing.T) {
 	var s *State
 	var mounted *core.Signal[bool]
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		mounted = core.NewSignal(cx, true)
 		return core.Show{When: mounted.Get, Then: func(cx *core.Scope) core.Node {
 			s = newState(cx, newDemoAPI())

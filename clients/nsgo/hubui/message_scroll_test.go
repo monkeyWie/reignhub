@@ -129,7 +129,7 @@ func TestLatestScrollRecoversClippedViewport(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("injects native scroll reports using the test renderer")
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.width.Set(1100)
 		s.target, s.selected = "fixture", Object{"id": "fixture", "providerId": "fixture"}
@@ -167,7 +167,7 @@ func TestHistoryScrollCorrectsRepeatedOvershootOnce(t *testing.T) {
 		}
 		return Object{"turns": []Object{{"id": "t", "items": items}}}
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.width.Set(1100)
 		s.target, s.selected = "fixture", Object{"id": "fixture", "providerId": "fixture"}

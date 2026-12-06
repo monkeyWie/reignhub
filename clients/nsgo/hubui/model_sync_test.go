@@ -14,7 +14,7 @@ import (
 
 func TestComposerFollowsExternalModelWithoutDiscardingLocalChoice(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.models = []Object{{"id": "model-a", "name": "Model A"}, {"id": "model-b", "name": "Model B"}, {"id": "model-c", "name": "Model C"}}
 		s.setTranscript(Object{"session": Object{"id": str(s.selected, "id"), "providerId": str(s.selected, "providerId"), "model": "model-a"}})
@@ -50,7 +50,7 @@ func TestComposerModelDraftRestorationOrder(t *testing.T) {
 				store := &draftMemory{values: map[string]json.RawMessage{}}
 				api := &persistentDemo{newDemoAPI(), store}
 				var s *State
-				app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				app := startRenderedView(t, func(cx *core.Scope) core.Node {
 					s = workspaceLayoutFixture(cx)
 					s.api = api
 					s.draftWriter = newDraftWriter(s.ctx, api, func(error) {})

@@ -78,7 +78,7 @@ func TestSettingsNarrowNavigationAndSearch(t *testing.T) {
 }
 func TestAppearancePreferencesPersist(t *testing.T) {
 	var state *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		state = newState(cx, newDemoAPI())
 		state.loadAppearance()
 		return button(cx, "save-preferences", "设置外观", nil, "ghost", func() {

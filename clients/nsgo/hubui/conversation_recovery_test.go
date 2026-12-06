@@ -17,7 +17,7 @@ import (
 func conversationFixture(t *testing.T, api API, width core.Points, transcript Object, connected bool) (*nsgotest.App, *State) {
 	t.Helper()
 	var state *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		state = newState(cx, api)
 		state.width.Set(width)
@@ -400,7 +400,7 @@ func TestWorkspaceKeyboardKeepsMessagesAboveComposer(t *testing.T) {
 		options = []nsgotest.Option{nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, SafeArea: core.Edges{Top: 24, Bottom: 20}})}
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.setTranscript(Object{"turns": []Object{{"id": "ime", "status": "completed", "items": []Object{{"id": "last", "role": "assistant", "text": strings.Repeat("A line of the reply.\n\n", 80) + "Last line."}}}}})
 		return s.workspaceView(cx)

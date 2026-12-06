@@ -75,7 +75,7 @@ func questionUIFixtureEnv(t *testing.T, width core.Points, env core.Environment,
 		{"id": "question", "sessionId": "demo-chat", "allowSkip": optional, "questions": questions},
 		{"id": "foreign", "sessionId": "unopened-session", "questions": []Object{{"id": "other", "question": "Must not show"}}},
 	}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		// Test the real session subscription and decisions with an isolated
 		// directory. OS window occlusion must not suspend this form fixture.
 		s := newState(cx, f)
@@ -270,7 +270,7 @@ func testPhoneQuestionAtKeyboard(t *testing.T, preceding string, screenshot bool
 	}
 	page := Object{"turns": []Object{{"id": "turn", "status": "completed", "items": items}}}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.width.Set(390)
 		s.target, s.selected = "demo-device", Object{"id": "demo-chat", "providerId": "codex-app", "title": "消息"}

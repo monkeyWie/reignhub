@@ -121,7 +121,7 @@ func TestAutomaticConnectionErrorsUseStatusInsteadOfOverlay(t *testing.T) {
 	failed := make(chan struct{})
 	f := &connectionFixture{demoAPI: newDemoAPI(), firstWatchFailure: failed}
 	// Keep automatic retry disabled so the failure remains inspectable.
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	openDemoChat(t, app)
 	app.Type("id:chat-input", "保留草稿")
 	f.broken.Store(true)
@@ -160,7 +160,7 @@ func TestMobileBackgroundRetainsWatchAndForegroundRecoversDisconnect(t *testing.
 	f.blockWatch.Store(true)
 	f.autoReconnect.Store(true)
 	env := core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(env))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(env))
 	openDemoChat(t, app)
 	app.WaitUntil(time.Second, func() bool { return f.watchStarts.Load() > 0 })
 	app.Type("id:chat-input", "后台前的草稿")
@@ -210,7 +210,7 @@ func TestBackgroundDisconnectRecoversWithoutForeground(t *testing.T) {
 func TestOperationErrorDetailsDoNotRepeatSummary(t *testing.T) {
 	for _, raw := range []string{"文件类型不支持", "请求超时或取消；操作结果可能尚未返回，请刷新后再决定是否重试: context deadline exceeded"} {
 		t.Run(raw, func(t *testing.T) {
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node { s := newState(cx, newDemoAPI()); s.error = raw; return s.errorCard(cx) }, nsgotest.Size(390, 400))
+			app := startRenderedView(t, func(cx *core.Scope) core.Node { s := newState(cx, newDemoAPI()); s.error = raw; return s.errorCard(cx) }, nsgotest.Size(390, 400))
 			if raw == "文件类型不支持" {
 				if app.Exists("id:session-error-details") {
 					t.Fatal("identical error has redundant details")

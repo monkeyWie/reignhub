@@ -85,7 +85,7 @@ func (*foldedHistoryAPI) ApplyHistory(context.Context, persistence.Session, pers
 
 func startFoldedHistory(t *testing.T, api *foldedHistoryAPI) (*nsgotest.App, *State) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, api)
 		s.width.Set(1100)
 		s.target, s.selected = "fixture", Object{"id": "example", "providerId": "fixture"}
@@ -200,7 +200,7 @@ func TestHistoryScrollRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, &scrollingHistoryAPI{newDemoAPI(), dao})
 		s.width.Set(1100)
 		s.target, s.selected = key.Env, Object{"id": key.ID, "providerId": key.Provider}
@@ -347,7 +347,7 @@ func TestHistoryScrollAcrossHiddenPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, &scrollingHistoryAPI{newDemoAPI(), dao})
 		s.width.Set(1100)
 		s.target, s.selected = key.Env, Object{"id": key.ID, "providerId": key.Provider}

@@ -32,7 +32,7 @@ func (a *focusDraftAPI) Call(ctx context.Context, method string, params Object, 
 func composerFocusFixture(t *testing.T, release <-chan struct{}) (*nsgotest.App, *State) {
 	t.Helper()
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		if release != nil {
 			s.api = &focusDraftAPI{s.api, release}

@@ -3,7 +3,6 @@ package hubui
 import (
 	"fmt"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 	"strings"
 	"testing"
 )
@@ -214,7 +213,7 @@ func TestProjectGroupingCombinesWorktreesAndKeepsExecutionDirectories(t *testing
 		t.Fatal("changed a session's execution directory")
 	}
 	var state *State
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		state = newState(cx, newDemoAPI())
 		state.sessions = sessions
 		state.target = "device"

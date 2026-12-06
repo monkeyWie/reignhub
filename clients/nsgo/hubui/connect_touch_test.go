@@ -32,7 +32,7 @@ func testTouchConnectionButtons(t *testing.T, height, keyboard core.Points) {
 	t.Helper()
 	f := &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 2), finish: make(chan error, 1)}
 	var scope *core.Scope
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		scope = cx
 		return RootWithAPI(cx, f, true)
 	}, nsgotest.Size(390, height), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))

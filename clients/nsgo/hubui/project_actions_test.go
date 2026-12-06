@@ -14,7 +14,7 @@ import (
 func TestCollapsedGroupsCarryUnreadToVisibleParent(t *testing.T) {
 	var s *State
 	var groups []directoryRow
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.grouping = groupAgent
 		s.sessions[0]["status"] = "idle"
@@ -66,7 +66,7 @@ func TestCollapsedGroupsCarryUnreadToVisibleParent(t *testing.T) {
 }
 
 func TestCollapsedUnreadRespectsFiltersAndGrouping(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		s.sessions[0]["status"] = "idle"
 		s.unreadSessions[activityIdentity(s.sessions[0])] = true
@@ -119,7 +119,7 @@ func (f *projectCreationAPI) Call(ctx context.Context, method string, p Object, 
 }
 
 func TestProjectChoicesFollowSidebarOrder(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		s.sessions = []Object{
 			{"id": "a", "deviceId": "local", "providerId": "pi", "cwd": "/local/alpha", "createdAt": 60},
@@ -162,7 +162,7 @@ func TestProjectChoicesFollowSidebarOrder(t *testing.T) {
 }
 
 func TestProjectPickerMergesCheckoutsPerDevice(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		s.sessions = []Object{
 			{"id": "one", "deviceId": "local", "providerId": "pi", "projectKey": "git:example", "cwd": "/repo", "recencyAt": 10},
@@ -185,7 +185,7 @@ func TestProjectPickerMergesCheckoutsPerDevice(t *testing.T) {
 }
 
 func TestNativeProjectChoicesKeepAssignmentAndRoots(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		for _, agent := range s.workspaces["local"].providers {
 			if str(agent, "id") == "codex-app" {
@@ -227,7 +227,7 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 	var s *State
 	var project directoryRow
 	f := &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 4)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = f
 		s.grouping = groupProject
@@ -383,7 +383,7 @@ func TestProjectCreateTouchAndOfflineScope(t *testing.T) {
 	}
 	var s *State
 	var project directoryRow
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.grouping = groupAgent
 		for _, r := range s.directoryRows().browse {
@@ -464,7 +464,7 @@ func (f *folderPickerAPI) Call(ctx context.Context, method string, p Object, tar
 
 func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
 	f := &folderPickerAPI{projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 1)}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		object(s.workspaces["remote"].providers[1]["capabilities"])["directoryBrowse"] = true
 		s.api = f

@@ -11,7 +11,7 @@ import (
 func TestSessionActivityIndicatorsAndCompletion(t *testing.T) {
 	var s *State
 	var running Object
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.sessions[1]["status"] = "idle"
 		running = copyObject(s.sessions[0])
@@ -148,7 +148,7 @@ func TestSessionActivityIndicatorsAndCompletion(t *testing.T) {
 }
 
 func TestCompletionIgnoresFailureOfflineAndInitialHistory(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		ss := copyObject(s.sessions[0])
 		ss["id"] = "previously-unseen"

@@ -57,7 +57,7 @@ func TestMessageNavigationJumpAfterNewTurnAndApproval(t *testing.T) {
 		}})
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.applyColors()
 		s.width.Set(1100)
@@ -95,7 +95,7 @@ func testMessageNavigationPreviewAndWave(t *testing.T, dark bool) {
 			Message{ID: fmt.Sprintf("u%d", i), Turn: fmt.Sprint(i), Role: "user", Text: fmt.Sprintf("Instruction %d: ", i) + strings.Repeat("A long instruction. ", 20)},
 			Message{ID: fmt.Sprintf("a%d", i), Turn: fmt.Sprint(i), Role: "assistant", Text: "Agent reply begins here. " + strings.Repeat("Long content to truncate. ", 1000)})
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		owner = cx
 		s := &State{cx: cx}
 		s.applyColors()

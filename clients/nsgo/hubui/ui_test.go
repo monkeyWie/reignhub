@@ -10,9 +10,31 @@ import (
 )
 
 func TestMain(m *testing.M) { nsgotest.Main(m) }
+
+// Rendered fixtures belong to the full local suite. State and protocol tests
+// in this package run in both modes.
+func startRenderedView(t testing.TB, view func(*core.Scope) core.Node, opts ...nsgotest.Option) *nsgotest.App {
+	t.Helper()
+	requireRenderedTest(t)
+	return nsgotest.Start(t, view, opts...)
+}
+
+func startRenderedApp(t testing.TB, app func(*core.Scope), opts ...nsgotest.Option) *nsgotest.App {
+	t.Helper()
+	requireRenderedTest(t)
+	return nsgotest.StartApp(t, app, opts...)
+}
+
+func requireRenderedTest(t testing.TB) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("rendered UI is covered by the full local suite")
+	}
+}
+
 func startDemo(t *testing.T, w, h core.Points) *nsgotest.App {
 	t.Helper()
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, &localDemo{newDemoAPI()}, true) }, nsgotest.Size(w, h), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, &localDemo{newDemoAPI()}, true) }, nsgotest.Size(w, h), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	showSessionDirectory(t, app)
 	return app
 }
@@ -148,7 +170,7 @@ func TestDeviceCopyFeedback(t *testing.T) {
 }
 
 func TestLiveStatusAndEditorStability(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, newDemoAPI())
 		s.devices = []Object{{"id": "fixture", "connected": true}}

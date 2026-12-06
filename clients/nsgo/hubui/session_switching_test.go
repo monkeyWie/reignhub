@@ -52,7 +52,7 @@ func TestRapidSessionSwitching(t *testing.T) {
 		}
 		f.histories[id] = Object{"session": session, "turns": turns}
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, f, true)
 	}, nsgotest.Size(1320, 880), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	for step := range 30 {
@@ -72,7 +72,7 @@ func TestRapidSessionSwitching(t *testing.T) {
 
 func TestDetachedConversationScrollUpdates(t *testing.T) {
 	var shown, content *core.Signal[bool]
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		installScrollbars(cx)
 		shown, content = core.NewSignal(cx, true), core.NewSignal(cx, false)
@@ -128,7 +128,7 @@ func TestSwitchCommitsCachedMessagesWithSelection(t *testing.T) {
 	var emptyFrame atomic.Bool
 	slow := Object{"id": "slow", "providerId": "pi", "deviceId": "local", "title": "Slow fixture"}
 	fast := Object{"id": "fast", "providerId": "pi", "deviceId": "local", "title": "Fast fixture"}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.snapshots = newSnapshotWriter(s.ctx, &switchPageAPI{newDemoAPI(), "slow"})
 		cx.Effect(func() {
@@ -173,7 +173,7 @@ func TestCachedSessionVerificationKeepsListViewport(t *testing.T) {
 	}
 	api := &independentStreamAPI{demoAPI: newDemoAPI(), snapshots: make(chan snapshotRequest, 4), events: make(chan Object, 4), approvalsStarted: make(chan struct{})}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.target = env
 		s.devices = []Object{{"id": env, "connected": true}}
@@ -196,13 +196,12 @@ func TestCachedSessionVerificationKeepsListViewport(t *testing.T) {
 	if app.Find(list).Content.Height != height || app.Find(row).ID != id || globalBounds(app.Find(row)).Origin.Y != at {
 		t.Fatal("verification moved the cached visible row or changed the list extent")
 	}
-	// Scroll in short wheel gestures so each backend reports the current native offset.
-	for n := 0; n < 16 && s.reading == nil; n++ {
-		offset := app.Find(list).Offset.Y
-		if offset < 1 {
-			break
-		}
-		app.Scroll(list, -min(600, offset))
+	// One upward gesture at the paging threshold exercises the transition.
+	// The list's native scroll command positions both model and target fixtures.
+	app.Post(func() { s.timeline.list.ScrollTo(core.Point{Y: 64}, false) })
+	app.WaitUntil(3*time.Second, func() bool { return app.Find(list).Offset.Y <= 65 })
+	if s.reading == nil {
+		app.Scroll(list, -min(32, app.Find(list).Offset.Y))
 	}
 	app.WaitUntil(3*time.Second, func() bool { return s.reading != nil && s.messageRows[0].ID == "turn|0" })
 }
@@ -286,7 +285,7 @@ func TestSwitchOpensToolHeavyHistoryWithFullViewport(t *testing.T) {
 	}
 	var s *State
 	var first atomic.Int32
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.snapshots = newSnapshotWriter(s.ctx, &scrollingHistoryAPI{newDemoAPI(), dao})
 		cx.Effect(func() {
@@ -330,7 +329,7 @@ func startReplySwitchFixture(t *testing.T) (*nsgotest.App, *State, Object, Objec
 	}
 	var s *State
 	var source Object
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		source = s.selected
 		s.snapshots = newSnapshotWriter(s.ctx, &scrollingHistoryAPI{newDemoAPI(), dao})

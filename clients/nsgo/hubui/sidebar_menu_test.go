@@ -74,7 +74,7 @@ func TestToolbarFiltersApplyAcrossSidebar(t *testing.T) {
 			if touch {
 				env = core.Environment{Idiom: core.IdiomPhone, OS: core.OSAndroid}
 			}
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 1000), nsgotest.Environment(env))
+			app := startRenderedView(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 1000), nsgotest.Environment(env))
 			if app.Find("id:session-filters").Style.Opacity == 0 {
 				t.Fatal("global filters hidden")
 			}
@@ -95,7 +95,7 @@ func TestToolbarFiltersApplyAcrossSidebar(t *testing.T) {
 
 func TestSidebarFooterAccountAndActions(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		return s.directory(cx)
 	}, nsgotest.Size(340, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))

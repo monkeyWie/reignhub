@@ -12,7 +12,7 @@ import (
 func noticeFixture(t *testing.T, width int, dark bool) (*nsgotest.App, *State) {
 	t.Helper()
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.applyColors()
 		s.target = "remote"
@@ -97,7 +97,7 @@ func TestNoticeAboveModalAndWithinViewport(t *testing.T) {
 func TestNoticeTimerStopsWithWorkspace(t *testing.T) {
 	var s *State
 	var mounted *core.Signal[bool]
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		mounted = core.NewSignal(cx, true)
 		return core.Show{When: mounted.Get, Then: func(cx *core.Scope) core.Node {
 			s = newState(cx, newDemoAPI())

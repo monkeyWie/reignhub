@@ -22,7 +22,7 @@ func TestMacTerminalOptionArrowsEditWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = term.Close() })
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return reservedTerminalView{View: terminal.View{Terminal: term, Ref: &terminal.Ref{}, AutoFocus: true, RightClickAction: terminal.RightClickIgnore, Style: fill}, toggle: func() {}}
 	}, nsgotest.Size(720, 340), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, AppleKeyboard: true}))
 	app.WaitUntil(4*time.Second, func() bool { return strings.Contains(term.Text(), "fixture>") })

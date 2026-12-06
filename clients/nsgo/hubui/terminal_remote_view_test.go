@@ -71,7 +71,7 @@ func (f *remoteTerminalFixture) Call(ctx context.Context, method string, p Objec
 func TestTerminalViewerUsesPairedHost(t *testing.T) {
 	api := &remoteTerminalFixture{API: newDemoAPI(), input: make(chan string, 4), echo: make(chan string, 4)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetLocale("zh-Hans")
 		s = newState(cx, api)
 		s.width.Set(390)

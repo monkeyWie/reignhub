@@ -28,7 +28,7 @@ func TestAndroidConversationKeepsScreenOnOnlyWhileVisibleAndActive(t *testing.T)
 	// A protected background connection must not keep the display awake.
 	host.Handle("ras.background", func(call *core.HostCall) { call.Resolve(Object{"running": true}) })
 	env := core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(env), nsgotest.Host(host))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(env), nsgotest.Host(host))
 	showSessionDirectory(t, app)
 
 	if awake.Load() {
@@ -72,7 +72,7 @@ func TestIOSConversationDisplayHoldReleasesOnBackAndBackground(t *testing.T) {
 		t.Skip("requires injected lifecycle and keep-awake recorder")
 	}
 	env := core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(env))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(env))
 	openDemoChat(t, app)
 	app.WaitUntil(time.Second, func() bool { return len(app.Awake) == 1 && app.Awake[0].Display })
 	env.Lifecycle = core.LifecycleBackground
@@ -91,7 +91,7 @@ func TestDesktopConversationDoesNotPreventSleep(t *testing.T) {
 	if isWeb() || nsgotest.Target() != "" {
 		t.Skip("requires injected environment")
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(1100, 844), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(1100, 844), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	openDemoChat(t, app)
 	if len(app.AwakeHolds) != 0 {
 		t.Fatal("desktop chat acquired a display hold")

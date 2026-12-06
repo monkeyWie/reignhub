@@ -16,7 +16,7 @@ import (
 
 func TestCodeBlockCopyUsesIconAndFeedback(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.applyColors()
 		return core.View{Style: fill, Children: []core.Node{s.message(cx, func() Message {
@@ -49,7 +49,7 @@ func composerImageFixture(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App,
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: data.Bytes(), gate: make(chan struct{})}
 	var s *State
 	opts = append([]nsgotest.Option{nsgotest.Size(900, 700), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})}, opts...)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.applyColors()
 		s.uploads = []*Upload{{Name: "draft.png", MIME: "image/png", Data: f.data, Status: "ready"}}
@@ -199,7 +199,7 @@ func TestComposerUploadStatusLayout(t *testing.T) {
 
 func TestPinnedDragPersistsOrderWithoutChangingSelection(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.sessions[0]["status"] = "idle"
 		for i, ss := range s.sessions {

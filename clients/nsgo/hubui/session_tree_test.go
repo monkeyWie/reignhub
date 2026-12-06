@@ -12,7 +12,7 @@ import (
 
 func TestWorkingSectionResizesFromTheBottom(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		return s.directory(cx)
 	}, nsgotest.Size(340, 640), nsgotest.Environment(core.Environment{Locale: "zh-CN", OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
@@ -132,7 +132,7 @@ func TestWorkingSectionResizesFromTheBottom(t *testing.T) {
 
 func TestProjectSortMenuOrdersBranchesAndSessions(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.grouping = groupProject
 		s.sessions = []Object{
@@ -176,7 +176,7 @@ func TestProjectSortMenuOrdersBranchesAndSessions(t *testing.T) {
 }
 
 func TestWorkingSessionsKeepProjectOrder(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		s.grouping = groupProject
 		s.sessions = []Object{
@@ -223,7 +223,7 @@ func TestWorkingSessionsKeepProjectOrder(t *testing.T) {
 }
 
 func TestUnifiedTreeIdentityGroupingAndStableOrder(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.devices = []Object{{"id": "local", "local": true, "connected": true}, {"id": "remote", "name": "Linux", "connected": true}, {"id": "offline", "connected": false}}
 		s.sessions = []Object{
@@ -293,7 +293,7 @@ func TestUnifiedTreeIdentityGroupingAndStableOrder(t *testing.T) {
 
 func TestSidebarPreferencesPersistAndLiveStatusUpdates(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.devices = []Object{{"id": "local", "connected": true}}
 		s.target = "local"
@@ -349,7 +349,7 @@ func projectGroups(sessions []Object) []*sessionTreeNode {
 
 func TestFlatListAndGroupedViewsSharePins(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.sessions[1]["title"] = "Review the remote project build and attachment downloads"
 		return s.directory(cx)
@@ -405,7 +405,7 @@ func TestFlatListAndGroupedViewsSharePins(t *testing.T) {
 }
 
 func TestListViewPreferenceMigration(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		for _, tc := range []struct{ stored, want string }{
 			{`{"grouping":"project","pinned":{"x":2}}`, groupFlat},
 			{`{"grouping":"device","pinned":{"x":2}}`, groupDevice},

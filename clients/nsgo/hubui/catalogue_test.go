@@ -37,7 +37,7 @@ func TestSessionRefreshFeedback(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			f := &refreshCatalogueAPI{lazyCatalogueAPI: &lazyCatalogueAPI{demoAPI: newDemoAPI(), release: make(chan struct{})}, fail: outcome == "failure"}
 			var s *State
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				cx.SetTheme(core.DefaultTheme())
 				s = newState(cx, f)
 				s.devices = []Object{{"id": "demo-device", "connected": true}}
@@ -117,7 +117,7 @@ func (f *orderedCatalogueAPI) Call(ctx context.Context, method string, p Object,
 func TestSessionRefreshBackgroundIsSilentAndManualSupersedesIt(t *testing.T) {
 	f := &orderedCatalogueAPI{newDemoAPI(), make(chan catalogueReply, 4)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.devices = []Object{{"id": "demo-device", "connected": true}}
@@ -209,7 +209,7 @@ func (f *lazyCatalogueAPI) Call(ctx context.Context, method string, p Object, ta
 }
 func TestColdCatalogueIsUsableBeforeFullScanAndMessagesLoadOnOpen(t *testing.T) {
 	f := &lazyCatalogueAPI{demoAPI: newDemoAPI(), release: make(chan struct{})}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
 
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)
@@ -248,7 +248,7 @@ func (f *disappearingProviderAPI) Call(ctx context.Context, method string, p Obj
 }
 func TestBackFromStalledHistoryPreservesCatalogueAcrossDiscoveryFailure(t *testing.T) {
 	f := &disappearingProviderAPI{independentStreamAPI: &independentStreamAPI{demoAPI: newDemoAPI(), snapshots: make(chan snapshotRequest, 4), events: make(chan Object, 8), approvalsStarted: make(chan struct{})}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
 
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)
@@ -306,7 +306,7 @@ func TestCatalogueSkipsUnavailableHistoryProviderAndResumesWhenReady(t *testing.
 		t.Run(name, func(t *testing.T) {
 			f := &unavailableCatalogueAPI{demoAPI: newDemoAPI()}
 			var s *State
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				cx.SetTheme(core.DefaultTheme())
 				s = newState(cx, f)
 				s.target = "demo-device"
@@ -358,7 +358,7 @@ func TestCatalogueSkipsUnavailableHistoryProviderAndResumesWhenReady(t *testing.
 
 func TestSessionTitlesSurvivePartialMetadataAndAcceptRenames(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1100, 820))
@@ -398,7 +398,7 @@ func TestSessionTitlesSurvivePartialMetadataAndAcceptRenames(t *testing.T) {
 
 func TestIdleRemoteDirectoryBacksOffAndManualRefreshRunsImmediately(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.devices = []Object{{"id": "demo-device", "connected": true}}
 		s.target = "demo-device"

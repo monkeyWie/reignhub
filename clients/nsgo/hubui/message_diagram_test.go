@@ -13,7 +13,7 @@ func TestMessageMermaidDiagrams(t *testing.T) {
 	const flow = "flowchart LR\n  accTitle: 发送流程\n  A[输入消息] --> B[选择设备] --> C[发送消息] --> D[确认送达]"
 	const fence = "```mermaid\n"
 	var live *core.Signal[bool]
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.applyColors()
 		live = core.NewSignal(cx, true)
@@ -48,7 +48,7 @@ func TestMessageMermaidDiagrams(t *testing.T) {
 
 func TestMessageDiagramSourceFallback(t *testing.T) {
 	const source = "futureChart\n  A -> B"
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		return s.message(cx, func() Message {
 			return Message{ID: "fallback", Role: "assistant", Text: "```mermaid\n" + source + "\n```\n\n```go\nx := 1\n```"}

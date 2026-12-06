@@ -27,7 +27,7 @@ func startViewportFixture(t *testing.T, turns []Object) (*nsgotest.App, *State) 
 		t.Fatal(err)
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.snapshots = newSnapshotWriter(s.ctx, &scrollingHistoryAPI{newDemoAPI(), dao})
 		s.target = key.Env
@@ -205,7 +205,7 @@ func TestPhoneFirstDragFromToolHeavyLiveTail(t *testing.T) {
 		beforePage = olderPage.Before
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, &scrollingHistoryAPI{newDemoAPI(), dao})
 		s.width.Set(390)
 		s.target, s.selected = key.Env, Object{"id": key.ID, "providerId": key.Provider}

@@ -12,7 +12,7 @@ import (
 func TestRunningSessionsShareRotation(t *testing.T) {
 	var s *State
 	var shown *core.Signal[bool]
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		shown = core.NewSignal(cx, true)
 		return core.Show{When: shown.Get, Then: func(cx *core.Scope) core.Node { return s.workspaceView(cx) }}

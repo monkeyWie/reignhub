@@ -15,7 +15,7 @@ func TestResponsiveLayoutUsesWidthAcrossPlatforms(t *testing.T) {
 	} // Real Web keeps the browser's environment.
 	for _, platform := range platforms {
 		t.Run(string(platform), func(t *testing.T) {
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: platform, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+			app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: platform, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 			openDemoChat(t, app)
 			assertLayout := func(floating, rail, devices, sessions bool) {
 				t.Helper()

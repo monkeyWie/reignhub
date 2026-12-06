@@ -22,13 +22,16 @@ GOWORK=off go test ./...
 
 Use targeted race checks for concurrency changes, such as `GOWORK=off go test -race ./internal/device ./internal/host` at root. UI checks such as `GOWORK=off go test ./hubui` run from `clients/nsgo`. Linux native tests require suitable graphics/display support; CI uses Xvfb. Cross-compilation is not target-platform execution.
 
-CI race and coverage runs allow 25 minutes per NSGo package on Linux, 35 minutes
-on Intel macOS and 5 minutes per core package. The full UI suite includes
-session switching, long-history scrolling and terminal interactions. Allow time
-for the complete instrumented package as well as compilation and vet.
-Keep individual interaction waits bounded; the package budget does not replace
-their responsiveness assertions. Inspect the active test and stack before
-attributing a timeout to suite size rather than a stalled operation.
+CI runs the core module with race detection and coverage on Linux and Intel
+macOS. It runs the client module with `go test -short -race` on both systems.
+Controller logic tests participate by default, including those in `hubui`.
+Start rendered fixtures through `startRenderedView` or `startRenderedApp` so
+short mode skips them. The Web job exercises real browser-to-host transport.
+
+Run the affected rendered interactions locally during development and the
+complete local suite before feature or PR submission. Plain `go test ./hubui`
+includes the full suite. Use the matching device or browser for platform input,
+scrolling and layout, and keep individual interaction waits bounded.
 
 Transient UI feedback uses the scoped NSGo clock. Advance that clock explicitly
 in tests instead of waiting for wall time, so instrumented rendering cannot

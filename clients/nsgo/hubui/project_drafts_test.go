@@ -77,7 +77,7 @@ func TestNewCodexSessionFirstMessageHistory(t *testing.T) {
 				f.missingReads = 10
 			}
 			var s *State
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				s = workspaceLayoutFixture(cx)
 				s.api = f
 				return s.workspaceView(cx)
@@ -175,7 +175,7 @@ func TestProjectFirstMessageKeepsRouteThroughNavigation(t *testing.T) {
 	f := &firstMessageFixture{&projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 2)}, make(chan Object, 16)}
 	var s *State
 	var previous Object
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = f
 		previous = s.selected
@@ -238,7 +238,7 @@ func TestUnknownProjectCreationStaysBlockedAfterReopen(t *testing.T) {
 	f := &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 3)}
 	var s *State
 	var previous Object
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = f
 		previous = s.selected

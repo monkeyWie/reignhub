@@ -12,7 +12,7 @@ import (
 func TestCompactComposerEditingLayout(t *testing.T) {
 	var dismissKeyboard func()
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		dismissKeyboard = cx.DismissKeyboard
 		s = newState(cx, &composerSettingsAPI{demoAPI: newDemoAPI(), permission: "ask"})
@@ -99,7 +99,7 @@ func TestAndroidLongDraftStaysInsideComposer(t *testing.T) {
 		t.Skip("exercises native Android multiline drawing and keyboard resize")
 	}
 	var cx *core.Scope
-	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+	app := startRenderedView(t, func(scope *core.Scope) core.Node {
 		cx = scope
 		theme := *core.DefaultTheme()
 		theme.Light.Text = core.RGB(0x9900dd)

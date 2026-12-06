@@ -38,7 +38,7 @@ func (f *sessionRemovalFixture) Call(ctx context.Context, method string, params 
 func TestSessionRemovalRoutesAndPreservesOtherConversation(t *testing.T) {
 	f := &sessionRemovalFixture{newDemoAPI(), make(chan string, 4), make(chan error, 4)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.api = f
 		for _, ss := range s.sessions {
@@ -83,7 +83,7 @@ func TestSessionRemovalRoutesAndPreservesOtherConversation(t *testing.T) {
 func TestUnknownRemovalCannotBeResubmitted(t *testing.T) {
 	f := &sessionRemovalFixture{newDemoAPI(), make(chan string, 4), make(chan error, 4)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.api = f
 		s.target, s.selected = "local", s.sessions[2]
@@ -125,7 +125,7 @@ func TestRemovalReconciliationClosesOnlyMatchingConversationAndDialog(t *testing
 	for _, name := range []string{"removed", "other"} {
 		t.Run(name, func(t *testing.T) {
 			var s *State
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				s = sidebarInteractionFixture(cx)
 				s.target, s.selected = "local", s.sessions[2]
 				if name == "other" {
@@ -153,7 +153,7 @@ func TestSessionTooltipAndContextualActions(t *testing.T) {
 		t.Skip("native automation also fails the unchanged message-navigation hover control; covered headlessly and in browser")
 	}
 	var state *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		state = s
 		s.sessions[0]["title"] = strings.Repeat("部署流程与构建记录", 5)

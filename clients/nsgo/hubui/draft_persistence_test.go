@@ -70,7 +70,7 @@ func TestComposerDraftRestartRestoresTextFilesAndLastSession(t *testing.T) {
 	api := &persistentDemo{newDemoAPI(), &draftMemory{values: map[string]json.RawMessage{}}}
 	var s *State
 	var restart func()
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		generation := core.NewSignal(cx, 0)
 		restart = func() { generation.Update(func(n int) int { return n + 1 }) }
 		return core.Dynamic(func(cx *core.Scope) core.Node {

@@ -18,7 +18,7 @@ func testMobileHeader(t *testing.T, dark bool) {
 	transcript := Object{"turns": []Object{{"id": "turn", "status": "completed", "items": []Object{{"id": "answer", "role": "assistant", "text": text}}}}}
 	// Mount the workspace so the anchor and its popup share the production safe area.
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.target = "demo-device"
 		s.devices = []Object{{"id": s.target, "connected": true}}

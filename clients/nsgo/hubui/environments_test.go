@@ -59,7 +59,7 @@ func TestAllEnvironmentsLoadWithoutSelectionAndKeepRoutes(t *testing.T) {
 		t.Skip("native automation surface reports background lifecycle; startup/recovery is exercised headlessly and in Chrome")
 	}
 	f := &environmentFixture{demoAPI: newDemoAPI(), routes: make(chan string, 4)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, f, true)
 	}, nsgotest.Size(1320, 1000), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	local, remote := sessionSelector("local", "codex-app", "same"), sessionSelector("remote", "codex-app", "same")
@@ -138,7 +138,7 @@ func (f *cacheRaceFixture) Call(ctx context.Context, method string, p Object, ta
 func TestLateCacheKeepsUnavailableAgentWithoutResurrectingDeletedSession(t *testing.T) {
 	f := &cacheRaceFixture{newDemoAPI(), make(chan struct{})}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.devices = []Object{{"id": "remote", "connected": true}}
 		s.reconcileEnvironments()
@@ -154,7 +154,7 @@ func TestLateCacheKeepsUnavailableAgentWithoutResurrectingDeletedSession(t *test
 
 func TestTreeExpansionAndCompactSidebar(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.loadAppearance()
 		s.setAppearance("light")

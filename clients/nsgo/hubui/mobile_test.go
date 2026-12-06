@@ -30,7 +30,7 @@ func TestMobileMultiDeviceNavigation(t *testing.T) {
 func TestMobileScannerEvents(t *testing.T) { testMobileDeviceAndScanner(t, core.OS("android"), true) }
 func testMobileDeviceAndScanner(t *testing.T, os core.OS, scan bool) {
 	api := &mobileDemo{newDemoAPI()}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, api, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: os, Idiom: core.IdiomPhone, Locale: "zh-CN", ScanCode: true}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, api, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: os, Idiom: core.IdiomPhone, Locale: "zh-CN", ScanCode: true}))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("id:device-second", time.Second)

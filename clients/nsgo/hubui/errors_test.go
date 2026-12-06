@@ -77,7 +77,7 @@ func globalBounds(v *nsgotest.View) core.Bounds {
 func testSessionWriterConflictGuidance(t *testing.T, width, height core.Points) {
 	t.Helper()
 	f := &writerConflictAPI{demoAPI: newDemoAPI()}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(width, height), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(width, height), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	openDemoChat(t, app)
 	app.Type("id:chat-input", "保留这段未发送的内容")
 	conversation := app.Find("id:conversation").Frame

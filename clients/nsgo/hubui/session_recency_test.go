@@ -5,11 +5,10 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestProjectActivityOrderChangesOnlyAtMessageBoundaries(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.target = "local"
 		const start int64 = 1794960000000

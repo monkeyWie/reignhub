@@ -32,7 +32,7 @@ func TestInstalledUnsupportedAppDoesNotOfferEnableNarrow(t *testing.T) {
 func checkUnsupportedApp(t *testing.T, width, height core.Points, name string) {
 	t.Helper()
 	api := &unsupportedAppAPI{newDemoAPI()}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, api)
 		s.keepAlive = true // Control layout is independent of native window focus.
 		s.loadAppearance()

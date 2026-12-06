@@ -9,7 +9,7 @@ import (
 )
 
 func TestAndroidTranscriptScrollbarLeavesMessagesExposed(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, newDemoAPI(), true)
 	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	openDemoChat(t, app)
@@ -29,7 +29,7 @@ func TestAndroidTranscriptScrollbarLeavesMessagesExposed(t *testing.T) {
 }
 
 func TestScrollbarsOnlyAppearWhileScrolling(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		installScrollbars(cx)
 		return core.Scroll{TestID: "scrollbar-fixture", Style: fill.Merge(core.Style{Background: core.RGB(0xffffff)}), Children: []core.Node{core.View{Style: core.Style{Height: core.Pt(3000)}}}}

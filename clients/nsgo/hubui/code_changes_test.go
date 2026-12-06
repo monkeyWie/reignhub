@@ -51,7 +51,7 @@ func testTurnCodeReview(t *testing.T, dark bool) {
 	if nsgotest.Target() == "macos" {
 		width, height = 860, 660
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, newDemoAPI())
 		s.applyColors()

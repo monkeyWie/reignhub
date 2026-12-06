@@ -23,7 +23,7 @@ func TestLargeHistoryKeepsMessageControlsResponsive(t *testing.T) {
 		{"id": "a", "role": "assistant", "text": "Current support:\n\n| Platform | Local terminal |"},
 	}})
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, newDemoAPI())
 		s.width.Set(1000)

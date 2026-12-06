@@ -31,7 +31,7 @@ func TestDesktopCopyImageMenus(t *testing.T) {
 	first, second, thumb := copyTestPNG(t, 37), copyTestPNG(t, 73), copyTestPNG(t, 7)
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: first, gate: make(chan struct{})}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.target, s.selected = "remote", Object{"providerId": "fixture", "id": "session"}

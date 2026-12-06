@@ -27,7 +27,7 @@ func (*browserNavigationAPI) CanHost() bool { return false }
 
 func startBrowserNavigation(t *testing.T, width, height core.Points) *nsgotest.App {
 	t.Helper()
-	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	return startRenderedView(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, &browserNavigationAPI{newDemoAPI()}, true)
 	}, nsgotest.Size(width, height))
 }

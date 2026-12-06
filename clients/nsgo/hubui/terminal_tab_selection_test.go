@@ -16,7 +16,7 @@ func TestTerminalTabFillFollowsSelection(t *testing.T) {
 			panel := &terminalPanel{}
 			panel.addTab()
 			panel.addTab()
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				s := newState(cx, newDemoAPI())
 				s.applyColors()
 				s.setAppearance(appearance)

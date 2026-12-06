@@ -18,7 +18,7 @@ func TestCommandContentOnlyAppearsInsideExpandedActivity(t *testing.T) {
 		{"kind": "command", "title": "运行 " + script, "detail": script},
 	}}
 	var appendCommentary func()
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.devices, s.target = []Object{{"id": "fixture", "connected": true}}, "fixture"
 		later := core.NewSignal(cx, false)
@@ -49,7 +49,7 @@ func TestCommandContentOnlyAppearsInsideExpandedActivity(t *testing.T) {
 }
 
 func testActivityHover(t *testing.T, dark bool) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, newDemoAPI())
 		s.applyColors()

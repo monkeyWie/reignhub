@@ -60,7 +60,7 @@ func (a *homeDashboardAPI) Call(ctx context.Context, method string, p Object, ta
 func TestHomeOverviewKeepsSidebarAndAgentFeedback(t *testing.T) {
 	api := &homeDashboardAPI{localDemo: &localDemo{newDemoAPI()}, enable: make(chan error, 1)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, api)
 		// This fixture tests controls, independently of native window focus.
 		// Background suspension has separate lifecycle regressions.
@@ -153,7 +153,7 @@ func TestHomeOverviewAtNarrowDesktopWidth(t *testing.T) {
 }
 
 func TestControllerHomeOffersRemoteConnection(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, &mobileDemo{newDemoAPI()}, false)
 	}, nsgotest.Size(1000, 800))
 	app.Find("id:session-sidebar")
@@ -166,7 +166,7 @@ func TestControllerHomeOffersRemoteConnection(t *testing.T) {
 
 func TestDevicePanelTracksLocalPairing(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		return s.workspaceView(cx)
 	}, nsgotest.Size(980, 740), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))

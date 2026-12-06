@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func testBrowserScreenAwake(t *testing.T) {
@@ -41,7 +40,7 @@ func testBrowserScreenAwake(t *testing.T) {
 	t.Cleanup(release.Release)
 	sentinel := map[string]any{"released": false, "release": release}
 	var mounted *core.Signal[bool]
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		mounted = core.NewSignal(cx, true)
 		return core.View{Children: []core.Node{
 			button(cx, "dispose-awake", "Dispose", nil, "outline", func() { mounted.Set(false) }),

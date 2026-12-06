@@ -12,7 +12,6 @@ import (
 	"github.com/monkeyWie/reignhub/pkg/appdb"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestWindowedNativeHistoryThroughController(t *testing.T) {
@@ -24,7 +23,7 @@ func TestWindowedNativeHistoryThroughController(t *testing.T) {
 	defer db.Close()
 	api := &nativeAPI{dir: dir}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, api)
 		s.selected = Object{"providerId": "fixture", "id": "session"}
 		s.target = "local"

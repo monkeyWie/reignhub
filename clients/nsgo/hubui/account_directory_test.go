@@ -83,7 +83,7 @@ func TestSignedInDirectoryDiscoversHostsAfterStartup(t *testing.T) {
 		hosts: []string{},
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.initialize()
 		return s.workspaceView(cx)
@@ -125,7 +125,7 @@ func TestSignedInDirectoryDiscoversHostsAfterStartup(t *testing.T) {
 }
 func TestAccountHostsConnectConcurrentlyAndAggregateWithoutSelection(t *testing.T) {
 	f := &accountDirectoryFixture{environmentFixture: &environmentFixture{demoAPI: newDemoAPI()}, started: make(chan string, 4), gates: map[string]chan struct{}{"first": make(chan struct{}), "second": make(chan struct{})}, connected: map[string]bool{}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(1320, 1000))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(1320, 1000))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("id:device-first", 5*time.Second)
@@ -163,7 +163,7 @@ func (f *mobileAccountFixture) Call(ctx context.Context, method string, p Object
 
 func TestSignedInPhoneOpensAccountDirectory(t *testing.T) {
 	f := &mobileAccountFixture{&accountDirectoryFixture{environmentFixture: &environmentFixture{demoAPI: newDemoAPI()}, started: make(chan string, 4), gates: map[string]chan struct{}{"first": make(chan struct{}), "second": make(chan struct{})}, connected: map[string]bool{}}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("id:device-first", 5*time.Second)
@@ -200,7 +200,7 @@ func (f *combinedDirectoryFixture) Call(ctx context.Context, method string, p Ob
 func TestHealthyDirectoryUsesCombinedSnapshotsAndSkipsConnectedPresence(t *testing.T) {
 	f := &combinedDirectoryFixture{accountDirectoryFixture: &accountDirectoryFixture{environmentFixture: &environmentFixture{demoAPI: newDemoAPI()}}}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.refreshAccountStatus()
 		return core.View{}

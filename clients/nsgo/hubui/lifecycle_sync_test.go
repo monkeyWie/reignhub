@@ -58,7 +58,7 @@ func lifecycleSyncFixture(t *testing.T, target string, platform core.OS) (*nsgot
 	t.Helper()
 	f := &lifecycleSyncAPI{independentStreamAPI: &independentStreamAPI{demoAPI: newDemoAPI(), snapshots: make(chan snapshotRequest, 4), events: make(chan Object, 8), approvalsStarted: make(chan struct{})}, saved: make(chan Object, 16)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.width.Set(1100)

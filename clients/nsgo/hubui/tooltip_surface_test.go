@@ -12,7 +12,7 @@ import (
 
 func TestIconTooltipPrefersTopAndFallsBelowAtViewportEdge(t *testing.T) {
 	for _, top := range []core.Points{10, 160} {
-		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		app := startRenderedView(t, func(cx *core.Scope) core.Node {
 			cx.SetTheme(core.DefaultTheme())
 			button := labelledIconButton(cx, "tooltip-action", "Action hint", lucide.Plus, func() {}).(core.View)
 			tip := button.Tooltip.(base.Tooltip)
@@ -39,7 +39,7 @@ func TestIconTooltipPrefersTopAndFallsBelowAtViewportEdge(t *testing.T) {
 // harness's hover/focus delivery; native pointer behavior is checked separately.
 func TestSessionTooltipSurfaceLightAndDark(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.sessions[0]["gitInfo"] = Object{"branch": "feature/sidebar-details"}
 		item := directoryRow{Title: str(s.sessions[0], "title"), Path: str(s.sessions[0], "cwd"), Session: s.sessions[0]}

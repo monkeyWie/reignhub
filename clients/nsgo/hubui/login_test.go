@@ -16,7 +16,7 @@ func TestEmailSignInCodeAndRetry(t *testing.T) {
 		t.Skip("browser delegates account sign-in to the account page")
 	}
 	f := &feedbackAPI{demoAPI: newDemoAPI(), requests: make(chan feedbackRequest, 8)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, f)
 		s.applyColors()
 		s.dialog.Set("account")
@@ -139,7 +139,7 @@ func TestNativePasswordAndSocialLogin(t *testing.T) {
 	for _, provider := range []string{"password", "github", "google"} {
 		t.Run(provider, func(t *testing.T) {
 			f := &loginMethodsFixture{newDemoAPI(), make(chan Object, 1), make(chan Object, 1), make(chan Object, 1)}
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				s := newState(cx, f)
 				s.dialog.Set("account")
 				return core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })
@@ -176,7 +176,7 @@ func TestPhoneLoginCodeStaysVisibleWithKeyboard(t *testing.T) {
 	env := core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}
 	var cx *core.Scope
 	f := &feedbackAPI{demoAPI: newDemoAPI(), requests: make(chan feedbackRequest, 8)}
-	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+	app := startRenderedView(t, func(scope *core.Scope) core.Node {
 		cx = scope
 		s := newState(cx, f)
 		s.applyColors()
@@ -263,7 +263,7 @@ func TestAccountMenuSignOut(t *testing.T) {
 	}
 	f := &signOutFixture{newDemoAPI(), make(chan struct{}), make(chan struct{}), make(chan error, 1)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.accountStatus = Object{"linked": true, "user": Object{"name": "林溪"}}
 		s.savedDevices = []Object{{"id": "manually-paired"}}

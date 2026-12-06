@@ -13,7 +13,7 @@ func TestDesktopWindowFrame(t *testing.T) {
 	}
 	for _, os := range []core.OS{core.OSMacOS, core.OSWindows, core.OSLinux} {
 		t.Run(string(os), func(t *testing.T) {
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), false) }, nsgotest.Size(1000, 800), nsgotest.Environment(core.Environment{OS: os, Idiom: core.IdiomDesktop}))
+			app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), false) }, nsgotest.Size(1000, 800), nsgotest.Environment(core.Environment{OS: os, Idiom: core.IdiomDesktop}))
 			hidden, controls := false, false
 			for _, command := range app.Window {
 				if command.Action == nsgotest.WindowSetTitleBar && command.TitleBar == core.TitleBarHidden {
@@ -107,7 +107,7 @@ func TestNoDesktopFrameOnMobileOrWeb(t *testing.T) {
 	}
 	for _, os := range []core.OS{core.OSAndroid, core.OS("ios"), core.OS("web")} {
 		t.Run(string(os), func(t *testing.T) {
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), false) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: os}))
+			app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), false) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: os}))
 			if app.Exists("id:window-toolbar") || len(app.Window) > 0 {
 				t.Fatal("desktop frame shown on mobile or Web")
 			}

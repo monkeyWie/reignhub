@@ -12,7 +12,7 @@ import (
 func TestGroupInformationAndFolderDisclosure(t *testing.T) {
 	var s *State
 	var group directoryRow
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.grouping = groupProject
 		s.sessions[0]["status"] = "idle"
@@ -77,7 +77,7 @@ func TestGroupInformationTouchHold(t *testing.T) {
 	}
 	var s *State
 	var group directoryRow
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.grouping = groupProject
 		s.sessions[0]["status"] = "idle"

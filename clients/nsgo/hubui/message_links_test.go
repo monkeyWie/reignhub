@@ -43,7 +43,7 @@ func TestLocalMessageAttachmentFolder(t *testing.T) {
 	f := &archivePathFixture{downloadFixture: &downloadFixture{demoAPI: newDemoAPI()}, path: saved}
 	for _, target := range []string{"remote", "local"} {
 		var s *State
-		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		app := startRenderedView(t, func(cx *core.Scope) core.Node {
 			cx.SetTheme(core.DefaultTheme())
 			s = newState(cx, f)
 			s.target, s.selected = target, Object{"providerId": "codex", "id": "fixture", "cwd": filepath.Dir(source)}
@@ -126,7 +126,7 @@ func TestMessageFileLinksFollowExecutionDevice(t *testing.T) {
 				m.Attachments = []Object{a}
 			}
 			var s *State
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				cx.SetTheme(core.DefaultTheme())
 				s = newState(cx, f)
 				s.target, s.selected = tc.target, Object{"providerId": "codex-app", "id": "fixture", "cwd": cwd}
@@ -181,7 +181,7 @@ func TestLocalLinkFailureAndWebLinkFeedback(t *testing.T) {
 		t.Skip("isolated platform service callbacks")
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, newDemoAPI())
 		s.target, s.selected = "local", Object{"cwd": t.TempDir()}
@@ -210,7 +210,7 @@ func TestMessageSourceReferenceShowsHoverPath(t *testing.T) {
 	a := api.attachment()
 	a["source"], a["inline"] = "src/shared_connection.go:156", true
 	m := Message{ID: "source", Role: "assistant", Text: "相关代码在 **[实现](src/shared_connection.go:156)**。", Attachments: []Object{a}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, api)
 		s.target, s.selected = "remote", Object{"cwd": `C:\project`}
@@ -231,7 +231,7 @@ func TestMessageSourceReferenceShowsHoverPath(t *testing.T) {
 func TestLongSourceReferenceTooltipWraps(t *testing.T) {
 	const name = "useMiniAppInstall.ts (line 268)"
 	const path = `D:\code\workspace_2025\app\src\main-process\features\installation\services\hooks\useMiniAppInstall.ts (line 268)`
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, newDemoAPI())
 		m := Message{ID: "fixture", Role: "assistant", Text: "代码在 [实现](<D:/code/workspace_2025/app/src/main-process/features/installation/services/hooks/useMiniAppInstall.ts:268>)。"}

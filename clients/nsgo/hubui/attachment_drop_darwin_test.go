@@ -81,7 +81,7 @@ func TestMacFileDropAtTextCaret(t *testing.T) {
 	}
 	var s *State
 	f := &attachmentFixture{demoAPI: newDemoAPI(), store: assets.New(t.TempDir())}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.target, s.selected = "fixture", Object{"id": "session", "providerId": "pi"}
 		s.devices = []Object{{"id": "fixture", "connected": true}}

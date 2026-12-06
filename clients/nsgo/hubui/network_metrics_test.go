@@ -16,7 +16,7 @@ func TestConnectionPanelLight(t *testing.T) { testConnectionPanel(t, false) }
 func TestConnectionPanelDark(t *testing.T)  { testConnectionPanel(t, true) }
 func testConnectionPanel(t *testing.T, dark bool) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, newDemoAPI())
 		s.applyColors()
@@ -157,7 +157,7 @@ func TestConnectionScrollDesktop(t *testing.T) {
 func testConnectionScroll(t *testing.T, env core.Environment, width, height core.Points) {
 	env.Locale = "zh-CN"
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		installScrollbars(cx)
 		s = newState(cx, newDemoAPI())

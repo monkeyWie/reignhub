@@ -22,7 +22,7 @@ func TestMessageQueueLayoutPreviewAndEditorStability(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%g-dark-%t", width, dark), func(t *testing.T) {
 				var s *State
-				app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				app := startRenderedView(t, func(cx *core.Scope) core.Node {
 					s = newState(cx, newDemoAPI())
 					s.applyColors()
 					s.width.Set(width)

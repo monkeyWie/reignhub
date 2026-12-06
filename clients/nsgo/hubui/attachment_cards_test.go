@@ -27,7 +27,7 @@ func attachmentCardsRoleFixture(t *testing.T, dark bool, role string, options ..
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: landscape, gate: make(chan struct{})}
 	var s *State
 	opts := append([]nsgotest.Option{nsgotest.Size(820, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: dark})}, options...)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.downloads.pick = func(_ *core.Scope, done func(string, error)) { done("fixture", nil) }
@@ -252,7 +252,7 @@ func testPhoneArchiveActionSheet(t *testing.T, mode string) {
 	}
 	const name = "cat-kingdom-1.0.1.zip"
 	var bottomInset core.Points
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		bottomInset = core.Insets(cx).Bottom
 		s := newState(cx, newDemoAPI())
 		s.applyColors()
@@ -474,7 +474,7 @@ func TestMobilePhotoStripsScrollThroughLastImage(t *testing.T) {
 	if err := png.Encode(&photo, img); err != nil {
 		t.Fatal(err)
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		state = newState(cx, newDemoAPI())
 		m := Message{ID: "photos", Role: "user", Text: "Photos"}
 		for i := range 8 {
@@ -522,7 +522,7 @@ func TestInlineImagesAppearWhenHistoryResolvesAttachments(t *testing.T) {
 	photo := gridPhotoPNG(t, 60, 40)
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: photo}
 	var publish func()
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, f)
 		s.target, s.selected = "fixture", Object{"id": "session", "providerId": "codex-app"}

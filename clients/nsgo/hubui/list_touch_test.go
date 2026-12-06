@@ -10,7 +10,7 @@ import (
 
 func TestTouchingClickableListStopsMomentumWithoutOpeningRow(t *testing.T) {
 	presses := 0
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		brake := &listTouchBrake{enabled: true}
 		return brake.wrap(core.List{TestID: "list", Style: core.Style{Height: core.Pt(200)}, Count: func() int { return 20 }, EstimatedSize: 60,
 			Row: func(cx *core.Scope, r core.ListRow) core.Node {

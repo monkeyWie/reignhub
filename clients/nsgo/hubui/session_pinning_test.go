@@ -10,7 +10,7 @@ import (
 )
 
 func TestPinnedSessionsLeaveEveryProjectGrouping(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		for _, grouping := range []string{groupProject, groupDevice, groupAgent} {
 			s.grouping = grouping
@@ -64,7 +64,7 @@ func TestPinMovesSessionWithoutLosingDraftDark(t *testing.T) {
 
 func testPinMovesSessionWithoutLosingDraft(t *testing.T, dark bool) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		if err := cx.Storage().SetItem("session-sidebar", `{"collapsed":{"section:pinned":true}}`); err != nil {
 			t.Fatal(err)
 		}

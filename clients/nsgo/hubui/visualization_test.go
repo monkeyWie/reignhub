@@ -32,9 +32,9 @@ func TestMessageVisualizationInNativeWebView(t *testing.T) {
 	}
 	var app *nsgotest.App
 	if nsgotest.Target() == "ios_simulator" || nsgotest.Target() == "android" {
-		app = nsgotest.Start(t, view, opts...)
+		app = startRenderedView(t, view, opts...)
 	} else {
-		app = nsgotest.StartApp(t, func(app *core.Scope) { app.SetMainView(view) }, opts...)
+		app = startRenderedApp(t, func(app *core.Scope) { app.SetMainView(view) }, opts...)
 	}
 	app.WaitFor("id:visualization-webview", 4*time.Second)
 	w := app.FindMounted("id:visualization-webview")
@@ -115,7 +115,7 @@ func TestDesktopVisualizationClick(t *testing.T) {
 	}
 	var ref core.Ref
 	var state string
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return core.WebView{Ref: &ref, TestID: "native-visual", Source: core.WebHTML(visualizationPage(visualFixture, false), ""), Style: fill, OnMessage: func(v string) { state = v }}
 	}, nsgotest.Size(650, 640))
 	for _, mode := range []struct{ command, width string }{{"viewport:phone", "360"}, {"viewport:desktop", "1024"}} {

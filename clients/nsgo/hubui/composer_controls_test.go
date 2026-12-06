@@ -62,7 +62,7 @@ func TestComposerSettingsKeyboard(t *testing.T) {
 }
 
 func TestModelPickerKeepsBoundAgent(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, newDemoAPI())
 		s.applyColors()
@@ -98,7 +98,7 @@ func testComposerControls(t *testing.T, keyboard bool) {
 	for _, width := range []core.Points{390, 1100} {
 		t.Run(choose(width < 500, "phone", "desktop"), func(t *testing.T) {
 			a := &composerSettingsAPI{demoAPI: newDemoAPI(), permission: "ask", effort: choose(keyboard, "high", "low"), writes: make(chan Object, 1), result: make(chan error, 1)}
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				cx.SetTheme(core.DefaultTheme())
 				s := newState(cx, a)
 				s.applyColors()
@@ -256,7 +256,7 @@ func testComposerControls(t *testing.T, keyboard bool) {
 func TestComposerPermissionFollowsOwnerSnapshot(t *testing.T) {
 	a := &composerSettingsAPI{demoAPI: newDemoAPI()}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, a)
 		s.target = "demo-device"
@@ -287,7 +287,7 @@ func TestComposerPermissionFollowsOwnerSnapshot(t *testing.T) {
 func TestFullAccessConsentBelongsToTheSelectedSession(t *testing.T) {
 	a := &composerSettingsAPI{demoAPI: newDemoAPI(), writes: make(chan Object, 2), result: make(chan error, 1)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, a)
 		s.target, s.model = "fixture", "model"
@@ -363,7 +363,7 @@ func TestSessionEntryDisplaysCachedPermissionBeforeOwnerReplies(t *testing.T) {
 	selectChat := func(id string) {
 		s.selectSession(Object{"deviceId": "demo-device", "id": id, "providerId": "codex-app"})
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, api)
 		s.target = "demo-device"
@@ -422,7 +422,7 @@ func TestMobileModelSheetKeyboardDark(t *testing.T) {
 
 func testMobileModelSheetKeyboard(t *testing.T, appearance core.Appearance) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		cx.SetAppearance(appearance)
 		s = newState(cx, newDemoAPI())
@@ -497,7 +497,7 @@ func testMobileModelSheetKeyboard(t *testing.T, appearance core.Appearance) {
 
 func TestProviderPermissionMenuUsesSessionChoices(t *testing.T) {
 	for _, width := range []core.Points{360, 850} {
-		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		app := startRenderedView(t, func(cx *core.Scope) core.Node {
 			cx.SetTheme(core.DefaultTheme())
 			s := newState(cx, &composerSettingsAPI{demoAPI: newDemoAPI()})
 			s.target = "fixture"

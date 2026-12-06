@@ -273,7 +273,7 @@ func testReconnectUserMessages(t *testing.T, truncated bool) {
 		t.Fatal(err)
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, api)
 		s.devices = []Object{{"id": key.Env, "connected": true}}
 		s.target = key.Env
@@ -393,7 +393,7 @@ func testReconnectWholeTurns(t *testing.T, misplaced bool) {
 		t.Fatal(err)
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, api)
 		s.devices = []Object{{"id": key.Env, "connected": true}}
 		s.target, s.selected = key.Env, Object{"id": key.ID, "providerId": key.Provider}

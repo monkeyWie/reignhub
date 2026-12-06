@@ -42,7 +42,7 @@ func TestBrowserCopyImage(t *testing.T) {
 		write.Release()
 	})
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, newDemoAPI())
 		s.preview = []Object{{"name": "photo.jpg", "kind": "image", "localData": jpegBytes.Bytes()}}

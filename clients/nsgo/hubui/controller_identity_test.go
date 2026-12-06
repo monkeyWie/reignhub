@@ -71,7 +71,7 @@ func TestControllerPlatformAndDisplay(t *testing.T) {
 func TestControllerIdentityRows(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(choose(dark, "dark", "light"), func(t *testing.T) {
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				cx.SetTheme(core.DefaultTheme())
 				profiles := []Object{
 					{"name": "Levi 的 MacBook Pro", "platform": "darwin", "kind": "native", "fingerprint": "abcdef0123456789"},
@@ -109,7 +109,7 @@ func TestAuthorizedControllersStayStableDuringRefresh(t *testing.T) {
 	var s *State
 	phone := Object{"client": "z-phone", "name": "Phone", "kind": "native", "platform": "android", "authorizedAt": int64(1795000000000)}
 	laptop := Object{"client": "a-laptop", "name": "Laptop", "kind": "native", "platform": "windows"}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.host = Object{"grants": []Object{phone, laptop}}
 		s.dialog.Set("local-access")
@@ -191,7 +191,7 @@ func TestProfileSnapshotReachesAPI(t *testing.T) {
 
 func TestSidebarIdentifiesLocalAndRemotePlatforms(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.setAppearance("dark")
 		s.devices = []Object{{"id": "local", "local": true, "connected": true}, {"id": "pc", "name": "Desktop", "connected": true}}

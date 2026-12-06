@@ -350,7 +350,7 @@ func TestSmoothReplyOnlyAnimatesNewLiveSuffix(t *testing.T) {
 	var animate *core.Signal[bool]
 	var unrelated *core.Signal[int]
 	var scope *core.Scope
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		scope = cx
 		cx.SetTheme(core.DefaultTheme())
 		text = core.NewSignal(cx, "历史内容🙂")

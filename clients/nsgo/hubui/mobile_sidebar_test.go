@@ -18,7 +18,7 @@ func TestCompactSidebarPreservesConversationDark(t *testing.T) {
 
 func TestCompactSidebarKeepsWorkingExpansionAcrossSessions(t *testing.T) {
 	var older, latest string
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.sessions[1]["status"] = "running"
 		s.observeSessionActivity("remote", []Object{s.sessions[1]})
@@ -54,7 +54,7 @@ func TestCompactSidebarKeepsWorkingExpansionAcrossSessions(t *testing.T) {
 func testCompactSidebar(t *testing.T, dark bool) {
 	t.Helper()
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, &mobileDemo{newDemoAPI()})
 		s.dark = dark
 		s.applyColors()

@@ -42,7 +42,7 @@ func TestServiceLinksAndLocalWebView(t *testing.T) {
 	defer service.Close()
 	link := strings.TrimPrefix(service.URL, "http://") + "/app?q=1#here"
 	var state *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		state = newState(cx, newDemoAPI())
 		state.target = control.LocalTarget
 		m := Message{ID: "preview", Role: "assistant", Text: "预览地址：" + link + " 。"}
@@ -91,7 +91,7 @@ func TestPortMappingSurvivesChatSwitchAndStopsFromPanel(t *testing.T) {
 	u, _ := webpreview.Parse(service.URL)
 	api := &pendingPreviewAPI{&previewAPI{newDemoAPI(), webpreview.NewHost(t.Context())}, make(chan struct{})}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, api)
 		s.target = "preview-device"
 		s.devices = []Object{{"id": s.target, "connected": true, "webPreview": true}}
@@ -176,7 +176,7 @@ func TestRemoteMessageOpensDevicePreview(t *testing.T) {
 	api := &previewAPI{newDemoAPI(), webpreview.NewHost(t.Context())}
 	const path = "/ui?tab=logs#details"
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, api)
 		s.target = "preview-device"
 		s.devices = []Object{{"id": s.target, "webPreview": true, "connected": true}}
@@ -287,7 +287,7 @@ func TestDesktopServicePreviewWindow(t *testing.T) {
 		opts = append(opts, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	}
 	var s *State
-	app := nsgotest.StartApp(t, func(app *core.Scope) {
+	app := startRenderedApp(t, func(app *core.Scope) {
 		app.SetMainView(func(cx *core.Scope) core.Node {
 			s = newState(cx, api)
 			s.target = "preview-device"

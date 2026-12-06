@@ -20,7 +20,7 @@ import (
 func TestTerminalDividerTracksDragDuringWorkspaceUpdates(t *testing.T) {
 	var heights []core.Points
 	var initial core.Points
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.selectedTerminal().visible = true
 		return s.withTerminal(cx, core.View{Style: fill, OnLayout: func(b core.Bounds) {
@@ -51,7 +51,7 @@ func TestTerminalDividerTracksDragDuringWorkspaceUpdates(t *testing.T) {
 
 func TestTerminalDividerPreservesMessagePosition(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.selectedTerminal().visible = true
 		turns := []Object{}
@@ -156,7 +156,7 @@ func TestTerminalTabRestoresScrollPosition(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = manager.Close() })
 	dispatcher := &control.Dispatcher{Terminals: manager, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
 		s.api = &terminalUITestAPI{s.api, dispatcher}

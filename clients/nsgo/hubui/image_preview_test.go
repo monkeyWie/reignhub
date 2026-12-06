@@ -20,7 +20,7 @@ func sizedGalleryFixture(t *testing.T, width, height int, opts ...nsgotest.Optio
 		opts = append(opts, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	}
 	opts = append([]nsgotest.Option{nsgotest.Size(820, 620)}, opts...)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, newDemoAPI())
 		s.applyColors()

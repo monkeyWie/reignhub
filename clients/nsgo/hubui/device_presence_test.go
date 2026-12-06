@@ -38,7 +38,7 @@ func (f *directoryFixture) Call(ctx context.Context, method string, p Object, ta
 func TestDeviceListShowsServerPresenceWithoutConnecting(t *testing.T) {
 	f := &directoryFixture{pairingFixture: &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 2), finish: make(chan error, 1)}}
 	f.online.Store(true)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, f, true)
 	}, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
@@ -70,7 +70,7 @@ func TestDeviceListShowsServerPresenceWithoutConnecting(t *testing.T) {
 }
 
 func TestPresenceTextDoesNotConfuseOfflineWithDisconnected(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		for _, test := range []struct {
 			online  any
@@ -111,7 +111,7 @@ func (f *cachedPresenceAPI) Call(ctx context.Context, method string, p Object, t
 func TestOfflineDeviceOpensCacheAndConnectsOnceWhenPresenceReturns(t *testing.T) {
 	f := &cachedPresenceAPI{cachedWorkspaceAPI: &cachedWorkspaceAPI{demoAPI: newDemoAPI(), connectResult: make(chan error, 1), liveRelease: make(chan struct{})}}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.width.Set(390)
 		s.initialize()
@@ -157,7 +157,7 @@ func TestOfflineDeviceOpensCacheAndConnectsOnceWhenPresenceReturns(t *testing.T)
 func TestPresencePausesEstablishedRecoveryAndResumesOnOnline(t *testing.T) {
 	f := &cachedPresenceAPI{cachedWorkspaceAPI: &cachedWorkspaceAPI{demoAPI: newDemoAPI(), connectResult: make(chan error, 1), liveRelease: make(chan struct{})}}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.devices = []Object{{"id": "demo-device", "autoReconnect": true}}
 		s.connection("demo-device").established = true
@@ -255,7 +255,7 @@ func checkPairedDeviceMenu(t *testing.T, phone bool) {
 	if phone {
 		env = core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.applyColors()
 		s.devices = []Object{{"id": "fixture-host", "name": "Studio MacBook Pro", "platform": "darwin", "connected": true, "path": "Relay · QUIC"}}
@@ -306,7 +306,7 @@ func (f *cacheScopeAPI) Call(ctx context.Context, method string, p Object, targe
 func TestManageCacheScopes(t *testing.T) {
 	var s *State
 	api := &cacheScopeAPI{newDemoAPI(), make(chan string, 3)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = api
 		s.devices = []Object{{"id": "offline-mac", "name": "Studio", "connected": false}}

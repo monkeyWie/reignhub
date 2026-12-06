@@ -88,7 +88,7 @@ func TestDesktopMessageSelectionCopy(t *testing.T) {
 
 func startSelectionFixture(t *testing.T, messages ...Object) *nsgotest.App {
 	t.Helper()
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.setTranscript(outgoingTranscript(messages...))
 		return core.Group{

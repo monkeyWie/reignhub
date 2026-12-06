@@ -22,7 +22,7 @@ func assertSearchMessageCentered(t *testing.T, app *nsgotest.App, area, message 
 
 func TestSidebarEmptyGuidanceAndRecovery(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, &localDemo{newDemoAPI()})
 		s.applyColors()
 		s.target = "local"

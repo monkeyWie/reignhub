@@ -17,7 +17,7 @@ func TestWindowsCaptionHitWithTransformedContent(t *testing.T) {
 		t.Skip("requires the isolated native Windows UI harness")
 	}
 	title := fmt.Sprintf("reignhub-caption-fixture-%d", time.Now().UnixNano())
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		desktop.SetTitle(cx, title)
 		s := newState(cx, newDemoAPI())
 		return s.windowFrame(cx, core.View{Style: fill, Children: []core.Node{

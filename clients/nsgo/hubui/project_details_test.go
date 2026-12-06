@@ -10,7 +10,7 @@ import (
 
 func TestProjectDetailsCountsDirectoriesAndScope(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.grouping = groupProject
 		s.sessions[0]["status"] = "waiting"

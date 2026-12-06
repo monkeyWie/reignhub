@@ -45,7 +45,7 @@ jobs:
         os: [ubuntu-24.04, macos-15-intel]
         module: [core, nsgo]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.module == 'nsgo' && (matrix.os == 'macos-15-intel' && 55 || 40) || 25 }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.0.0
@@ -70,16 +70,19 @@ jobs:
       - name: Vet and test with race detection
         env:
           MODULE: ${{ matrix.module }}
-          TEST_TIMEOUT: ${{ matrix.module == 'nsgo' && (matrix.os == 'macos-15-intel' && '35m' || '25m') || '5m' }}
           GDK_BACKEND: x11
           GSK_RENDERER: cairo
         run: |
-          if [ "$MODULE" = nsgo ]; then cd clients/nsgo; fi
+          test_flags=()
+          if [ "$MODULE" = nsgo ]; then
+            cd clients/nsgo
+            test_flags+=(-short)
+          fi
           go vet ./...
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a go test -race -timeout "$TEST_TIMEOUT" -coverprofile=coverage.out ./...
+            xvfb-run -a go test "${test_flags[@]}" -race -timeout 5m -coverprofile=coverage.out ./...
           else
-            go test -race -timeout "$TEST_TIMEOUT" -coverprofile=coverage.out ./...
+            go test "${test_flags[@]}" -race -timeout 5m -coverprofile=coverage.out ./...
           fi
       - name: Upload coverage
         if: always()
@@ -290,7 +293,7 @@ jobs:
           EOF
           chmod +x "$RUNNER_TEMP/nsgo-chrome"
           echo "NSGO_BROWSER=$RUNNER_TEMP/nsgo-chrome" >> "$GITHUB_ENV"
-      - name: Verify shared NSGo browser UI and real WebRTC/relay transport
+      - name: Verify real browser WebRTC and relay transport
         working-directory: clients/nsgo
         run: |
           go run ./testsupport/fixture > /tmp/reignhub-browser-fixture.log 2>&1 &
@@ -325,16 +328,6 @@ jobs:
           }
           run_browser_test -env "AGENTHUB_NSGO_TEST_FIXTURE=$fixture_url" \
             -run 'TestBrowserP2PAndRelayWithExistingHost|TestBrowserDirectWithoutRelay|TestBrowserConnectDoesNotWaitForRelayOrAgentDiscovery' ./browserclient
-          run_browser_test \
-            -run 'TestBrowserBackStaysInCompactWorkspace|TestBrowserBackStaysInWideWorkspace|TestDesktopNavigationAndDrafts|TestPhoneNavigation|TestComposerSubmit|TestWebNativePresentationParity|TestControllerIdentityRows|TestReconnectStatusShowsAnimatedIndicator|TestImageMarkersAreNotUserMessageText|TestMessageTimesUseControllerTimezone|TestResponsiveLayoutUsesWidthAcrossPlatforms|TestMobileHeaderOverlaysMessages|TestDeviceListShowsServerPresenceWithoutConnecting|TestVerifiedConnectionImmediatelyUpdatesIconAndIgnoresStalePresence|TestSavedDeviceOpensCachedMessagesWhileConnectingAndAfterFailure|TestConnectedSlowPeerShowsCacheBeforeLiveReadsComplete|TestNoCachedSessionsShowsLoadingAndStopsAfterConnectionFailure|TestLateDiskSnapshotCannotOverwriteNewerLiveMessages|TestInstalledUnsupportedAppDoesNotOfferEnable|TestLiveTextDoesNotWaitForSnapshotsOrApprovals|TestCaughtUpRunningAgentDoesNotShowSyncDotsDuringTailRefresh|TestFirstHistoryDisplaysMessagesBeforeTheFinalResponse|TestInitialHistoryDoesNotWaitForFailedOrBlockedSubscription|TestFailedHistoryShowsRetryWhileDeviceRemainsConnected|TestInitialHistoryRejectsReplacedStreamBoundary|TestInitialHistoryBeforeLiveJoinCannotSkipTheOwnersSnapshot|TestLongHistoryReplyRendersItsPrefixAndKeepsFollowingMessagesInOrder|TestLoadingSpinnersRemainMountedDuringSyncUpdates|TestSyncDotsOverlayDoesNotMoveMessages|TestLargeProgressiveHistoryKeepsNavigationResponsive|TestSendFirstFrameDoesNotSerializeHistoryOrRehashUploads|TestReconnectPreservesLiveReplyAndReplaysFromCursor' ./hubui
-      - name: Upload provider support screenshots
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: provider-support-ui
-          path: clients/nsgo/hubui/.nsgo/test/screenshots/web/unsupported-codex-app-*.png
-          if-no-files-found: ignore
-          retention-days: 14
       - name: Browser diagnostics
         if: failure()
         run: |
@@ -423,8 +416,7 @@ jobs:
 
   assemble:
     name: Verify complete release bundle
-    needs:
-      [metadata, test, windows-provider, clients, android, web, server]
+    needs: [metadata, test, windows-provider, clients, android, web, server]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

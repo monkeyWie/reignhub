@@ -31,7 +31,7 @@ func sidebarInteractionFixture(cx *core.Scope) *State {
 
 func TestSessionHoverContextMenuAndFilters(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
 		s.sessions[0]["status"] = "idle"
 		s.api = &staticWorkspaceAPI{s.api}
@@ -131,7 +131,7 @@ func TestSessionHoverContextMenuAndFilters(t *testing.T) {
 
 func TestSessionTitleSearchShowsMatchingRows(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 840))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 840))
 	local := "id:" + sessionRowID("working", s.sessions[0])
 	remoteID := sessionRowID("all", s.sessions[1])
 	remote := "id:" + remoteID
@@ -170,7 +170,7 @@ func TestSessionContextMenuLongPress(t *testing.T) {
 		t.Skip("desktop automation sends a held mouse press, not a finger; touch is covered by the headless phone fixture")
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{Locale: "zh-CN", Idiom: core.IdiomPhone, OS: core.OSAndroid}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { s = sidebarInteractionFixture(cx); return s.directory(cx) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{Locale: "zh-CN", Idiom: core.IdiomPhone, OS: core.OSAndroid}))
 	local := "id:" + sessionRowID("working", s.sessions[0])
 	app.LongPress(local)
 	app.WaitFor("id:session-pin-action", time.Second)
@@ -181,7 +181,7 @@ func TestSessionContextMenuLongPress(t *testing.T) {
 }
 
 func TestSessionFilterIdentityAndMembership(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		// Identical leaf names and paths are separate without a shared host key.
 		a, b := copyObject(s.sessions[0]), copyObject(s.sessions[1])
@@ -212,7 +212,7 @@ func TestSessionFilterIdentityAndMembership(t *testing.T) {
 }
 
 func TestProjectFilterFollowsNativeRootChanges(t *testing.T) {
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		project := Object{"id": "game", "name": "Game", "root": "/game"}
 		codex := Object{"id": "editor", "providerId": "codex-app", "deviceId": "local", "projectAssigned": true, "project": project, "projectDir": "/game", "projectKey": "game-repo"}
@@ -258,7 +258,7 @@ func TestProjectFilterFollowsNativeRootChanges(t *testing.T) {
 
 func TestPinnedFiltersKeepOrderAndWorkspace(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.pinned[sessionIdentity(s.sessions[1])] = 2
 		return s.workspaceView(cx)
@@ -306,7 +306,7 @@ func TestPinnedFiltersKeepOrderAndWorkspace(t *testing.T) {
 }
 
 func TestPinnedFilterSheetReturnsAndClears(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		return s.directory(cx)
 	}, nsgotest.Size(390, 720), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
@@ -330,7 +330,7 @@ func TestPinnedFilterSheetReturnsAndClears(t *testing.T) {
 }
 
 func TestFilterMenuKeyboardSelection(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		s.filters.Devices = map[string]bool{"local": true}
 		return core.View{Style: fill.Merge(core.Style{Padding: core.All(24)}), Children: []core.Node{s.sessionFiltersButton(cx)}}
@@ -368,7 +368,7 @@ func TestProjectFilterSearchAndMultiSelect(t *testing.T) {
 				env.OS, env.Idiom = core.OSAndroid, core.IdiomPhone
 			}
 			var s *State
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				s = sidebarInteractionFixture(cx)
 				if phone {
 					s.setAppearance("dark")

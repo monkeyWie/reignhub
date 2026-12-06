@@ -13,7 +13,7 @@ func TestAndroidRootBackNeedsTwoPresses(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("checks platform exit requests with the simulated Android host")
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, &mobileDemo{newDemoAPI()}, false) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, &mobileDemo{newDemoAPI()}, false) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	app.Back()
 	hint := globalBounds(app.Find("id:exit-hint"))
 	if math.Abs(float64(hint.Origin.X+hint.Size.Width/2-195)) > 1 || math.Abs(float64(hint.Origin.Y+hint.Size.Height/2-422)) > 1 {
@@ -40,7 +40,7 @@ func TestAndroidBackConfirmationResetsAfterNavigation(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("checks platform exit requests with the simulated Android host")
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, &mobileDemo{newDemoAPI()}, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, &mobileDemo{newDemoAPI()}, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	app.Back()
 	app.Find("id:exit-hint")
 	openDemoChat(t, app)
@@ -80,7 +80,7 @@ func TestAndroidBackConfirmationResetsAfterNavigation(t *testing.T) {
 
 func TestWorkspaceNavigationControls(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, &mobileDemo{newDemoAPI()})
 		s.installWorkspaceNavigation()
 		s.initialize()

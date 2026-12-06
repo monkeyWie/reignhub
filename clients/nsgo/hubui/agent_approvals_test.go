@@ -31,7 +31,7 @@ func (a *agentApprovalAPI) Call(ctx context.Context, method string, p Object, ta
 }
 func TestAgentPermissionUsesExactOption(t *testing.T) {
 	api := &agentApprovalAPI{demoAPI: newDemoAPI(), decisions: make(chan Object, 1)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, api, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, api, true) }, nsgotest.Size(390, 844))
 	openDemoChat(t, app)
 	app.WaitFor("id:approval-option-approval-once", 3*time.Second)
 	if app.Exists("id:approve-approval") {
@@ -49,7 +49,7 @@ func TestAgentPermissionUsesExactOption(t *testing.T) {
 }
 func TestAgentTextInputUsesStructuredAnswer(t *testing.T) {
 	api := &agentApprovalAPI{demoAPI: newDemoAPI(), input: true, decisions: make(chan Object, 1)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, api, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, api, true) }, nsgotest.Size(390, 844))
 	openDemoChat(t, app)
 	app.WaitFor("id:approval-input-approval", 3*time.Second)
 	app.Clear("id:approval-input-approval")

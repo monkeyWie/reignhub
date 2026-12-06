@@ -74,7 +74,7 @@ func TestAndroidTaskCompletesAfterSwitchingChats(t *testing.T) {
 		latest.Store(object(call.Data))
 		call.Resolve(Object{"running": flag(object(call.Data), "enabled")})
 	})
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Host(host))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Host(host))
 	openDemoChatTask := func() {
 		showSessionDirectory(t, app)
 
@@ -126,7 +126,7 @@ func TestAndroidForegroundServiceRetainsStreamsOnBackground(t *testing.T) {
 		call.Resolve(Object{"running": enabled})
 	})
 	env := core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(env), nsgotest.Host(host))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(env), nsgotest.Host(host))
 	openDemoChat(t, app)
 	app.WaitUntil(time.Second, func() bool {
 		return started.Load() && app.NotificationPermission == core.NotificationsGranted && f.watchStarts.Load() > 0
@@ -172,7 +172,7 @@ func TestAndroidForegroundServiceDenialKeepsSynchronization(t *testing.T) {
 		call.Reject(errors.New("foreground service unavailable"))
 	})
 	env := core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(env), nsgotest.Host(host))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(env), nsgotest.Host(host))
 	openDemoChat(t, app)
 	app.WaitUntil(time.Second, func() bool { return attempts.Load() > 0 && f.watchStarts.Load() > 0 })
 	env.Lifecycle = core.LifecycleBackground
@@ -191,7 +191,7 @@ func TestAndroidTaskStatusIgnoresHistoricalCompletions(t *testing.T) {
 		t.Skip("native notifications")
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		return core.View{}
 	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}))

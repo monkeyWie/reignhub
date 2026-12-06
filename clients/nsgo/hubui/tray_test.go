@@ -13,7 +13,7 @@ func TestTrayShortcutsRestoreWindowAndKeepConversation(t *testing.T) {
 	}
 	var state *State
 	shows := 0
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		state = newState(cx, newDemoAPI())
 		state.target, state.selected = "paired-device", Object{"id": "saved-conversation"}
 		state.draft.Set("未发送的草稿")

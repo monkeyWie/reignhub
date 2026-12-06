@@ -17,7 +17,7 @@ func TestComposerShiftReturnInsertsNewlineWithoutSending(t *testing.T) {
 	}
 	f := &delayedSendAPI{demoAPI: newDemoAPI(), release: make(chan struct{})}
 	close(f.release)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, f)
 		s.devices = []Object{{"id": "demo-device", "connected": true}}
@@ -49,7 +49,7 @@ func TestComposerShiftReturnInsertsNewlineWithoutSending(t *testing.T) {
 func TestComposerReturnClearsWithoutReplacingEditor(t *testing.T) {
 	f := &delayedSendAPI{demoAPI: newDemoAPI(), release: make(chan struct{})}
 	close(f.release)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, f)
 		s.devices = []Object{{"id": "demo-device", "connected": true}}
@@ -145,7 +145,7 @@ func TestUnreachableOwnerPreservesDraftUntilExplicitSendAfterRecovery(t *testing
 	unreachable["writeAccess"] = "readOnly"
 	turns := []Object{{"id": "active", "status": "inProgress"}}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.selected, s.target = row, "demo-device"
@@ -232,7 +232,7 @@ func TestComposerPinyinAcrossSoftWrap(t *testing.T) {
 	f := &delayedSendAPI{demoAPI: newDemoAPI(), release: make(chan struct{})}
 	close(f.release)
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = f
 		return s.workspaceView(cx)

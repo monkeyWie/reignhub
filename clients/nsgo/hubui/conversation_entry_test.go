@@ -21,7 +21,7 @@ func (f *conversationEntryAPI) Call(ctx context.Context, method string, p Object
 }
 func TestMobileSessionEntryStartsAtLatestAfterDelayedHistory(t *testing.T) {
 	f := &conversationEntryAPI{&independentStreamAPI{demoAPI: newDemoAPI(), snapshots: make(chan snapshotRequest, 4), events: make(chan Object, 8), approvalsStarted: make(chan struct{})}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
 
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)

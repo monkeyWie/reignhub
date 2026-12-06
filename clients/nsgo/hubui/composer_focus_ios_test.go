@@ -6,13 +6,12 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestMobileComposerKeyboardOnTap(t *testing.T) {
 	var height atomic.Int32
 	var dismiss func()
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		dismiss = cx.DismissKeyboard
 		s := newState(cx, newDemoAPI())

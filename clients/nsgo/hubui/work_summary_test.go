@@ -142,7 +142,7 @@ func TestWorkSummaryCompletionDark(t *testing.T)  { testWorkSummaryCompletion(t,
 
 func testWorkSummaryCompletion(t *testing.T, dark bool) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.applyColors()
 		s.target, s.selected = "fixture", Object{"id": "s", "providerId": "codex-app"}
@@ -212,7 +212,7 @@ func TestSteeringUsesOneWorkSummaryAndKeepsPendingOrder(t *testing.T) {
 	if len(s.messageRows[3].Attachments) != 1 || len(s.messageRows[1].Details) != 4 {
 		t.Fatal("lost attachment or process details")
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		state := newState(cx, newDemoAPI())
 		state.applyColors()
 		state.target, state.selected = "fixture", s.selected
@@ -261,7 +261,7 @@ func TestCompactionAppearsBetweenProcessGroups(t *testing.T) {
 func TestFailedTurnFeedbackSurvivesRefresh(t *testing.T) {
 	var s *State
 	source := Object{"turns": []Object{{"id": "prior", "status": "failed", "items": []Object{{"id": "first", "role": "user", "text": "First request"}}}, {"id": "t", "status": "inProgress", "items": []Object{{"id": "u", "role": "user", "text": "Second request"}}}}}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.applyColors()
 		s.selected = Object{"id": "s", "providerId": "codex-app"}
@@ -306,7 +306,7 @@ func TestUncertainTurnFeedbackNamesTheOutcome(t *testing.T) {
 		}
 		turns = append(turns, turn)
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.applyColors()
 		s.selected = Object{"id": "s", "providerId": "zcode"}

@@ -18,7 +18,7 @@ func TestActionButtonContentStaysCentered(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, width := range []core.Points{390, 800} {
 			t.Run(fmt.Sprintf("width-%g-dark-%t", width, dark), func(t *testing.T) {
-				app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				app := startRenderedView(t, func(cx *core.Scope) core.Node {
 					(&State{cx: cx}).applyColors()
 					pending := core.NewSignal(cx, false)
 					return core.View{Style: core.Style{Padding: core.All(24), Gap: 20, AlignItems: core.AlignCenter}, Children: []core.Node{
@@ -59,7 +59,7 @@ func TestActionButtonContentStaysCentered(t *testing.T) {
 }
 
 func TestHostAuthorizationButtonLabelsCentered(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.applyColors()
 		s.host = Object{"pending": []Object{{"id": "fixture", "name": "Chrome 157", "kind": "browser", "platform": "darwin", "remember": true, "fingerprint": "0123456789abcdef"}}}
@@ -85,7 +85,7 @@ func testHostAuthorizationClose(t *testing.T, width core.Points, dark bool) {
 	t.Helper()
 	f := &feedbackAPI{demoAPI: newDemoAPI(), requests: make(chan feedbackRequest, 8)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.applyColors()
 		s.host = Object{"pending": []Object{{"id": "fixture", "name": "Microsoft Edge 157", "kind": "browser", "remember": true}}}
@@ -125,7 +125,7 @@ func hostAuthorizationFixture(t *testing.T, expires int64) (*nsgotest.App, *Stat
 	t.Helper()
 	f := &feedbackAPI{demoAPI: newDemoAPI(), requests: make(chan feedbackRequest, 8)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.applyColors()
 		s.host = Object{"pending": []Object{{"id": "fixture", "name": "Microsoft Edge 157", "kind": "browser", "remember": true, "expires": expires}}}
@@ -141,7 +141,7 @@ func hostAuthorizationFixture(t *testing.T, expires int64) (*nsgotest.App, *Stat
 func TestIncomingHostAuthorizationPreservesOpenDialog(t *testing.T) {
 	f := &feedbackAPI{demoAPI: newDemoAPI(), requests: make(chan feedbackRequest, 8)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.applyColors()
 		s.dialog.Set("service-settings")
@@ -250,7 +250,7 @@ func feedbackFixture(t *testing.T) (*nsgotest.App, *State, *feedbackAPI) {
 	t.Helper()
 	f := &feedbackAPI{demoAPI: newDemoAPI(), requests: make(chan feedbackRequest, 8)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.devices = []Object{{"id": "demo-device", "connected": true}}
@@ -366,7 +366,7 @@ func TestApprovalFeedbackPreventsConflictsWithoutBlockingOtherApprovals(t *testi
 }
 
 func TestTouchRowsShowPressFeedbackAndIconNames(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, newDemoAPI(), true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("id:device-demo-device", time.Second)

@@ -66,7 +66,7 @@ func TestTerminalPanelTransientReconnect(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 	d := &control.Dispatcher{Terminals: m, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
 	var api *terminalUIFaultAPI
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
 		api = &terminalUIFaultAPI{API: &terminalUITestAPI{s.api, d}}
@@ -92,7 +92,7 @@ func TestTerminalTabTooltipShowsShellFullPathAndActivity(t *testing.T) {
 	var s *State
 	tab := &terminalTab{}
 	tab.setTitle(shellPath)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		tip := s.terminalTabTooltip(cx, tab)
 		tip.Open = func() bool { return true }
@@ -139,7 +139,7 @@ func TestTerminalCloseRecoversLostAcknowledgement(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	dispatcher := &control.Dispatcher{Terminals: manager, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
 	var api *terminalUIFaultAPI
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
 		api = &terminalUIFaultAPI{API: &terminalUITestAPI{s.api, dispatcher}, loseClose: true}
@@ -199,7 +199,7 @@ func TestDraftTerminalSurvivesAgentBinding(t *testing.T) {
 	dispatcher := &control.Dispatcher{Terminals: manager, RemoteTerminalAllowed: func() bool { return true }}
 	agent := &firstMessageFixture{&projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 2)}, make(chan Object, 8)}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = &terminalUITestAPI{agent, dispatcher}
 		s.devices[1]["terminal"] = true
@@ -279,7 +279,7 @@ func TestTerminalPanelLifecycleAndShortcut(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	d := &control.Dispatcher{Terminals: manager, RemoteTerminalAllowed: func() bool { return true }, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true}}}
 		s.api = &terminalUITestAPI{s.api, d}
@@ -418,7 +418,7 @@ func TestTerminalTabsOwnIndependentShells(t *testing.T) {
 	opened := make(chan string, 2)
 	allowOpen, allowClose := make(chan struct{}), make(chan struct{})
 	var api *terminalProfileFixture
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.device()["terminal"], s.device()["terminalProfiles"] = true, true
 		s.selected["cwd"] = dir
@@ -508,7 +508,7 @@ func TestTerminalDefaultWhileDiscoveringOneShell(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	dispatcher := &control.Dispatcher{Terminals: manager, Providers: map[string]provider.Provider{"pi": terminalUITestProvider{dir: t.TempDir()}}}
 	allow := make(chan struct{})
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.providers = []Object{{"id": "pi", "capabilities": Object{"terminal": true, "terminalProfiles": true}}}
 		s.api = &terminalProfileFixture{API: &terminalUITestAPI{s.api, dispatcher}, profiles: []Object{{"id": "cmd", "name": "cmd"}}, allowDiscovery: allow}

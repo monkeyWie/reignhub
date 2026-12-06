@@ -16,7 +16,7 @@ func TestBrowserFileDropOnComposer(t *testing.T) {
 		t.Skip("requires browser file drag events")
 	}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		s.target, s.selected = "fixture", Object{"id": "session", "providerId": projectDraftProvider}
 		s.devices = []Object{{"id": "fixture", "connected": true}}

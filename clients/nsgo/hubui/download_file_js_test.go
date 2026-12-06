@@ -16,7 +16,7 @@ func TestBrowserAttachmentDownloadHandsOffVerifiedBlob(t *testing.T) {
 	}
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: []byte("attachment fixture")}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.target, s.selected = "fixture", Object{"id": "session", "providerId": "codex-app"}
 		return core.View{Style: fill, Children: []core.Node{s.downloadButton(cx), s.fileTile(cx, f.attachment), s.downloadFlights(cx)}}

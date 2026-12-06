@@ -8,7 +8,7 @@ import (
 )
 
 func TestQuestionReplyCard(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, newDemoAPI())
 		m := Message{ID: "reply", Role: "user", Text: "<send_user_message_question_reply>\n[{\"questionItemId\":\"internal-call\",\"question\":\"是否允许我点击 Chrome 中的 Authorize，授予 Wrangler 部署 Workers、D1 和绑定 reignhub.app 所需的权限？\",\"answer\":\"允许，点击 Authorize 并继续部署\"}]\n</send_user_message_question_reply>"}

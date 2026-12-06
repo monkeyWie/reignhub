@@ -47,7 +47,7 @@ func workspaceLayoutFixture(cx *core.Scope) *State {
 
 func TestSidebarTogglePreservesWorkspace(t *testing.T) {
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1100, 820), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
@@ -127,7 +127,7 @@ func TestSidebarTogglePreservesWorkspace(t *testing.T) {
 }
 
 func TestLocalManagementFlatSurface(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1100, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))

@@ -107,7 +107,7 @@ func TestAttachmentDownloadRetryAfterDirectoryGrantExpires(t *testing.T) {
 	var state *State
 	var task *attachmentDownload
 	var picked func(string, error)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		state = newState(cx, newDemoAPI())
 		state.downloads.pick = func(_ *core.Scope, done func(string, error)) { picks++; picked = done }
 		task = &attachmentDownload{name: "sample.txt", directory: "old", status: core.NewSignal(cx, downloadStatus{phase: "queued"})}
@@ -145,7 +145,7 @@ func TestAttachmentDownloadChoosesDirectoryBeforeReading(t *testing.T) {
 	f := &linkRoutingAPI{downloadFixture: &downloadFixture{demoAPI: newDemoAPI(), data: []byte("verified zip"), gate: make(chan struct{})}, routes: make(chan string, 8)}
 	var s *State
 	var pick func(string, error)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.target, s.selected = "owner", Object{"providerId": "codex-app", "id": "original"}
 		s.downloads.pick = func(_ *core.Scope, done func(string, error)) { pick = done }
@@ -251,7 +251,7 @@ func TestAttachmentDownloadAfterMenuDismissalAndTransferFailure(t *testing.T) {
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: bytes.Repeat([]byte("fixture"), 32000), chunks: make(chan struct{}), corrupt: true}
 	var s *State
 	var rowGeneration *core.Signal[int]
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.target, s.selected = "owner", Object{"providerId": "codex-app", "id": "original"}
 		s.transcript = Object{"turns": []Object{{"id": "live", "status": "inProgress"}}}
@@ -306,7 +306,7 @@ func testPhoneDownloadManager(t *testing.T, dark bool) {
 	var s *State
 	var runs int
 	var picked func(string, error)
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetLocale("zh-Hans")
 		s = newState(cx, newDemoAPI())
 		s.setAppearance(choose(dark, "dark", "light"))
@@ -339,7 +339,7 @@ func testPhoneDownloadManager(t *testing.T, dark bool) {
 }
 
 func TestAttachmentDownloadProgressView(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.downloads.tasks.Set([]*attachmentDownload{{name: "file.zip", status: core.NewSignal(cx, downloadStatus{phase: "downloading", received: 38, total: 100})}})
 		return core.View{Style: fill, Children: []core.Node{s.downloadButton(cx), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
@@ -358,7 +358,7 @@ func TestDownloadFromCardAnimatesOnlyAfterDirectoryChoice(t *testing.T) {
 	var s *State
 	var chooseDir func(string, error)
 	var flight *downloadFlight
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.target, s.selected = "owner", Object{"id": "session", "providerId": "codex-app"}
 		s.downloads.pick = func(_ *core.Scope, done func(string, error)) { chooseDir = done }
@@ -401,7 +401,7 @@ func TestDownloadCompletedRowUsesPopoverWidth(t *testing.T) {
 	}
 	for _, width := range []core.Points{320, 740} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				s := newState(cx, newDemoAPI())
 				s.setAppearance("dark")
 				file := savedDownload{name: "x-downloader-1.2.0.zip", path: "/Users/fixture/Downloads/x-downloader-1.2.0.zip", folderLabel: "/Users/fixture/Downloads"}
@@ -562,7 +562,7 @@ func textPreviewOnPhone(t *testing.T, dark bool) {
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: []byte("line one\nline two")}
 	a := f.attachment()
 	a["kind"], a["name"], a["mime"] = "file", "notes.txt", "text/plain"
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, f)
 		s.target, s.selected = "fixture", Object{"providerId": "codex-app", "id": "session"}

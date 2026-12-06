@@ -81,7 +81,7 @@ func startCachedWorkspace(t *testing.T, connected bool, noCache ...bool) (*nsgot
 	if len(noCache) > 0 {
 		f.noCache.Store(noCache[0])
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
 
 	return app, f
@@ -169,7 +169,7 @@ func TestLateDiskSnapshotCannotOverwriteNewerLiveMessages(t *testing.T) {
 	base.online.Store(true)
 	close(base.liveRelease)
 	f := &lateSnapshotAPI{cachedWorkspaceAPI: base, started: make(chan struct{}), release: make(chan struct{})}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	showSessionDirectory(t, app)
 
 	app.WaitFor(sessionSelector("demo-device", "codex-app", "demo-chat"), time.Second)

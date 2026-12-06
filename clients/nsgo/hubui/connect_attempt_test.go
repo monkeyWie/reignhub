@@ -47,7 +47,7 @@ func (f *pairingFixture) Call(ctx context.Context, method string, p Object, targ
 func startPairing(t *testing.T) (*nsgotest.App, *pairingFixture) {
 	t.Helper()
 	f := &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 2), finish: make(chan error, 1)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("id:connect-device", time.Second)
@@ -132,7 +132,7 @@ func (f *retryProgressFixture) Call(ctx context.Context, method string, p Object
 }
 func TestRetryKeepsStatusPanelAndShowsActualTransportSteps(t *testing.T) {
 	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 8), finish: make(chan error, 1)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	openDemoChat(t, app)
 	app.Type("id:chat-input", "重试时保留草稿")
 	app.Press("id:connection-status-demo-device")
@@ -184,7 +184,7 @@ func TestRetryKeepsStatusPanelAndShowsActualTransportSteps(t *testing.T) {
 }
 func TestCanceledRetryStopsTimerAndAllowsAnotherRetry(t *testing.T) {
 	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 8), finish: make(chan error, 1)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	openDemoChat(t, app)
 	app.Press("id:connection-status-demo-device")
 	app.Press("id:connection-retry")
@@ -274,7 +274,7 @@ func TestSwitchRelayWhileAwaitingPairingApproval(t *testing.T) {
 }
 func TestDeviceCanChangeRelayDuringReconnect(t *testing.T) {
 	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 4), finish: make(chan error, 1)}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
 	openDemoChat(t, app)
 	app.Press("id:connection-status-demo-device")
 	app.Press("id:connection-relay-only")

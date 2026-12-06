@@ -12,7 +12,7 @@ import (
 func TestMessageTableOverflowThumbRevealsLastColumn(t *testing.T) {
 	wide := "| 路径 | 地点 | 连接方式 | 最后一列 |\n|---|---|---|---|\n| 两端在同一网络中 | 从控制端发起新的连接 | 通过之前保存的地址恢复会话 | 独立节点地址 |"
 	var message *core.Signal[string]
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.applyColors()
 		installScrollbars(cx)
@@ -47,7 +47,7 @@ func TestMessageTableOverflowThumbRevealsLastColumn(t *testing.T) {
 
 func TestMessageCodeScrollbarFollowsAndDrags(t *testing.T) {
 	code := "BEGIN_" + strings.Repeat("0123456789", 20) + "_END"
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := newState(cx, newDemoAPI())
 		s.applyColors()
 		installScrollbars(cx)

@@ -50,7 +50,7 @@ func (f *lockedChatAPI) Call(ctx context.Context, method string, p Object, targe
 func lockedConversation(t *testing.T, f API, width core.Points, fork, dark bool) (*nsgotest.App, *State) {
 	t.Helper()
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.setAppearance(choose(dark, "dark", "light"))
@@ -73,7 +73,7 @@ func TestRestoredCodexComposerWaitsForLiveWriterCheck(t *testing.T) {
 				f.sessions[0]["writeAccess"] = "readOnly"
 			}
 			var s *State
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				s = newState(cx, f)
 				s.ready = true
 				s.restoreSession = Object{"deviceId": "demo-device", "providerId": "codex-app", "id": "demo-chat"}
@@ -251,7 +251,7 @@ func testLockedComposerBranch(t *testing.T, width core.Points, dark bool) {
 
 func TestLockedComposerKeepsOrdinarySidebarStatus(t *testing.T) {
 	var row string
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
 		s.sessions[0]["writeAccess"] = "readOnly"
 		row = sessionRowID("working", s.sessions[0])

@@ -53,7 +53,7 @@ func (f *previewUploadAPI) Call(ctx context.Context, method string, p Object, ta
 func TestBitmapPreviewBeforeUploadAndRetryRecovery(t *testing.T) {
 	f := &previewUploadAPI{attachmentFixture: &attachmentFixture{demoAPI: newDemoAPI(), store: assets.New(t.TempDir())}, writes: make(chan struct{})}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.applyColors()
 		s.target, s.selected = "fixture", Object{"id": "session", "providerId": "codex-app"}
@@ -107,7 +107,7 @@ func TestBitmapPreviewBeforeUploadAndRetryRecovery(t *testing.T) {
 func TestBitmapPreparationStaysWithItsDraftAfterNavigation(t *testing.T) {
 	f := &previewUploadAPI{attachmentFixture: &attachmentFixture{demoAPI: newDemoAPI(), store: assets.New(t.TempDir())}, writes: make(chan struct{})}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.target, s.selected = "fixture", Object{"id": "original", "providerId": "codex-app"}
 		s.devices = []Object{{"id": "fixture", "connected": true}}
@@ -196,7 +196,7 @@ func TestClipboardUploadAndImageGallery(t *testing.T) {
 	var confirmed Object
 	var refresh func()
 	var pasteFixture, publishFixture func()
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s := newState(cx, f)
 		refresh = func() { cx.Post(s.changed) }
@@ -388,7 +388,7 @@ func waitForReadyUploads(app *nsgotest.App, s *State, count int) {
 func TestFourUploadsQueueRetryLostACKsAndAwaitConfirmationBelow100(t *testing.T) {
 	f := &unreliableUploadAPI{attachmentFixture: &attachmentFixture{demoAPI: newDemoAPI(), store: assets.New(t.TempDir())}, writes: make(chan struct{}), finish: make(chan struct{})}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.target = "fixture"
@@ -426,7 +426,7 @@ func TestFourUploadsQueueRetryLostACKsAndAwaitConfirmationBelow100(t *testing.T)
 func TestUploadRemovalCancelsActiveAndSkipsQueuedFile(t *testing.T) {
 	f := &unreliableUploadAPI{attachmentFixture: &attachmentFixture{demoAPI: newDemoAPI(), store: assets.New(t.TempDir())}, writes: make(chan struct{}), finish: make(chan struct{})}
 	var s *State
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
 		s.target = "fixture"
