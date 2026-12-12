@@ -11,6 +11,8 @@ import (
 	"syscall/js"
 	"testing"
 	"time"
+
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 )
 
 func browserConnectLatency(t *testing.T) {
@@ -29,6 +31,24 @@ func browserConnectLatency(t *testing.T) {
 		t.Fatal(err)
 	}
 	setup, stop := context.WithTimeout(context.Background(), 4*time.Second)
+	// A fast direct connection skips the spare relay. Hold ICE until the
+	// slow relay is actually dialing so this exercises its lifetime.
+	dialing := make(chan struct{}, 1)
+	setup = connectivity.WithProgress(setup, func(event connectivity.Progress) {
+		if event.ID == "relay-ready" && event.State == "running" {
+			select {
+			case dialing <- struct{}{}:
+			default:
+			}
+		}
+	})
+	p.ICEServers = func(ctx context.Context) []string {
+		select {
+		case <-dialing:
+		case <-ctx.Done():
+		}
+		return nil
+	}
 	c, err := Connect(setup, p)
 	stop()
 	if err != nil {
