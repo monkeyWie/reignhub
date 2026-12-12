@@ -5,17 +5,19 @@ COPY --from=go-toolchain /usr/local/go /usr/local/go
 COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 ENV PATH="/usr/local/go/bin:${PATH}"
 WORKDIR /src
+COPY package.json pnpm-lock.yaml ./
+RUN apt-get update && apt-get install -y --no-install-recommends zip && rm -rf /var/lib/apt/lists/*
+RUN corepack pnpm install --frozen-lockfile --ignore-scripts
 COPY go.mod go.sum LICENSE ./
 COPY internal ./internal
 COPY pkg ./pkg
 COPY cmd/reignhub-server ./cmd/reignhub-server
 COPY clients/nsgo ./clients/nsgo
 COPY scripts/build.sh scripts/go-toolexec.sh ./scripts/
-COPY scripts/platform/build-console.mjs ./scripts/platform/build-console.mjs
+COPY scripts/platform/build-console.mjs scripts/platform/sqlite-worker.mjs ./scripts/platform/
 COPY apps/site/components/console-loading.css ./apps/site/components/console-loading.css
 COPY apps/site/app/icon.png ./apps/site/app/icon.png
 ARG VERSION=dev
-# A Docker build only needs Node built-ins and Go, not Next.js or Cloudflare.
 RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     VERSION="$VERSION" node scripts/platform/build-console.mjs --self-hosted \
  && rm -rf internal/webui/assets \

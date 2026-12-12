@@ -38,6 +38,7 @@ def main():
         web = ROOT / 'build/self-hosted-assets/assets/chat'
     manifest = json.loads((web / 'nsgo.json').read_text())
     required = ['index.html', 'nsgo.json', manifest['loader'], manifest['exec'], manifest['wasm']]
+    required += ['sqlite-worker.mjs', 'wa-sqlite-async.wasm', 'wa-sqlite-LICENSE.txt']
     required += [p['file'] for p in manifest['wasmParts']]
     if not manifest['wasmParts'] or any(not (web / name).is_file() for name in required):
         raise SystemExit('Expected the optimized console with a complete WASM part manifest')

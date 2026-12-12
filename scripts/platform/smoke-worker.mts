@@ -95,6 +95,9 @@ try {
       "/healthz",
       "/chat/",
       "/assets/chat/nsgo.json",
+      "/assets/chat/sqlite-worker.mjs",
+      "/assets/chat/wa-sqlite-async.wasm",
+      "/assets/chat/wa-sqlite-LICENSE.txt",
       "/api/account",
     ]) {
       assert.equal((await fetch(origin + path)).status, 200, path);
