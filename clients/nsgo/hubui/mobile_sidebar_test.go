@@ -8,6 +8,40 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func TestMobileSessionSwipeActions(t *testing.T) {
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.setAppearance("light")
+		return s.workspaceView(cx)
+	}, nsgotest.Size(320, 680), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	showSessionDirectory(t, app)
+	ss := s.sessions[2]
+	key := sessionIdentity(ss)
+	selector := func(section string) string { return "id:swipe-" + sessionRowID(section, ss) }
+	app.WaitFor(selector("pinned"), time.Second)
+	app.Drag(selector("pinned"), core.Point{X: 90})
+	app.Advance(500 * time.Millisecond)
+	app.Screenshot("swipe-session-pin")
+	app.Press(selector("pinned") + " >> role:button 取消置顶")
+	app.WaitFor(selector("all"), time.Second)
+	if s.pinned[key] != 0 {
+		t.Fatal("unpin missed the selected row")
+	}
+	app.Post(func() { s.setAppearance("dark"); s.changed() })
+	app.Settle()
+	app.SwipeAction(selector("all"), "pin")
+	app.WaitFor(selector("pinned"), time.Second)
+	app.Drag(selector("pinned"), core.Point{X: -90})
+	app.Advance(500 * time.Millisecond)
+	app.Screenshot("swipe-session-remove")
+	app.Press(selector("pinned") + " >> role:button 移除")
+	app.WaitUntil(time.Second, func() bool { return s.dialog.GetUntracked() == "remove-session" })
+	if sessionIdentity(s.removalTarget) != key || s.pinned[key] == 0 {
+		t.Fatal("swipe must ask before removing the selected session")
+	}
+}
+
 func TestCompactSidebarPreservesConversation(t *testing.T) {
 	testCompactSidebar(t, false)
 }
@@ -63,7 +97,7 @@ func testCompactSidebar(t *testing.T, dark bool) {
 		return s.workspaceView(cx)
 	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Dark: dark, Locale: "zh-CN"}))
 	app.Find("id:mobile-menu")
-	app.Find("id:welcome-connect")
+	app.Find("id:home-input")
 	if app.Exists("id:session-sidebar") {
 		t.Fatal("compact launch displayed a directory page")
 	}

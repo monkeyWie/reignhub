@@ -2,6 +2,7 @@ package agents
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/monkeyWie/reignhub/internal/config"
@@ -24,8 +25,14 @@ func zcodePreset() config.Agent {
 		if _, err := os.Stat(builtin); err != nil {
 			continue
 		}
+		// Electron's main executable registers a foreground Dock application even
+		// in Node mode. Desktop itself hosts its CLIs with this LSUIElement helper.
+		helper, err := exec.LookPath(filepath.Join(contents, "Frameworks", "ZCode Helper.app", "Contents", "MacOS", "ZCode Helper"))
+		if err != nil {
+			continue
+		}
 		v2 := filepath.Join(home, ".zcode", "v2")
-		def.Command = filepath.Join(contents, "MacOS", "ZCode")
+		def.Command = helper
 		def.Args = []string{entry, "app-server"}
 		// Both provider paths stay explicit: the runtime boots from the table
 		// this host names, so account discovery derives the revision it expects.

@@ -99,9 +99,14 @@ func connectOnce(ctx context.Context, p Pairing, opts Options) (*Client, error) 
 			}
 		}
 	}()
+	return c.verifyCandidate(ctx, opts, allowRelay)
+}
+
+func (c *Client) verifyCandidate(ctx context.Context, opts Options, allowRelay bool) (*Client, error) {
+	w := c.wire
 	connectivity.Report(ctx, "handshake", "正在与被控电脑建立加密握手", connectivity.StageTimeout)
 	handshakeCtx, stopHandshake := context.WithTimeout(ctx, connectivity.StageTimeout)
-	err = w.handshake(handshakeCtx)
+	err := w.handshake(handshakeCtx)
 	stopHandshake()
 	if err != nil {
 		c.Close()
@@ -260,6 +265,9 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.wire.relayLink.close()
+	if c.wire.opts.group != nil {
+		return nil
+	}
 	return c.wire.ws.CloseNow()
 }
 func (c *Client) Call(ctx context.Context, r control.Request, out any) (callErr error) {

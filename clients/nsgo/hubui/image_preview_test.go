@@ -39,6 +39,34 @@ func TestGalleryPortraitFullscreen(t *testing.T) { testGalleryFullscreen(t, 120,
 
 func TestGalleryLargeFullscreen(t *testing.T) { testGalleryFullscreen(t, 1800, 1200, "large") }
 
+func TestGalleryEscapeFromFocusedComposer(t *testing.T) {
+	photo := gridPhotoPNG(t, 240, 160)
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s = newState(cx, newDemoAPI())
+		s.target = "demo-device"
+		s.selected = Object{"id": "session", "providerId": "codex-app"}
+		s.applyColors()
+		image := Object{"kind": "image", "id": "photo", "name": "photo.png", "localData": photo, "width": 240, "height": 160}
+		s.images[s.imageKey(image, false)] = photo
+		msg := Message{ID: "reply", Role: "assistant", Attachments: []Object{image}}
+		return core.View{Style: fill, Children: []core.Node{
+			s.message(cx, func() Message { return msg }), spacer(), s.composer(cx),
+			core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
+		}}
+	}, nsgotest.Size(900, 680), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Focus("id:chat-input")
+	app.Type("id:chat-input", "unfinished draft")
+	app.Press("id:image-photo")
+	app.WaitFor("id:image-preview", time.Second)
+	app.Key("escape")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:image-preview") })
+	if s.draft.GetUntracked() != "unfinished draft" {
+		t.Fatal("dismissing the preview changed the draft")
+	}
+}
+
 func testGalleryFullscreen(t *testing.T, width, height int, shape string) {
 	app := sizedGalleryFixture(t, width, height)
 	app.WaitFor("id:preview-zoom", time.Second)

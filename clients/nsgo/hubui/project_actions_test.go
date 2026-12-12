@@ -1,9 +1,13 @@
 package hubui
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,10 +301,12 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 		app.Focus(remoteProject)
 	} else {
 		app.Hover(remoteProject)
-		app.Advance(500 * time.Millisecond)
 	}
-	if app.Exists("id:group-info-card") || len(f.writes) != 0 {
-		t.Fatal("hovering a project opened details or created a session")
+	app.Advance(500 * time.Millisecond)
+	app.WaitFor("id:group-info-card", time.Second)
+	app.Find(`id:group-info-card >> text:C:\work\reign`)
+	if len(f.writes) != 0 {
+		t.Fatal("previewing a project created a session")
 	}
 	app.Screenshot("project-picker-paths")
 	if s.collapsed[project.Group] || str(s.selected, "id") != "design" {
@@ -333,13 +339,27 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 	if len(f.writes) != 0 || s.projectDraft(s.selected) == nil {
 		t.Fatal("project selection must only open a draft")
 	}
+	app.Find("id:start-composer >> id:composer-card")
+	app.Find("text:想在 reign 中做点什么？")
+	if app.Exists("id:chat-message-list") {
+		t.Fatal("new sidebar project displayed an empty transcript")
+	}
+	app.Screenshot("new-session-selected-project")
+	input := app.Find("id:chat-input")
+	card := globalBounds(app.Find("id:composer-card"))
 	app.Type("id:chat-input", "first message")
 	app.Press("id:model-selector")
+	if app.Find("id:chat-input").ID != input.ID || globalBounds(app.Find("id:composer-card")) != card {
+		t.Fatal("opening the model picker moved the project composer")
+	}
 	if !app.Find("id:project-agent-pi").Props.Selected {
 		t.Fatal("the Agent filter did not set the initial draft Agent")
 	}
 	app.Press("id:project-agent-codex-app")
 	app.Key("Escape")
+	app.WaitFor("id:confirm-switch-agent", time.Second)
+	app.Press("id:confirm-switch-agent")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-switch-agent") })
 	if len(f.writes) != 0 || app.Find("id:chat-input").Text != "first message" {
 		t.Fatal("switching Agents changed the draft or issued a host create")
 	}
@@ -431,18 +451,56 @@ func TestProjectCreateTouchAndOfflineScope(t *testing.T) {
 type folderPickerAPI struct {
 	*projectCreationAPI
 	folderCreated bool
+	project       Object
+	loadedNext    atomic.Bool
 }
 
 func (f *folderPickerAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.call" && target == "remote" {
+		switch str(r, "method") {
+		case "projects":
+			if str(r, "provider") == "codex-app" && f.project != nil {
+				return []Object{f.project}, nil
+			}
+			return []Object{}, nil
+		case "project.save":
+			opts := object(r["params"])
+			roots := projectRoots(Object{"project": opts})
+			f.project = Object{"id": "native-project", "name": cmp.Or(str(opts, "name"), projectDirectory(Object{"cwd": roots[0]}).Title), "root": roots[0], "roots": roots}
+			return f.project, nil
+		case "project.read", "project.sync":
+			pr := copyObject(f.project)
+			if str(r, "provider") == "pi" {
+				pr["id"] = "pi-project"
+			}
+			return pr, nil
+		}
+	}
 	if method == "client.call" && str(r, "provider") == "codex-app" && target == "remote" {
 		const home = "/fixture/home"
 		opts := object(r["params"])
 		path := str(opts, "path")
 		switch str(r, "method") {
 		case "directory.list":
+			path = strings.TrimSuffix(path, "/")
 			switch path {
+			case "/fixture/many":
+				if str(r, "cursor") == "next" {
+					f.loadedNext.Store(true)
+					return Object{"path": path, "folders": []Object{{"name": "z", "path": path + "/z"}}}, nil
+				}
+				dirs := []Object{}
+				for i := 0; i < 72; i++ {
+					name := fmt.Sprintf("folder-%02d", i)
+					dirs = append(dirs, Object{"name": name, "path": path + "/" + name})
+				}
+				return Object{"path": path, "folders": dirs, "nextCursor": "next"}, nil
 			case "", home:
-				return Object{"path": home, "parent": "/fixture", "folders": []Object{{"name": "work", "path": home + "/work"}}}, nil
+				var folders []Object
+				for _, name := range []string{"bin", "Public", "Library", "Workbuddy", "work", "Documents"} {
+					folders = append(folders, Object{"name": name, "path": home + "/" + name})
+				}
+				return Object{"path": home, "parent": "/fixture", "folders": folders}, nil
 			case home + "/work":
 				return Object{"path": path, "parent": home}, nil
 			case home + "/work/new":
@@ -467,6 +525,11 @@ func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := workspaceLayoutFixture(cx)
 		s.api = f
+		for _, w := range s.workspaces {
+			for _, a := range w.providers {
+				object(a["capabilities"])["projectManage"] = true
+			}
+		}
 		return s.workspaceView(cx)
 	}, nsgotest.Size(1024, 800), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	app.Press("id:new-session")
@@ -474,24 +537,85 @@ func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
 	if app.Exists("id:new-session-cwd") {
 		t.Fatal("browsing before host selection")
 	}
+	assertProjectFieldAlignment(t, app)
+	app.Screenshot("project-editor-empty")
+	app.Press("id:project-change-device")
 	app.Press("id:project-device-remote")
+	app.Press("id:project-add-folder")
 	child := "id:" + sessionFilterID("folder", "/fixture/home/work")
 	app.WaitFor(child, time.Second)
-	app.Press(child)
+	field := "id:new-session-cwd"
+	replace := func(text string) {
+		app.Clear(field)
+		app.Type(field, text)
+	}
+	replace("~/B")
+	for _, name := range []string{"bin", "Library", "Public", "Workbuddy"} {
+		app.WaitFor("id:"+sessionFilterID("folder", "/fixture/home/"+name), time.Second)
+	}
+	if app.Exists(child) || !app.Find("id:folder-use").Props.Disabled {
+		t.Fatal("a substring query includes an unrelated folder or can be confirmed")
+	}
+	app.Screenshot("folder-browser-filter")
+	result := func(name string) string { return "id:" + sessionFilterID("folder", "/fixture/home/"+name) }
+	app.Key("down")
+	app.WaitUntil(time.Second, func() bool { return app.Find(result("Library")).Props.Selected })
+	app.Key("down")
+	app.WaitUntil(time.Second, func() bool { return app.Find(result("Public")).Props.Selected })
+	app.Key("up")
+	app.WaitUntil(time.Second, func() bool { return app.Find(result("Library")).Props.Selected })
+	replace("~/work")
+	app.Key("Enter")
+	if !app.Exists(field) || !app.Find("id:folder-use").Props.Disabled {
+		t.Fatal("exact name was confirmed without its trailing separator")
+	}
+	app.Key("down")
+	app.Key("down")
+	app.WaitUntil(time.Second, func() bool { return app.Find(child).Props.Selected })
+	app.Key("Enter")
 	app.WaitUntil(time.Second, func() bool {
-		return app.Find("id:new-session-cwd").Text == "/fixture/home/work" && !app.Find("id:folder-new").Props.Disabled
+		return app.Find(field).Focused && app.Find(field).Text == "~/work/" && !app.Find("id:folder-new").Props.Disabled
 	})
-	app.Press("id:folder-parent")
+	replace("/fixture/many/")
+	app.WaitFor("id:"+sessionFilterID("folder", "/fixture/many/folder-00"), time.Second)
+	app.Scroll("id:folder-list", 5000)
+	app.WaitUntil(time.Second, f.loadedNext.Load)
+	replace("~/")
 	app.WaitFor(child, time.Second)
-	app.Press(child)
+	replace("/fixture/many/z")
+	app.WaitFor("id:"+sessionFilterID("folder", "/fixture/many/z"), time.Second)
+	if !app.Find("id:folder-use").Props.Disabled {
+		t.Fatal("a match from a later page confirmed its parent")
+	}
+	replace("~/missing/")
+	app.WaitFor("id:folder-retry", time.Second)
+	if !app.Find("id:folder-use").Props.Disabled {
+		t.Fatal("missing directory can be added")
+	}
+	replace("/fixture/home/work/")
 	app.WaitUntil(time.Second, func() bool { return !app.Find("id:folder-new").Props.Disabled })
 	app.Press("id:folder-new")
 	app.Type("id:folder-name", "new")
 	app.Press("id:folder-create")
 	app.WaitUntil(time.Second, func() bool {
-		return app.Find("id:new-session-cwd").Text == "/fixture/home/work/new" && !app.Find("id:create-session-confirm").Props.Disabled
+		return app.Find("id:new-session-cwd").Text == "/fixture/home/work/new/" && !app.Find("id:folder-use").Props.Disabled
 	})
+	app.Press("id:folder-use")
+	app.Press("id:project-add-folder")
+	app.WaitFor(child, time.Second)
+	app.WaitUntil(time.Second, func() bool { return app.Find(field).Focused })
+	app.Key("Enter")
+	app.WaitFor("id:project-name", time.Second)
+	app.Press("id:project-change-device")
+	app.Press("id:project-device-local")
+	if !app.Find("id:create-session-confirm").Props.Disabled {
+		t.Fatal("a different host inherited the roots")
+	}
+	app.Press("id:project-change-device")
+	app.Press("id:project-device-remote")
+	app.Press("id:primary-" + sessionFilterID("root", "/fixture/home"))
 	app.Screenshot("remote-project-folder")
+	app.Press("id:primary-" + sessionFilterID("root", "/fixture/home/work/new"))
 	app.Press("id:create-session-confirm")
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
 	if len(f.writes) != 0 {
@@ -505,6 +629,9 @@ func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
 	}
 	app.Press("id:project-agent-pi")
 	app.Key("Escape")
+	app.WaitFor("id:confirm-switch-agent", time.Second)
+	app.Press("id:confirm-switch-agent")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-switch-agent") })
 	if app.Find("id:chat-input").Text != "fixture" || len(f.writes) != 0 {
 		t.Fatal("switching Agent consumed draft")
 	}
@@ -516,4 +643,86 @@ func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
 	}
 	w.result <- nil
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
+}
+
+func TestEditProjectPhoneKeepsPrimaryAfterRemoval(t *testing.T) {
+	path := "/device/source/very-long-repository-name/mobile-app/checkout"
+	project := Object{"id": "native-project", "name": "Mobile workspace", "root": path, "roots": []string{path, "/fixture/home/work"}}
+	f := &folderPickerAPI{projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 1)}, project: project}
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.api = f
+		s.setAppearance("dark")
+		for _, a := range s.workspaces["remote"].providers {
+			if str(a, "id") == "codex-app" {
+				caps := object(a["capabilities"])
+				caps["projectManage"], caps["projectCreate"], caps["projectList"] = true, true, true
+			}
+		}
+		s.openSessionCreation(nil)
+		return s.workspaceView(cx)
+	}, nsgotest.Size(360, 720), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	ss := Object{"deviceId": "remote", "providerId": "codex-app", "projectAssigned": true, "project": project, "cwd": path}
+	edit := "id:edit-" + (deviceProjectKey{"remote", sessionProjectKey(ss)}).rowID()
+	app.WaitFor(edit, time.Second)
+	app.Press(edit)
+	app.WaitFor("id:project-name", time.Second)
+	assertProjectFieldAlignment(t, app)
+	app.Screenshot("project-editor-phone-dark")
+	app.Press("id:project-add-folder")
+	app.WaitFor("id:"+sessionFilterID("folder", "/fixture/home/Library"), time.Second)
+	app.Clear("id:new-session-cwd")
+	app.Type("id:new-session-cwd", "~/b")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:" + sessionFilterID("folder", "/fixture/home/work")) })
+	app.Screenshot("folder-browser-phone-filter")
+	app.Press("id:back-to-projects")
+	app.WaitFor("id:project-name", time.Second)
+	app.Press("id:name-" + sessionFilterID("root", path))
+	if app.Find("id:path-"+sessionFilterID("root", path)).Text != path {
+		t.Fatal("incomplete folder path")
+	}
+	if !app.Find("id:project-change-device").Props.Disabled {
+		t.Fatal("editing can change the owning device")
+	}
+	remove := "id:remove-" + sessionFilterID("root", path)
+	app.Press(remove)
+	app.Clear("id:project-name")
+	app.Type("id:project-name", "Renamed")
+	app.Key("Enter")
+	app.Press("id:create-session-confirm")
+	app.WaitFor("id:project-search", time.Second)
+	if str(f.project, "root") != "/fixture/home/work" || str(f.project, "name") != "Renamed" || len(projectRoots(Object{"project": f.project})) != 1 {
+		t.Fatal(f.project)
+	}
+}
+
+func assertProjectFieldAlignment(t *testing.T, app *nsgotest.App) {
+	t.Helper()
+	name := globalBounds(app.Find("id:project-name"))
+	device := globalBounds(app.Find("id:project-change-device"))
+	if name.Origin.X != device.Origin.X || name.Size != device.Size || name.Size.Height < 40 || name.Origin.Y+name.Size.Height >= device.Origin.Y {
+		t.Fatalf("name and device fields: %v, %v", name, device)
+	}
+}
+
+func TestFolderQueryUsesRemoteSeparators(t *testing.T) {
+	for _, tc := range []struct {
+		input, home, parent, leaf string
+		windows                   bool
+	}{
+		{"~/b", "/home/u", "", "b", false},
+		{"~/Public/", "/home/u", "/home/u/Public/", "", false},
+		{"/", "/home/u", "/", "", false},
+		{"/tmp/a\\b", "/home/u", "/tmp/", "a\\b", false},
+		{"~\\src\\", "C:\\Users\\me", "C:\\Users\\me\\src\\", "", true},
+		{"D:/Work/books", "C:\\Users\\me", "D:\\Work\\", "books", true},
+		{"D:\\", "C:\\Users\\me", "D:\\", "", true},
+		{"\\\\server\\share\\music", "C:\\Users\\me", "\\\\server\\share\\", "music", true},
+	} {
+		dir, q := folderQuery(tc.input, tc.home, tc.windows)
+		if dir != tc.parent || q != tc.leaf {
+			t.Errorf("%q: got parent %q, leaf %q", tc.input, dir, q)
+		}
+	}
 }

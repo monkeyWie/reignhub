@@ -116,6 +116,9 @@ func (r *zcodeRuntime) Open(ctx context.Context, cwd, native string) (string, er
 	}
 	method := "session/create"
 	params := map[string]any{"workspace": map[string]string{"workspaceKey": cwd, "workspacePath": cwd}}
+	if dirs := r.host.additionalDirectories(r.localID); len(dirs) > 0 {
+		params["additionalDirectories"] = dirs
+	}
 	if native != "" {
 		method = "session/resume"
 		params["sessionId"] = native

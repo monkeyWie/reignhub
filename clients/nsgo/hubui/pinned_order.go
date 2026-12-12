@@ -4,9 +4,9 @@ import (
 	"math"
 	"sort"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type pinnedDrag struct {
@@ -68,12 +68,12 @@ func (s *State) movePinned(ss Object, delta int) {
 func (s *State) pinOrderMenu(cx *core.Scope, item func() directoryRow) core.Node {
 	return core.Show{When: func() bool { s.read(); return item().Section == "pinned" }, Then: func(cx *core.Scope) core.Node {
 		return core.View{Children: []core.Node{
-			ui.MenuItem{TestID: "pin-move-up", Text: "上移", Icon: lucide.ArrowUp, Disabled: func() bool {
+			sessionMenuItem{TestID: "pin-move-up", Icon: lucide.ArrowUp, Text: locales.For(cx).MenuMoveUp(), Disabled: func() bool {
 				s.read()
 				keys := s.pinnedOrder()
 				return len(keys) < 2 || keys[0] == sessionIdentity(item().Session)
 			}, OnSelect: func() { s.movePinned(item().Session, -1) }},
-			ui.MenuItem{TestID: "pin-move-down", Text: "下移", Icon: lucide.ArrowDown, Disabled: func() bool {
+			sessionMenuItem{TestID: "pin-move-down", Icon: lucide.ArrowDown, Text: locales.For(cx).MenuMoveDown(), Disabled: func() bool {
 				s.read()
 				keys := s.pinnedOrder()
 				return len(keys) < 2 || keys[len(keys)-1] == sessionIdentity(item().Session)

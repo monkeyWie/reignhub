@@ -16,7 +16,6 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "migrations_dir": "../../packages/worker-core/migrations",
     },
   ],
   "durable_objects": {

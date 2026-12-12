@@ -141,7 +141,8 @@ func TestNoCachedSessionsShowsLoadingAndStopsAfterConnectionFailure(t *testing.T
 	app.WaitFor("id:session-sidebar", time.Second)
 	app.WaitFor("id:sessions-loading", time.Second)
 	f.connectResult <- errors.New("设备离线")
-	app.WaitFor("id:empty-sessions-action", time.Second)
+	app.WaitForGone("id:sessions-loading", time.Second)
+	app.Find("id:session-list-placeholder")
 	if app.Exists("id:sessions-loading") || app.Exists("id:dialog-connecting") {
 		t.Fatal("failure left an endless loading or modal")
 	}

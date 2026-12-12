@@ -19,19 +19,27 @@ import (
 	"github.com/monkeyWie/reignhub/internal/terminal"
 )
 
-func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
+func TestReconnectSingleAdmissionAndRecovery(t *testing.T) {
 	token := strings.Repeat("r", 32)
 	host := relay.ID()
 	key := strings.Repeat("ab", 32)
 	var resolves atomic.Int32
+	var admissions atomic.Int32
+	var routes atomic.Int32
 	var rejectNext atomic.Bool
 	transport := relay.New(token)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/p2p/v3/routes":
+			routes.Add(1)
+			json.NewEncoder(w).Encode(relay.Routes{})
 		case "/p2p/v3/devices/resolve":
 			resolves.Add(1)
 			json.NewEncoder(w).Encode(map[string]any{"online": true, "device": map[string]any{"id": host, "public": "host-public", "connectionId": "654321", "name": "test host"}})
 		case "/p2p/v3/signal":
+			if r.URL.Query().Get("role") == "client" {
+				admissions.Add(1)
+			}
 			if r.URL.Query().Get("role") == "client" && rejectNext.Swap(false) {
 				http.Error(w, "stale route", http.StatusServiceUnavailable)
 				return
@@ -101,19 +109,32 @@ func TestReconnectReusesConnectionThenCachedPairingAndFallsBack(t *testing.T) {
 	}
 	h.connections[id].Close()
 	rejectNext.Store(true)
+	before := admissions.Load()
+	if _, err = h.Reconnect(setup, id); err == nil || admissions.Load() != before+1 || resolves.Load() != 0 {
+		t.Fatal("503 repeated a full admission", err, admissions.Load()-before, resolves.Load())
+	}
+	if _, err = h.Reconnect(connectivity.IndependentOnly(setup), id); err == nil || admissions.Load() != before+1 {
+		t.Fatal("offline attempt contacted the service")
+	}
 	if _, err = h.Reconnect(setup, id); err != nil {
 		t.Fatal(err)
 	}
-	if resolves.Load() != 1 {
-		t.Fatalf("full discovery fallback count: %d", resolves.Load())
+	if resolves.Load() != 0 {
+		t.Fatal("recovery bypassed existing pairing")
 	}
 	modeCtx, mode := connectivity.WithRouteMode(setup, false)
 	for _, forced := range []bool{false, true} {
 		mode.Set(forced)
+		before = admissions.Load()
+		beforeRoutes := routes.Load()
 		previous := h.connections[id]
 		changed, err := h.Reconnect(modeCtx, id)
 		if err != nil || changed.RelayOnly != forced || h.connections[id] == previous {
 			t.Fatal("switching a live pool", forced, err)
+		}
+		t.Logf("forced=%v signal=%d route lookups=%d", forced, admissions.Load()-before, routes.Load()-beforeRoutes)
+		if admissions.Load() != before+1 || routes.Load() != beforeRoutes {
+			t.Fatal("unexpected admission or duplicate plan request")
 		}
 		if forced {
 			for _, r := range h.connections[id].Metrics()["routes"].([]map[string]any) {

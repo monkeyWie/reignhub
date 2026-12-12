@@ -40,7 +40,7 @@ func composerFocusFixture(t *testing.T, release <-chan struct{}) (*nsgotest.App,
 			s.draftLoads = map[string]string{}
 			s.loadDraft()
 		}
-		return core.View{Style: fill, Children: []core.Node{s.workspaceView(cx), core.Input{TestID: "other-input", Label: "Other editor", Style: core.Style{Height: core.Pt(36), FlexShrink: 0}}}}
+		return core.View{Style: fill, Children: []core.Node{s.workspaceView(cx), core.Input{TestID: "other-input", Label: "Other editor", Style: core.Style{Height: core.Pt(36), FlexShrink: core.Shrink(0)}}}}
 	}, nsgotest.Size(1100, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	return app, s
 }

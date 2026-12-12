@@ -6,6 +6,7 @@ import "github.com/nsgo-dev/nsgo/core"
 // user intent only: issuing another ScrollTo from its callbacks competes with
 // its pending relative correction and can visibly oscillate during resizing.
 type messageScrollAnchor struct {
+	highlight       *core.Signal[string]
 	list            core.Ref
 	questionEditor  *core.Signal[focusedQuestion]
 	atBottom        *core.Signal[bool]

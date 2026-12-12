@@ -83,9 +83,8 @@ const downloaderFile =
   createHash("sha256").update(downloader).digest("hex").slice(0, 10) +
   ".mjs";
 writeFileSync(join(assets, downloaderFile), downloader);
-cpSync(join(root, "apps/site/app/icon.svg"), join(assets, "icon.svg"));
+cpSync(join(root, "apps/site/app/icon.png"), join(assets, "icon.png"));
 const html = readFileSync(join(root, "clients/nsgo/web/index.html"), "utf8")
-  .replace('href="/icon.svg"', 'href="/assets/chat/icon.svg"')
   .replace("__LOADER__", config.loader)
   .replace("__DOWNLOADER__", downloaderFile)
   .replace("__LOADING_CSS__", cssFile)

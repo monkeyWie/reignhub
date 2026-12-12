@@ -3,6 +3,8 @@ package hubui
 import (
 	"context"
 	"errors"
+	"github.com/monkeyWie/reignhub/internal/control"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -40,7 +42,7 @@ type accessHelp struct {
 }
 
 func sessionAccessHelp(raw string, failure *sessionOperationError) accessHelp {
-	if failure == nil || failure.Error() != raw || failure.method != "send" && failure.method != "steer" || !strings.HasPrefix(failure.provider, "codex-") || !strings.Contains(strings.ToLower(raw), "already has an active writer") {
+	if failure == nil || failure.Error() != raw || failure.method != "send" && failure.method != "steer" || control.ErrorCode(failure) != provider.WriterConflict {
 		return accessHelp{}
 	}
 	h := accessHelp{Title: "此会话暂时无法发送消息", Description: "该会话由另一个 Codex 进程管理，目前无法连接它。会话历史仍可查看，请确认所在设备上的 Codex 可用后再重试。"}
@@ -89,6 +91,24 @@ func (s *State) errorCard(cx *core.Scope) core.Node {
 		heading := label(cx, title, 13, false)
 		heading.Style.FontWeight = core.FontWeightSemibold
 		actions := []core.Node{}
+		if f := s.failure; f != nil && f.Error() == raw && f.target == s.target && f.session == str(s.selected, "id") && f.provider == str(s.selected, "providerId") {
+			if f.target != control.LocalTarget && !s.connected() {
+				actions = append(actions, labelledIconButton(cx, "error-reconnect", "重新连接", lucide.Plug, func() { s.reconnectDevice(f.target) }))
+			} else if f.method == "send" || f.method == "steer" {
+				actions = append(actions, labelledIconButton(cx, "error-sync", "重新同步消息", lucide.RefreshCw, func() {
+					if f.target == s.target && f.session == str(s.selected, "id") && f.provider == str(s.selected, "providerId") {
+						s.error = ""
+						s.failure = nil
+						if w := s.stream; w != nil && w.current() {
+							w.refreshSnapshot()
+						} else {
+							s.startSessionWatch()
+						}
+						s.changed()
+					}
+				}))
+			}
+		}
 		if help.Title != "" {
 			actions = append(actions, button(cx, "session-access-help", "查看接入步骤", nil, "outline", func() { s.dialog.Set("session-access-help") }))
 		}

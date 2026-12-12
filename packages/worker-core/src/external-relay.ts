@@ -24,12 +24,24 @@ export function externalRelays(env: CoreEnv) {
       !entry ||
       typeof entry !== "object" ||
       !("addresses" in entry) ||
-      Object.keys(entry).some((k) => k !== "addresses" && k !== "credential") ||
+      Object.keys(entry).some(
+        (k) =>
+          ![
+            "addresses",
+            "credential",
+            "region",
+            "latitude",
+            "longitude",
+          ].includes(k),
+      ) ||
       !("credential" in entry) ||
       typeof entry.credential !== "string"
     )
       throw error();
     const { addresses, credential } = entry;
+    const region = "region" in entry ? entry.region : "";
+    if (typeof region !== "string" || !/^[A-Za-z0-9_-]{0,32}$/.test(region))
+      throw error();
     const match = /^rh1\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/.exec(
       credential,
     );
@@ -73,21 +85,101 @@ export function externalRelays(env: CoreEnv) {
         ? { address: udp[0], pin }
         : { udpAddress: udp[0], tcpAddress: tcp[0], pin };
     if (wss) endpoint.wss = wss;
-    return { endpoint, secret };
+    const { latitude, longitude } = entry as {
+      latitude?: number;
+      longitude?: number;
+    };
+    if (
+      (latitude !== undefined || longitude !== undefined) &&
+      (typeof latitude !== "number" ||
+        typeof longitude !== "number" ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        Math.abs(latitude) > 90 ||
+        Math.abs(longitude) > 180)
+    )
+      throw error();
+    return { endpoint, secret, region, latitude, longitude };
   });
 }
 
-// Both discovery and the managed forwarding callback use this host-specific set.
-export function assignedRelays(env: CoreEnv, host: string, maxNodes: number) {
-  const nodes = externalRelays(env);
-  if (!nodes.length) return [];
-  const offset = parseInt(host.slice(0, 8), 16) % nodes.length;
-  return Array.from(
-    { length: Math.min(maxNodes, 3, nodes.length) },
-    (_, index) => nodes[(offset + index) % nodes.length],
-  );
+// Highest-random-weight hashing keeps unrelated assignments stable on node changes.
+function weight(host: string, pin: string) {
+  let h = 2166136261;
+  for (const c of host + ":" + pin)
+    h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return h >>> 0;
 }
 
+export function preferredRelay(
+  env: CoreEnv,
+  host: string,
+  cf?: {
+    country?: unknown;
+    colo?: unknown;
+    latitude?: unknown;
+    longitude?: unknown;
+  },
+) {
+  if (!cf) return "";
+  const lat = Number(cf.latitude),
+    lon = Number(cf.longitude);
+  const rad = Math.PI / 180;
+  let best = "",
+    distance = Infinity;
+  for (const n of rankedRelays(env, host, "")) {
+    let d = Infinity;
+    if (
+      n.latitude != null &&
+      n.longitude != null &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lon)
+    ) {
+      d =
+        Math.sin(((n.latitude - lat) * rad) / 2) ** 2 +
+        Math.cos(lat * rad) *
+          Math.cos(n.latitude * rad) *
+          Math.sin(((n.longitude - lon) * rad) / 2) ** 2;
+    } else if (n.region) {
+      const region = n.region.toUpperCase().split(/[_-]/)[0];
+      if (region === cf.colo) d = 0;
+      else if (region === cf.country) d = 0.0001;
+    }
+    if (d < distance) {
+      distance = d;
+      best = n.endpoint.pin;
+    }
+  }
+  return best;
+}
+
+function rankedRelays(env: CoreEnv, host: string, preferred: string) {
+  const nodes = externalRelays(env);
+  nodes.sort(
+    (a, b) =>
+      Number(b.endpoint.pin === preferred) -
+        Number(a.endpoint.pin === preferred) ||
+      weight(host, b.endpoint.pin) - weight(host, a.endpoint.pin) ||
+      (a.endpoint.pin < b.endpoint.pin ? -1 : 1),
+  );
+  return nodes;
+}
+export function assignedRelays(
+  env: CoreEnv,
+  host: string,
+  maxNodes: number,
+  preferred = "",
+) {
+  const nodes = rankedRelays(env, host, preferred);
+  const seen = new Set<string>(),
+    ordered: typeof nodes = [],
+    other: typeof nodes = [];
+  for (const n of nodes) {
+    (n.region && seen.has(n.region) ? other : ordered).push(n);
+    seen.add(n.region);
+  }
+  return ordered.concat(other).slice(0, Math.min(maxNodes, 3));
+}
 export async function enrollNodes(
   env: CoreEnv,
   namespace: string,
@@ -97,8 +189,9 @@ export async function enrollNodes(
   role: string,
   grant: string,
   maxNodes = 3,
+  preferred = "",
 ) {
-  const nodes = assignedRelays(env, host, issuer ? maxNodes : 1);
+  const nodes = assignedRelays(env, host, maxNodes, preferred);
   return Promise.all(
     nodes.map(async (node) => {
       const key = await crypto.subtle.importKey(
@@ -117,6 +210,7 @@ export async function enrollNodes(
       );
       return {
         ...node.endpoint,
+        region: node.region || undefined,
         namespace,
         issuer: issuer || undefined,
         grant: issuer ? grant : undefined,

@@ -30,17 +30,13 @@ func TestSidebarEmptyGuidanceAndRecovery(t *testing.T) {
 		s.catalogue("local").loaded = true
 		return s.directory(cx)
 	}, nsgotest.Size(300, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
-	app.Find("id:empty-sessions-action")
+	assertSearchMessageCentered(t, app, "sidebar-session-area", "暂无会话")
 	if app.Exists("id:section:all") || app.Exists("id:section:working") || app.Exists("id:section:pinned") {
 		t.Fatal("repeated global empty states")
 	}
 	app.Screenshot("sidebar-first-use-light")
 	sidebarMenuAction(app, "theme-toggle")
 	app.Screenshot("sidebar-first-use-dark")
-	app.Press("id:empty-sessions-action")
-	if s.dialog.GetUntracked() != "local" {
-		t.Fatal("onboarding did not lead to local Agents")
-	}
 	app.Post(func() {
 		s.cx.Post(func() {
 			s.catalogue("local").polling, s.polling = true, true

@@ -22,12 +22,19 @@ func serveZCodeLoginFixture(t *testing.T) {
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(filepath.Join(dir, "authorized")); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, "plan-denied")); err == nil {
+				fmt.Fprintln(os.Stderr, "project_token_disabled")
+				os.Exit(1)
+			}
 			token, err := store.cipher(context.Background(), "encrypt", "fixture-access-token")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = os.WriteFile(store.path, mustJSON(map[string]string{"oauth:zai:access_token": token}), 0600); err != nil {
 				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "config-error-after-save")); err == nil {
+				os.Exit(1)
 			}
 			return
 		}
@@ -66,10 +73,23 @@ func TestZCodePrivateLoginAndSharedDirectory(t *testing.T) {
 			t.Fatalf("login link: %v", err)
 		}
 	}
+	if stage := p.Status(ctx).AuthorizationState; stage != "waiting" {
+		t.Fatalf("pending approval: %s", stage)
+	}
+	f.write(filepath.Join(f.dir, "plan-denied"), "")
 	f.write(filepath.Join(f.dir, "authorized"), "")
+	eventually(t, func() bool { return p.Status(ctx).AuthorizationState == "planFailed" })
+	if !p.Status(ctx).NeedsAuthorization {
+		t.Fatal("failed approval hid retry")
+	}
+	f.unmark("plan-denied")
+	f.write(filepath.Join(f.dir, "config-error-after-save"), "")
+	if _, err := p.Authorize(ctx); err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, func() bool {
 		login, err := p.zcodeLogin.token.savedBusiness(ctx, "fixture-access-token")
-		return err == nil && login.Token == "business-fixture-access-token" && !p.Status(ctx).NeedsAuthorization
+		return err == nil && login.Token == "business-fixture-access-token" && !p.Status(ctx).NeedsAuthorization && p.Status(ctx).AuthorizationState == ""
 	})
 	if got := f.directory(); got != id {
 		t.Fatalf("directory ID changed after login")

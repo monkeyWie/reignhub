@@ -19,8 +19,11 @@ import (
 const projectChoiceInset core.Points = 10
 
 type projectLocation struct {
+	History                                      *switchHistory
 	Target, Provider, Path, Title, RepositoryKey string
+	Model, Effort                                string
 	NativeProjects                               map[string]string
+	Owner, OwnerID                               string
 }
 
 type deviceProjectKey struct{ target, project string }
@@ -75,6 +78,8 @@ type projectChoice struct {
 	directoryRow
 	// Only the owning Agent accepts a native project ID. Scope each ID to
 	// its checkout so switching Agents cannot attach a different project.
+	definition    Object
+	owner         string
 	nativeIDs     map[string]map[string]string
 	repositoryKey string
 	multiRoot     bool
@@ -89,9 +94,13 @@ func (c *projectChoice) addRecord(s *State, ss Object, dir Directory, nativeID s
 	if key := str(ss, "projectKey"); key != "" && !c.multiRoot {
 		c.repositoryKey = key
 	}
+	oldPath := c.Path
 	recent := sessionRecency(ss)
 	if c.Path == "" || recent > c.recent || recent == c.recent && dir.Path < c.Path {
 		c.Path, c.recent = dir.Path, recent
+	}
+	if c.Path != oldPath {
+		c.definition, c.owner = nil, ""
 	}
 	named := str(object(ss["project"]), "name") != ""
 	if c.Title == "" || named && !c.named || named == c.named && dir.Title < c.Title {
@@ -102,6 +111,17 @@ func (c *projectChoice) addRecord(s *State, ss Object, dir Directory, nativeID s
 		c.Count++
 		if s.sessionActive(ss) {
 			c.Active++
+		}
+	}
+	if nativeID != "" && dir.Key == projectPath(c.Path) && s.managesProject(str(ss, "deviceId"), s.sessionAgent(ss)) {
+		pr := object(ss["project"])
+		owner := s.sessionAgent(ss)
+		if ref := object(pr["origin"]); str(ref, "id") != "" {
+			owner = str(ref, "provider")
+		}
+		// Prefer a fresh registered definition from the owning Agent.
+		if c.definition == nil || !session && owner == s.sessionAgent(ss) {
+			c.definition, c.owner = pr, owner
 		}
 	}
 	if nativeID != "" {
@@ -186,6 +206,9 @@ func (s *State) projectChoices(scope *directoryRow, registered map[string][]Obje
 
 type projectPicker struct {
 	s                  *State
+	ctx                context.Context
+	editor             *projectEditor
+	saved              func(string, string, Object)
 	scope              *directoryRow
 	query, target      *core.Signal[string]
 	manual             *core.Signal[bool]
@@ -199,9 +222,17 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 	l := locales.For(cx)
 	ctx, cancel := context.WithCancel(s.ctx)
 	cx.Cleanup(cancel)
-	p := &projectPicker{s: s, scope: s.createProject, query: core.NewSignal(cx, ""), target: core.NewSignal(cx, ""), manual: core.NewSignal(cx, false), feedback: core.NewSignal(cx, "")}
+	p := &projectPicker{s: s, ctx: ctx, scope: s.createProject, query: core.NewSignal(cx, ""), target: core.NewSignal(cx, ""), manual: core.NewSignal(cx, false), feedback: core.NewSignal(cx, "")}
 	registered := map[string][]Object{}
 	version := core.NewSignal(cx, 0)
+	p.editor = newProjectEditor(cx, p)
+	p.saved = func(target, agent string, project Object) {
+		record := copyObject(project)
+		record["providerId"], record["nativeCreateId"] = agent, str(project, "id")
+		records := slices.DeleteFunc(registered[target], func(r Object) bool { return str(r, "id") == str(project, "id") && str(r, "providerId") == agent })
+		registered[target] = append(records, record)
+		version.Set(version.GetUntracked() + 1)
+	}
 	stamp := core.NewMemo(cx, func() uint64 { s.read(); return s.catalogueVersion })
 	order := core.NewMemoFunc(cx, func() map[deviceProjectKey]int {
 		stamp.Get()
@@ -221,6 +252,7 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 		options: func(dimension string) []sessionFilterOption {
 			stamp.Get()
 			devices, agents := map[string]bool{}, map[string]string{}
+			ready := map[string]bool{}
 			for _, loc := range all.Get() {
 				if devices[loc.Target] {
 					continue
@@ -230,11 +262,12 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 					if p.eligibleAgent(id, agent) {
 						devices[loc.Target] = true
 						agents[id] = s.providerName(loc.Target, id)
+						ready[id] = ready[id] || s.canCreateAt(loc.Target, id)
 					}
 				}
 			}
 			if dimension == "agent" {
-				return sortedAgentOptions(agents)
+				return sortedAgentOptions(agents, ready)
 			}
 			var options []sessionFilterOption
 			for _, d := range s.devices {
@@ -264,17 +297,30 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 	if p.scope == nil {
 		p.loadProjects(ctx, cx, registered, version)
 	}
+	origin := s.dialog.GetUntracked()
 	p.create = func(loc projectLocation, roots ...string) {
-		if loc.Path != "" && s.canCreateAt(loc.Target, loc.Provider) {
-			if draft := s.newProjectDraft(loc, roots...); draft != nil {
-				close()
-				s.selectSession(draft)
+		if origin != s.dialog.GetUntracked() {
+			return
+		}
+		if loc.Path == "" || !s.canCreateAt(loc.Target, loc.Provider) {
+			return
+		}
+		if origin == "create:home" {
+			if pick := s.homeModels.GetUntracked(); pick != nil && pick.source == loc.Target && s.canCreateAt(loc.Target, pick.agent) && p.filters.matches(loc.Target, pick.agent) {
+				loc.Provider, loc.Model, loc.Effort = pick.agent, pick.model, pick.effort
+			}
+		}
+		if draft := s.newProjectDraft(loc, roots...); draft != nil {
+			close()
+			s.selectSession(draft)
+			if origin == "create:home" {
+				s.takeHomePrompt()
 			}
 		}
 	}
 	d.LabelFunc = func() string {
 		if p.manual.Get() {
-			return l.NewProject()
+			return p.editor.title()
 		}
 		return l.NewSession()
 	}
@@ -286,35 +332,28 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 	editing := core.NewSignal(cx, false)
 	focusInput := func() { editing.Set(true) }
 	blurInput := func() { editing.Set(false) }
-	d.Children = []core.Node{
-		core.Show{When: editing.Get, Then: func(cx *core.Scope) core.Node {
-			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, close)
-			return nil
-		}},
-		core.Show{When: p.manual.Get, Then: func(cx *core.Scope) core.Node {
-			return core.View{OnFocusIn: focusInput, OnFocusOut: blurInput, Children: []core.Node{p.manualView(cx)}}
-		}, Else: func(cx *core.Scope) core.Node { return p.projectsView(cx) }},
-		core.Show{When: func() bool { return p.feedback.Get() != "" }, Then: func(cx *core.Scope) core.Node { return dynamicText(cx, p.feedback.Get, 12, true) }},
-	}
-	header := core.Show{When: p.manual.Get, Then: func(cx *core.Scope) core.Node {
-		return row(dynamicText(cx, func() string {
-			if target := p.target.Get(); target != "" {
-				s.read()
-				return s.environmentName(target)
-			}
-			return l.ChooseProjectDevice()
-		}, 14, false), spacer(), sidebarIconButton(cx, "back-to-projects", l.BackToProjects(), lucide.ArrowLeft, func() {
-			p.feedback.Set("")
-			if p.target.GetUntracked() != "" {
-				p.target.Set("")
-			} else {
-				p.manual.Set(false)
-			}
-		}))
+	feedback := core.Show{When: func() bool { return p.feedback.Get() != "" }, Then: func(cx *core.Scope) core.Node { return dynamicText(cx, p.feedback.Get, 12, true) }}
+	escape := core.Show{When: editing.Get, Then: func(cx *core.Scope) core.Node {
+		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, close)
+		return nil
+	}}
+	return core.Show{When: p.manual.Get, Then: func(cx *core.Scope) core.Node {
+		return core.Show{When: func() bool { return p.editor.stage.Get() == "folders" }, Then: func(cx *core.Scope) core.Node {
+			target := p.target.GetUntracked()
+			return p.folderBrowser(cx, d, target, p.editor.agent(target), close)
+		}, Else: func(cx *core.Scope) core.Node {
+			form := d
+			form.Style.Width = core.Pt(504)
+			form.Style.Padding = core.All(18)
+			form.Style.Gap = 14
+			form.Children = []core.Node{escape, core.View{OnFocusIn: focusInput, OnFocusOut: blurInput, Children: []core.Node{p.manualView(cx)}}, feedback}
+			form.Footer = []core.Node{core.Show{When: func() bool { return p.editor.stage.Get() == "form" }, Then: func(cx *core.Scope) core.Node { return p.editor.footer(cx) }}}
+			return modalWithHeader(cx, form, p.editor.header(cx))
+		}}
 	}, Else: func(cx *core.Scope) core.Node {
+		d.Children = []core.Node{escape, p.projectsView(cx), feedback}
 		folder := sidebarIconButton(cx, "choose-other-folder", l.NewProject(), lucide.FolderPlus, func() {
-			p.feedback.Set("")
-			p.manual.Set(true)
+			p.editor.start(nil)
 		})
 		open := core.NewSignal(cx, false)
 		search := searchField{iconInset: projectChoiceInset, editorInput: editorInput{
@@ -326,9 +365,8 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 				search.Ref.Blur()
 			}
 		})
-		return row(search, p.s.filterMenu(cx, "project-picker", p.filters, open), folder)
+		return modalWithHeader(cx, d, row(search, p.s.filterMenu(cx, "project-picker", p.filters, open), folder))
 	}}
-	return modalWithHeader(cx, d, header)
 }
 
 func (p *projectPicker) loadProjects(ctx context.Context, cx *core.Scope, result map[string][]Object, version *core.Signal[int]) {
@@ -427,7 +465,7 @@ func (p *projectPicker) projectsView(cx *core.Scope) core.Node {
 						return nil
 					}
 					loc := choices[i]
-					return core.Untracked(cx, func() core.Node { return p.projectRow(cx, loc) })
+					return core.Untracked(cx, func() core.Node { return p.choiceWithEdit(cx, loc) })
 				})
 			}}
 		}, Else: func(cx *core.Scope) core.Node {
@@ -466,7 +504,13 @@ func (p *projectPicker) projectRow(cx *core.Scope, loc projectChoice) core.Node 
 					roots = append(roots, dir.Path)
 				}
 			}
-			p.create(projectLocation{Target: loc.Target, Provider: agent, Path: loc.Path, Title: loc.Title, RepositoryKey: loc.repositoryKey, NativeProjects: native}, roots...)
+			location := projectLocation{Target: loc.Target, Provider: agent, Path: loc.Path, Title: loc.Title, RepositoryKey: loc.repositoryKey, NativeProjects: native}
+			if loc.definition != nil {
+				location.Owner, location.OwnerID = loc.owner, projectOwnerID(loc.definition)
+				location.Path = cmp.Or(str(loc.definition, "root"), location.Path)
+				roots = projectRoots(Object{"project": loc.definition, "cwd": location.Path})
+			}
+			p.create(location, roots...)
 		},
 		Style: core.Style{Gap: 4, Padding: core.Symmetric(6, projectChoiceInset), MinHeight: core.Pt(52), CornerRadius: 8},
 		StyleFunc: func() core.Style {
@@ -479,50 +523,53 @@ func (p *projectPicker) projectRow(cx *core.Scope, loc projectChoice) core.Node 
 			s.deviceAgentLine(cx, id, loc.Target, "", dynamicText(cx, devicePath, 11, true)),
 		},
 	}
+	item := func() directoryRow { return loc.directoryRow }
+	if cx.Env().Desktop() {
+		return detailsHoverCard(cx, trigger, s.groupInfo(cx, item))
+	}
 	menu := core.NewSignal(cx, false)
 	return ui.ContextMenu{Trigger: trigger, Open: menu.Get, OnOpenChange: func(open bool, _ base.Reason) { menu.Set(open) },
 		Children: []core.Node{core.Show{When: menu.Get, Then: func(cx *core.Scope) core.Node {
-			return s.groupInfo(cx, func() directoryRow { return loc.directoryRow }, false)
+			return s.groupInfo(cx, item)
 		}}},
 	}
 }
 func (p *projectPicker) manualView(cx *core.Scope) core.Node {
 	l := locales.For(cx)
-	return core.Show{When: func() bool { return p.target.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-		target := p.target.GetUntracked()
-		browser := core.NewMemo(cx, func() string {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		stage, target := p.editor.stage.Get(), p.target.Get()
+		switch stage {
+		case "reading":
+			return p.s.loadingRing("project-reading", l.LoadingFolders(), 16)
+		case "form":
+			return core.Untracked(cx, func() core.Node { return p.editor.form(cx, target) })
+		}
+		return p.deviceChoices(cx, func(id string) { p.feedback.Set(""); p.target.Set(id); p.editor.stage.Set("form") })
+	})
+}
+
+func (p *projectPicker) deviceChoices(cx *core.Scope, selectDevice func(string)) core.Node {
+	l := locales.For(cx)
+	return core.Scroll{TestID: "project-devices", StyleFunc: func() core.Style {
+		return core.Style{MaxHeight: core.Pt(cx.Env().Window().Height * .42)}
+	}, Children: []core.Node{core.Each(func() []Object { p.s.read(); return p.s.devices }, func(d Object) string { return str(d, "id") }, func(cx *core.Scope, device func() Object, _ func() int) core.Node {
+		id := str(device(), "id")
+		name := func() string { p.s.read(); return p.s.environmentName(id) }
+		reason := func() string {
 			p.s.read()
-			return p.s.firstProjectAgent(target)
-		})
-		return core.Dynamic(func(cx *core.Scope) core.Node {
-			agent := browser.Get()
-			if agent == "" {
-				return label(cx, l.NoCreateAgent(), 13, true)
+			if !p.s.connectionReady(id) {
+				return l.DeviceOffline()
 			}
-			return core.Untracked(cx, func() core.Node { return p.folderBrowser(cx, target, agent) })
-		})
-	}, Else: func(cx *core.Scope) core.Node {
-		return core.Scroll{TestID: "project-devices", StyleFunc: func() core.Style {
-			return core.Style{MaxHeight: core.Pt(cx.Env().Window().Height * .42)}
-		}, Children: []core.Node{core.Each(func() []Object { p.s.read(); return p.s.devices }, func(d Object) string { return str(d, "id") }, func(cx *core.Scope, device func() Object, _ func() int) core.Node {
-			id := str(device(), "id")
-			name := func() string { p.s.read(); return p.s.environmentName(id) }
-			reason := func() string {
-				p.s.read()
-				if !p.s.connectionReady(id) {
-					return l.DeviceOffline()
-				}
-				if p.s.firstProjectAgent(id) == "" {
-					return l.NoCreateAgent()
-				}
-				return ""
+			if p.editor.agent(id) == "" {
+				return l.NoCreateAgent()
 			}
-			return core.View{TestID: "project-device-" + id, Role: core.RoleButton, LabelFunc: name,
-				Disabled:  func() bool { return reason() != "" },
-				OnPress:   func(core.PressEvent) { p.feedback.Set(""); p.target.Set(id) },
-				Style:     core.Style{Direction: core.Row, Gap: 9, Padding: core.All(10), MinHeight: core.Pt(44), AlignItems: core.AlignCenter, CornerRadius: 8},
-				StyleFunc: func() core.Style { st := pressStyle(cx); st.Disabled = &core.Style{Opacity: core.Alpha(.5)}; return st },
-				Children:  []core.Node{p.s.hostGlyph(cx, id, 16), singleLine(cx, name, 14, false), spacer(), dynamicText(cx, reason, 11, true), glyph(cx, lucide.ChevronRight, 14)}}
-		})}}
-	}}
+			return ""
+		}
+		return core.View{TestID: "project-device-" + id, Role: core.RoleButton, LabelFunc: name,
+			Disabled:  func() bool { return reason() != "" },
+			OnPress:   func(core.PressEvent) { selectDevice(id) },
+			Style:     core.Style{Direction: core.Row, Gap: 9, Padding: core.All(10), MinHeight: core.Pt(44), AlignItems: core.AlignCenter, CornerRadius: 8},
+			StyleFunc: func() core.Style { st := pressStyle(cx); st.Disabled = &core.Style{Opacity: core.Alpha(.5)}; return st },
+			Children:  []core.Node{p.s.hostGlyph(cx, id, 16), singleLine(cx, name, 14, false), spacer(), dynamicText(cx, reason, 11, true), core.Show{When: func() bool { return p.target.Get() == id }, Then: func(cx *core.Scope) core.Node { return glyph(cx, lucide.Check, 14) }}}}
+	})}}
 }

@@ -1,3 +1,4 @@
+import { BrandMark } from "@reignhub/account-ui";
 import { isLocale, translate, localizeHref } from "../../../lib/i18n";
 import { notFound } from "next/navigation";
 import { DocsProvider } from "../../../components/docs-provider";
@@ -23,7 +24,7 @@ export default async function Layout({
         nav={{
           title: (
             <span className="brand">
-              ♜ ReignHub <span className="docs-wordmark">/ {t("文档")}</span>
+              <BrandMark /> ReignHub <span className="docs-wordmark">/ {t("文档")}</span>
             </span>
           ),
           url: localizeHref("/", lang),

@@ -1,4 +1,4 @@
--- Initial schema for a new ReignHub D1 database.
+-- Complete schema for an empty ReignHub D1 database.
 CREATE TABLE devices (
   id TEXT PRIMARY KEY,
   connection_id TEXT NOT NULL UNIQUE,
@@ -7,6 +7,7 @@ CREATE TABLE devices (
   token_hash TEXT NOT NULL UNIQUE,
   host INTEGER NOT NULL,
   seen INTEGER NOT NULL,
+  relay_pin TEXT NOT NULL DEFAULT '',
   directory_revision INTEGER NOT NULL DEFAULT 0
 );
 

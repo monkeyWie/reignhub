@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
 	"testing"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
@@ -67,6 +68,19 @@ func TestProjectDirectoriesUseHostPathsAndMutationReceipts(t *testing.T) {
 	}
 	if st, err := os.Stat(filepath.Join(root, "new")); err != nil || !st.IsDir() {
 		t.Fatal("folder missing")
+	}
+	hostHome := t.TempDir()
+	t.Setenv("HOME", hostHome)
+	t.Setenv("USERPROFILE", hostHome)
+	for _, remote := range []bool{true, false} {
+		result := call(remote, "directory.workspace", "", "", "")
+		var folder workspace.Folder
+		if result.Error != "" || json.Unmarshal(result.Result, &folder) != nil || folder.Path != filepath.Join(hostHome, ".reignhub", "workspace") {
+			t.Fatal("wrong default host directory", result)
+		}
+		if info, err := os.Stat(folder.Path); err != nil || !info.IsDir() {
+			t.Fatal("default directory unavailable", err)
+		}
 	}
 	for _, invalid := range []string{"..", "../outside", ".", "a/b", "new"} {
 		if out := call(true, "directory.create", root, invalid, ""); out.Error == "" {

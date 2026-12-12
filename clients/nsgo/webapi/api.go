@@ -315,6 +315,19 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 	// A fresh enrollment can arrive on either side of the first verified RPC.
 	// Serialize it with publication, disconnect and forgetting this environment.
 	published := false
+	saveRoutes := func(refresh context.Context, fresh relay.Routes) error {
+		a.edit.Lock()
+		defer a.edit.Unlock()
+		if !a.current(id, g) || refresh.Err() != nil {
+			return context.Canceled
+		}
+		s["routes"] = fresh
+		s["independentRoutes"] = fresh.Node != nil && fresh.Node.WSS != "" && fresh.Node.Device == deviceID && fresh.Node.Host == hostID && fresh.Node.Role == "client"
+		if published {
+			return a.store.SaveEnvironment(refresh, s)
+		}
+		return nil
+	}
 	fetch := func(refresh context.Context) (relay.Routes, error) {
 		result, err := post(refresh, service, token, "/p2p/v3/routes", Object{"host": hostID})
 		var fresh relay.Routes
@@ -328,25 +341,16 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		if err != nil {
 			return fresh, err
 		}
-		a.edit.Lock()
-		defer a.edit.Unlock()
-		if !a.current(id, g) || refresh.Err() != nil {
-			return fresh, context.Canceled
-		}
-		s["routes"] = result
-		s["independentRoutes"] = fresh.Node != nil && fresh.Node.WSS != "" && fresh.Node.Device == deviceID && fresh.Node.Host == hostID && fresh.Node.Role == "client"
-		if published {
-			err = a.store.SaveEnvironment(refresh, s)
-		}
-		return fresh, err
+		return fresh, nil
 	}
 	c, relayOnly, e := connectivity.DialRoutes(ctx, p["relayOnly"] == true, func(ctx context.Context, relayOnly bool) (*browserclient.Client, error) {
 		pairing := browserclient.Pairing{Relay: strings.Replace(service, "http", "ws", 1), Host: hostID, Key: str(s, "key"), Token: token, RelayOnly: relayOnly}
+		pairing.SaveRoutes = saveRoutes
 		if !pairing.RelayOnly {
 			entry, _ := a.store.Get("network:" + service)
 			policy := obj(obj(entry)["policy"])
 			pairing.ICE = browserclient.STUN(policy)
-			if num(obj(entry), "at") < time.Now().Add(-10*time.Minute).Unix() {
+			if !connectivity.SkipService(ctx) && num(obj(entry), "at") < time.Now().Add(-6*time.Hour).Unix() {
 				ready := make(chan struct{})
 				var refreshed []string
 				// Start discovery alongside dialing. A cold ICE attempt waits briefly for
@@ -449,7 +453,7 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 			return nil, errors.New("invalid local transcript snapshot")
 		}
 		return nil, a.ApplyHistory(ctx, persistence.Session{Env: target, Provider: str(p, "provider"), ID: str(p, "session")}, persistence.Diff("", nil, obj(p["transcript"])))
-	case "client.presence":
+	case "client.waitOnline", "client.presence":
 		saved, err := a.saved()
 		if err != nil {
 			return nil, err
@@ -474,6 +478,14 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 			}
 			identity, _ := a.store.LoadIdentity(ctx, str(s, "service"))
 			targets = append(targets, device.PresenceTarget{ID: str(s, "id"), Service: str(s, "service"), Host: str(s, "host"), Token: str(obj(identity), "token")})
+		}
+		if method == "client.waitOnline" {
+			for _, target := range targets {
+				if target.ID == str(p, "id") {
+					return nil, device.WaitOnline(ctx, target)
+				}
+			}
+			return nil, errors.New("设备配对不存在")
 		}
 		out := []Object{}
 		for _, status := range device.Presence(ctx, targets) {
@@ -525,12 +537,6 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 				}
 				params := Object{"service": service, "code": s["connectionId"], "public": s["public"], "relayOnly": s["relayOnly"], "reconnectOnly": true, "cached": s}
 				connectivity.Report(ctx, "resume", "正在复用设备配对与连接配置", connectivity.StageTimeout)
-				result, err := a.connect(ctx, params)
-				if err == nil || ctx.Err() != nil {
-					return result, err
-				}
-				connectivity.Note(ctx, "resume-fallback", "retry", "快速恢复未成功，重新查找设备", err.Error(), "warning")
-				delete(params, "cached")
 				return a.connect(ctx, params)
 			}
 		}
@@ -677,6 +683,13 @@ func (a *API) ReadPage(ctx context.Context, k persistence.Session, q persistence
 func (a *API) Navigation(ctx context.Context, k persistence.Session) ([]persistence.Landmark, error) {
 	if dao, ok := a.store.(persistence.NavigationDAO); ok {
 		return dao.Navigation(ctx, k)
+	}
+	return nil, nil
+}
+
+func (a *API) SearchPrompts(ctx context.Context, sessions []persistence.Session, query string, limit int) ([]persistence.PromptHit, error) {
+	if dao, ok := a.store.(persistence.PromptSearcher); ok {
+		return dao.SearchPrompts(ctx, sessions, query, limit)
 	}
 	return nil, nil
 }

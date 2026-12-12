@@ -69,13 +69,13 @@ func (s *State) hostIcon(cx *core.Scope, target string) *core.SVG {
 
 func (s *State) hostGlyph(cx *core.Scope, target string, size core.Points) core.Icon {
 	return core.Icon{TestID: "host-platform-" + target, SVGFunc: func() *core.SVG { return s.hostIcon(cx, target) },
-		Style:     core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: 0},
+		Style:     core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.Shrink(0)},
 		StyleFunc: func() core.Style { return core.Style{Color: palette(cx).foreground} }}
 }
 
 func identityGlyph(cx *core.Scope, key string, size core.Points) core.Node {
 	if svg := brandLogos[key]; svg != nil {
-		return core.Icon{SVG: svg, TestID: "controller-platform-" + key, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).foreground} }}
+		return core.Icon{SVG: svg, TestID: "controller-platform-" + key, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).foreground} }}
 	}
 	if key == "browser" {
 		return glyph(cx, lucide.Globe, size)

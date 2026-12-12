@@ -115,7 +115,7 @@ func (s *State) preferences(cx *core.Scope, initial string) core.Node {
 						return contentSection(cx, "", "", label(cx, msg.AccountTitle(), 18, false), button(cx, "settings-account", msg.ConfirmLogin(), nil, "primary", entry))
 					})
 				case "about":
-					return core.View{Style: core.Style{Gap: 20}, Children: []core.Node{s.brand(cx, 28, false), label(cx, "你的 Agent，随处连接。", 16, false), label(cx, "在桌面、手机和浏览器之间，继续你的工作。", 14, true), button(cx, "settings-docs", "使用文档", lucide.BookOpen, "outline", func() { cx.OpenURL(serviceOrigin()+"/docs", nil) }), button(cx, "settings-source", "开源项目", lucide.GitBranch, "ghost", func() { cx.OpenURL("https://github.com/monkeyWie/reignhub", nil) })}}
+					return core.View{Style: core.Style{Gap: 20}, Children: []core.Node{label(cx, "ReignHub", 28, false), label(cx, "你的 Agent，随处连接。", 16, false), label(cx, "在桌面、手机和浏览器之间，继续你的工作。", 14, true), button(cx, "settings-docs", "使用文档", lucide.BookOpen, "outline", func() { cx.OpenURL(serviceOrigin()+"/docs", nil) }), button(cx, "settings-source", "开源项目", lucide.GitBranch, "ghost", func() { cx.OpenURL("https://github.com/monkeyWie/reignhub", nil) })}}
 				default:
 					return s.appearanceSettings(cx)
 				}
@@ -177,7 +177,17 @@ func (s *State) agentSettings(cx *core.Scope) core.Node {
 		core.Each(func() []Object { s.read(); return s.localProviders }, func(p Object) string { return str(p, "id") }, func(cx *core.Scope, p func() Object, _ func() int) core.Node {
 			mounted := true
 			cx.Cleanup(func() { mounted = false })
-			info := row(agentGlyph(cx, str(p(), "id"), 22), s.agentLabel(cx, p), s.agentControls(cx, "settings-", p, s.openSettingsDialog))
+			info := row(agentGlyph(cx, str(p(), "id"), 22), s.agentLabel(cx, p),
+				core.Show{When: func() bool {
+					return p()["enabled"] != false && flag(object(p()["capabilities"]), "runtimeRestart")
+				}, Then: func(cx *core.Scope) core.Node {
+					id := str(p(), "id")
+					button := contextualIconButton(cx, "restart-agent-"+id, locales.For(cx).RestartBackend(), lucide.RotateCw, func() {
+						s.openSettingsDialog("restart-agent:" + id)
+					})
+					button.Disabled = func() bool { return s.actionPending("restart-backend-" + id) }
+					return button
+				}}, s.agentControls(cx, "settings-", p, s.openSettingsDialog))
 			actions := core.View{Style: core.Style{Direction: core.Row, Gap: 8, JustifyContent: core.JustifyEnd, Wrap: core.Wrap}, Children: []core.Node{
 				core.Show{When: func() bool { return str(p(), "id") != "codex-app" }, Then: func(cx *core.Scope) core.Node {
 					return s.actionButton(cx, "configure-agent-"+str(p(), "id"), "配置", lucide.SlidersHorizontal, "ghost", func() {

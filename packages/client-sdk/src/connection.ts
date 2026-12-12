@@ -849,6 +849,7 @@ export class Connection extends EventTarget {
       "sync",
       "models",
       "turn.status",
+      "attachment.resolve",
     ].includes(r.method);
     const cancelRead = () => {
       this.discardResponse(r.id);

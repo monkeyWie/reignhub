@@ -291,3 +291,15 @@ func TestHostWindowsPathsGroupOnAnyController(t *testing.T) {
 		t.Fatal("Windows host paths were interpreted using controller OS", groups)
 	}
 }
+
+func TestMessageFileCitation(t *testing.T) {
+	const source = "已汇总。\n\n:codex-file-citation{path=\"/tmp/input/每日报表.csv\" artifact_kind=\"workbook\" purpose=\"source\"}"
+	for _, read := range []func(Message) string{displayText, messageCopyText, messagePreviewText} {
+		if got := read(Message{Role: "assistant", Text: source}); got != "已汇总。\n\n`每日报表.csv`" {
+			t.Errorf("unexpected assistant reference %q", got)
+		}
+		if got := read(Message{Role: "user", Text: source}); got != source {
+			t.Errorf("modified the user's text: %q", got)
+		}
+	}
+}

@@ -34,8 +34,17 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 	if kind == "web-preview" {
 		return s.previewDialog(cx)
 	}
+	if id, ok := strings.CutPrefix(kind, "restart-agent:"); ok {
+		return s.restartAgentDialog(cx, id)
+	}
 	if strings.HasPrefix(kind, "agent-help:") {
 		return s.agentHelp(cx, strings.TrimPrefix(kind, "agent-help:"))
+	}
+	if id, ok := strings.CutPrefix(kind, "switch-agent:"); ok {
+		return s.switchAgentDialog(cx, id)
+	}
+	if kind == "rename-session" {
+		return s.renameSessionDialog(cx)
 	}
 	if kind == "remove-session" {
 		return s.removeSessionDialog(cx)
@@ -235,8 +244,12 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 		return s.devicesDialog(cx, d, close)
 	case kind == "device":
 		return s.deviceDialog(cx, dialogTarget, d, close)
-	case kind == "create":
+	case kind == "create" || kind == "create:home":
 		return core.Untracked(cx, func() core.Node { return s.creationDialog(cx, d, close) })
+	case kind == "fork-agent":
+		return s.forkAgentPicker(cx, d, close)
+	case kind == "commands":
+		return s.commandPalette(cx, d, close)
 
 	case deviceCache || kind == "clear-cache-all":
 		msgs := locales.For(cx)
@@ -260,11 +273,8 @@ func (s *State) dialogView(cx *core.Scope, kind string) core.Node {
 				s.showNotice(msgs.CacheCleared())
 			})
 		}))
-	case kind == "text-preview" && len(s.preview) > 0:
-		a := s.preview[0]
-		title = str(a, "name")
-		children = append(children, s.attachmentTextPreview(cx, a))
-		footer = []core.Node{button(cx, "text-preview-download", "下载文件", lucide.Download, "outline", func() { s.download(a, nil) }), button(cx, "text-preview-close", "关闭", nil, "primary", close)}
+	case kind == "text-preview":
+		return s.textFileDialog(cx, s.textPreview, close)
 	case kind == "forget":
 		title = "移除设备？"
 		children = append(children, label(cx, "删除本机保存的配对身份与该设备的消息、附件缓存和未发送草稿。", 13, false))
@@ -376,7 +386,7 @@ func pairingQRImage(cx *core.Scope, payload func() string, size core.Points) cor
 			png, err := qrcode.Encode(code, qrcode.Medium, -5)
 			if err == nil {
 				return core.Image{TestID: "pairing-qr", Label: locales.For(cx).DeviceQRCode(), Source: core.ImageSource{Data: png}, ResizeMode: core.Contain, Sampling: core.ImageSamplingNearest,
-					Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), AlignSelf: core.AlignCenter, FlexShrink: 0, Background: core.RGB(0xffffff)}}
+					Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), AlignSelf: core.AlignCenter, FlexShrink: core.Shrink(0), Background: core.RGB(0xffffff)}}
 			}
 		}
 		return label(cx, locales.For(cx).PairingQRUnavailable(), 12, true)
@@ -411,7 +421,7 @@ func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) core.Node {
 				}
 			})
 		}
-		d.Children = []core.Node{header, core.Scroll{Ref: body, TestID: d.TestID + "-body", Behavior: core.ScrollBehavior{KeyboardShouldPersistTaps: core.KeyboardTapsHandled}, Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, Children: []core.Node{
+		d.Children = []core.Node{header, core.Scroll{Ref: body, TestID: d.TestID + "-body", Behavior: core.ScrollBehavior{KeyboardShouldPersistTaps: core.KeyboardTapsHandled}, Style: core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)}, Children: []core.Node{
 			core.View{Style: core.Style{Gap: 12}, Children: append(children[1:], d.Children...)},
 		}}}
 		for i, node := range d.Footer {
@@ -421,7 +431,7 @@ func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) core.Node {
 			}
 		}
 		if len(d.Footer) > 0 {
-			d.Children = append(d.Children, core.View{Style: core.Style{Direction: core.ColumnReverse, Gap: 8, FlexShrink: 0}, Children: d.Footer})
+			d.Children = append(d.Children, core.View{Style: core.Style{Direction: core.ColumnReverse, Gap: 8, FlexShrink: core.Shrink(0)}, Children: d.Footer})
 		}
 		return bottomSheet(cx, base.Sheet{TestID: d.TestID, Label: d.Label, LabelFunc: d.LabelFunc, Role: d.Role,
 			Open: d.Open, OnOpenChange: d.OnOpenChange, OnClose: d.OnClose, OnConfirm: d.OnConfirm,
@@ -433,8 +443,8 @@ func modalWithHeader(cx *core.Scope, d ui.Dialog, header core.Node) core.Node {
 }
 
 func dialogHeader(cx *core.Scope, id, title string, close func(), actions ...core.Node) core.Node {
-	t := core.Text{Content: title, Role: core.RoleHeader, Style: ui.TypeTitle.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)})}
-	header := core.View{TestID: id + "-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, FlexShrink: 0}, Children: append([]core.Node{t}, actions...)}
+	t := core.Text{Content: title, Role: core.RoleHeader, Style: ui.TypeTitle.Merge(core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)})}
+	header := core.View{TestID: id + "-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, FlexShrink: core.Shrink(0)}, Children: append([]core.Node{t}, actions...)}
 	if ui.Touch(cx) {
 		t.Style.FontSize, t.Style.LineHeight, t.Style.FontWeight = 17, 23, core.FontWeightSemibold
 		header.Children[0] = t
@@ -610,9 +620,11 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 		})
 	}}
 	actionWidth := core.NewSignal(cx, core.Points(0))
-	actions := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0},
+	closeButton := tool(cx, "preview-close", "关闭图片预览", lucide.X, close)
+	closeButton.Ref = new(core.Ref)
+	actions := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.Shrink(0)},
 		OnLayout: func(b core.Bounds) { actionWidth.Set(b.Size.Width) },
-		Children: []core.Node{reveal, download, screenButton, tool(cx, "preview-close", "关闭图片预览", lucide.X, close)}}
+		Children: []core.Node{reveal, download, screenButton, closeButton}}
 	leading := core.View{StyleFunc: func() core.Style {
 		width := actionWidth.Get()
 		if edgeToEdge() {
@@ -639,7 +651,7 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 	}
 	filename.Style.WhiteSpace, filename.Style.TextAlign = core.WhiteSpaceNormal, core.TextAlignCenter
 	filename.Style.Width = core.Pct(100)
-	nameArea := core.Scroll{Style: core.Style{FlexGrow: 1, FlexShrink: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
+	nameArea := core.Scroll{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style { return core.Style{MaxHeight: core.Pt(cx.Env().Window().Height * .2)} }, Children: []core.Node{filename}}
 	toolbar := row(leading, nameArea, actions).(core.View)
 	toolbar.TestID = "preview-toolbar"
@@ -730,7 +742,7 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 			StyleFunc: func() core.Style {
 				size := pixels.Get()
 				scale := displayScale.Get()
-				return core.Style{Width: core.Pt(max(1, size.Width*scale)), Height: core.Pt(max(1, size.Height*scale)), FlexShrink: 0}
+				return core.Style{Width: core.Pt(max(1, size.Width*scale)), Height: core.Pt(max(1, size.Height*scale)), FlexShrink: core.Shrink(0)}
 			},
 		}
 		status := core.Dynamic(func(cx *core.Scope) core.Node {
@@ -809,7 +821,11 @@ func (s *State) imagePreview(cx *core.Scope, close func()) core.Node {
 			return core.StatusBarSetting{Hidden: core.ToggleOn, Immersive: core.ToggleOn}
 		}
 		return core.StatusBarSetting{}
-	}, Label: "图片预览", Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
+	}, Label: "图片预览", Open: func() bool { return true }, OnOpen: func() {
+		if !touch {
+			closeButton.Ref.Focus()
+		}
+	}, OnOpenChange: func(open bool, _ base.Reason) {
 		if !open {
 			close()
 		}

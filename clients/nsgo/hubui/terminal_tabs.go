@@ -50,22 +50,13 @@ func (s *State) terminalPane(cx *core.Scope, p *terminalPanel) core.Node {
 		Width: core.Pt(12), Height: core.Pt(12), Transform: core.Transform{Rotate: 180},
 	}}}
 	return core.View{TestID: "terminal-pane", Style: fill, Children: []core.Node{
-		core.View{TestID: "terminal-tab-bar", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(40), Padding: core.Symmetric(4, 8), Gap: 4, FlexShrink: 0},
+		core.View{TestID: "terminal-tab-bar", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(40), Padding: core.Symmetric(4, 8), Gap: 4, FlexShrink: core.Shrink(0)},
 			Children: []core.Node{
-				core.Scroll{Horizontal: true, TestID: "terminal-tab-scroll", Style: core.Style{MinWidth: core.Pt(0), FlexShrink: 1, Height: core.Pt(32)}, Children: []core.Node{tabs}},
+				core.Scroll{Horizontal: true, TestID: "terminal-tab-scroll", Style: core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), Height: core.Pt(32)}, Children: []core.Node{tabs}},
 				add,
 				core.Show{When: func() bool { return s.terminalCapability("terminalProfiles") && len(p.tabs) < model.MaxTerminals }, Then: func(cx *core.Scope) core.Node { return s.terminalProfilePicker(cx, p) }},
 				spacer(), kill, hide,
 			}},
-		core.Show{When: func() bool { s.read(); return p.active != nil && p.active.closeError != "" }, Then: func(cx *core.Scope) core.Node {
-			return dynamicText(cx, func() string {
-				s.read()
-				if p.active == nil {
-					return ""
-				}
-				return p.active.closeError
-			}, 11, true)
-		}},
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			if tab := active.Get().tab; tab != nil {
 				return s.terminalContent(cx, p, tab)
@@ -102,7 +93,7 @@ func (s *State) terminalTabButton(cx *core.Scope, p *terminalPanel, tab *termina
 	})
 	t := base.Tab{TestID: "terminal-tab-" + n, Selected: selected.Get, Label: fallback,
 		Tooltip:   s.terminalTabTooltip(cx, tab),
-		Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pct(100), Gap: 6, Padding: core.Edges{Left: 8, Right: 4}, MinWidth: core.Pt(0), FlexShrink: 1},
+		Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pct(100), Gap: 6, Padding: core.Edges{Left: 8, Right: 4}, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)},
 		StyleFunc: func() core.Style { return core.Style{FocusVisible: pressStyle(cx).FocusVisible} },
 		OnPress: func(core.PressEvent) {
 			if p.active != tab {

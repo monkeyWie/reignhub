@@ -18,7 +18,7 @@ import (
 // All trailing sidebar actions share the title-bar button's center line.
 func sidebarIconButton(cx *core.Scope, id, title string, icon func() *core.SVG, action func()) core.View {
 	v := labelledIconButton(cx, id, title, icon, action).(core.View)
-	v.Style.Width, v.Style.Height, v.Style.MinHeight, v.Style.Padding = core.Pt(40), core.Pt(36), core.Pt(36), core.All(8)
+	v.Style.Width, v.Style.Height, v.Style.MinHeight, v.Style.Padding = core.Pt(sidebarActionWidth), core.Pt(36), core.Pt(36), core.All(8)
 	if !cx.Env().Desktop() {
 		v.Style.Height, v.Style.MinHeight = core.Pt(44), core.Pt(44)
 	}
@@ -40,7 +40,7 @@ func (s *State) accountName() string {
 }
 
 func (s *State) accountAvatar(cx *core.Scope, size core.Points) core.Node {
-	return core.View{TestID: "account-avatar", Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: size / 2, FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+	return core.View{TestID: "account-avatar", Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: size / 2, FlexShrink: core.Shrink(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 		StyleFunc: func() core.Style { return core.Style{Background: palette(cx).selected} },
 		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			initial := graphemes.FromString(s.accountName())
@@ -103,10 +103,21 @@ func (s *State) refreshAccountStatus() {
 	if s.ctx.Err() != nil {
 		return
 	}
+	prefix, origin := s.accountEndpoint()
+	// An unlinked controller may have manual pairings. Those credentials
+	// don't imply an account, even when the pairing service is the default.
+	if !s.api.CanHost() && s.accountLogin == nil && !flag(s.accountStatus, "linked") {
+		service, _ := s.cx.Storage().GetItem("account-service")
+		_, signedOut := s.cx.Storage().GetItem("account-signed-out:" + origin)
+		if service == "" || signedOut {
+			s.accountStatus = Object{"linked": false}
+			s.accountChecked = time.Now()
+			return
+		}
+	}
 	s.accountStatusLoading = true
 	s.changed()
 	s.accountChecked = time.Now()
-	prefix, origin := s.accountEndpoint()
 	generation := s.accountGeneration
 	requestedOrigin := origin
 	params := Object{"service": origin, "name": s.clientName}

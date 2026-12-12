@@ -4,9 +4,10 @@ package webapi
 
 import (
 	"fmt"
+	"github.com/monkeyWie/reignhub/pkg/appdb"
 	"github.com/monkeyWie/reignhub/pkg/attachmentcache"
+	"github.com/monkeyWie/reignhub/pkg/persistence"
 	"github.com/monkeyWie/reignhub/pkg/persistence/testsupport"
-	"syscall/js"
 	"testing"
 	"time"
 )
@@ -34,6 +35,26 @@ func browserStorage(t *testing.T) {
 	}
 }
 
+func TestBrowserSQLitePromptSearch(t *testing.T) {
+	s := &Store{}
+	k := persistence.Session{Env: persistence.Revision(), Provider: "fixture", ID: "search"}
+	ctx := t.Context()
+	defer s.ForgetHistory(ctx, k.Env)
+	history := persistence.Object{"turns": []persistence.Object{{"id": "a", "items": []persistence.Object{
+		{"id": "one", "role": "user", "text": "远程终端 CF Worker"},
+		{"id": "two", "role": "assistant", "text": "不要索引"},
+	}}}}
+	if err := s.ApplyHistory(ctx, k, persistence.Diff("", nil, history)); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]int{"端": 1, "终端": 1, "远程终端 cf worker": 1, "不要索引": 0} {
+		result, err := s.SearchPrompts(ctx, []persistence.Session{k}, query, 10)
+		if err != nil || len(result) != want {
+			t.Fatalf("%q: %d hits, %v", query, len(result), err)
+		}
+	}
+}
+
 func TestBrowserPreviewIdleExpiry(t *testing.T) {
 	ctx := t.Context()
 	s := &Store{}
@@ -44,10 +65,7 @@ func TestBrowserPreviewIdleExpiry(t *testing.T) {
 		if _, err := s.Download(ctx, "client.assetCache.put", env, Object{"key": key, "data": "YQ=="}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.transaction(ctx, []any{"download_sizes"}, "readwrite", func(tx js.Value) func() {
-			tx.Call("objectStore", "download_sizes").Call("put", map[string]any{"env": env, "key": key, "size": 1, "touched": float64(time.Now().Add(-age).UnixMilli())}, []any{env, key})
-			return nil
-		}); err != nil {
+		if _, err := appdb.OpenBrowser().ExecContext(ctx, "UPDATE download_cache SET touched=? WHERE env=? AND key=?", time.Now().Add(-age).UnixMilli(), env, key); err != nil {
 			t.Fatal(err)
 		}
 	}

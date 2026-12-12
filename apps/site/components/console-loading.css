@@ -1,6 +1,4 @@
 .console-loading {
-  --boot-ink: #17634c;
-  --boot-light: #8ee8bc;
   display: grid;
   place-items: center;
   min-height: 100svh;
@@ -19,75 +17,6 @@
   width: 116px;
   height: 116px;
   margin-bottom: 26px;
-  isolation: isolate;
-}
-.console-loading-emblem::before {
-  content: "";
-  position: absolute;
-  inset: -48px;
-  z-index: -1;
-  background: radial-gradient(
-    ellipse,
-    color-mix(in srgb, var(--boot-ink) 8%, transparent),
-    transparent 67%
-  );
-}
-/* The rook's six architectural sections share one assembly and light sweep. */
-.console-loading-piece {
-  --offset: -18px;
-  --angle: -6deg;
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    110deg,
-    var(--boot-ink) 36%,
-    var(--boot-light) 49%,
-    var(--boot-ink) 62%
-  );
-  background-size: 320% 100%;
-  background-position: 100% 0;
-  animation: console-loading-assemble 3.8s cubic-bezier(0.22, 1, 0.36, 1)
-    infinite;
-}
-.console-loading-piece:nth-child(even) {
-  --offset: 18px;
-  --angle: 6deg;
-}
-.console-loading-piece:nth-child(1) {
-  clip-path: polygon(
-    20% 12%,
-    34% 12%,
-    34% 23%,
-    43% 23%,
-    43% 12%,
-    57% 12%,
-    57% 23%,
-    66% 23%,
-    66% 12%,
-    80% 12%,
-    80% 33%,
-    20% 33%
-  );
-}
-.console-loading-piece:nth-child(2) {
-  clip-path: polygon(20% 35%, 80% 35%, 74% 43%, 26% 43%);
-  animation-delay: 80ms;
-}
-.console-loading-piece:nth-child(3) {
-  clip-path: polygon(32% 45%, 68% 45%, 69% 57%, 31% 57%);
-  animation-delay: 160ms;
-}
-.console-loading-piece:nth-child(4) {
-  clip-path: polygon(31% 59%, 69% 59%, 72% 71%, 28% 71%);
-  animation-delay: 240ms;
-}
-.console-loading-piece:nth-child(5) {
-  clip-path: polygon(27% 73%, 73% 73%, 78% 81%, 22% 81%);
-  animation-delay: 320ms;
-}
-.console-loading-piece:nth-child(6) {
-  clip-path: polygon(18% 83%, 82% 83%, 82% 91%, 18% 91%);
-  animation-delay: 400ms;
 }
 .console-loading-wordmark {
   font-size: 30px;
@@ -164,40 +93,5 @@
     width: 72px;
     height: 72px;
     margin-bottom: 16px;
-  }
-}
-@keyframes console-loading-assemble {
-  0%,
-  100% {
-    opacity: 0.15;
-    transform: translateX(var(--offset)) rotate(var(--angle));
-    background-position: 100% 0;
-  }
-  24%,
-  76% {
-    opacity: 1;
-    transform: translateX(0) rotate(0deg);
-  }
-  32% {
-    background-position: 100% 0;
-  }
-  68%,
-  76% {
-    background-position: 0% 0;
-  }
-}
-@media (prefers-color-scheme: dark) {
-  :root:not(.light) .console-loading {
-    --boot-ink: #86cdb1;
-    --boot-light: #e0ffef;
-  }
-}
-:root.dark .console-loading {
-  --boot-ink: #86cdb1;
-  --boot-light: #e0ffef;
-}
-@media (prefers-reduced-motion: reduce) {
-  .console-loading-piece {
-    animation: none;
   }
 }

@@ -60,6 +60,9 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 		return err
 	}
 	defer ws.CloseNow()
+	if welcome.RoutePlan != nil && opts.HostRoutes != nil {
+		opts.HostRoutes(*welcome.RoutePlan)
+	}
 	if opts.HostSignal != nil {
 		opts.HostSignal(true)
 		defer opts.HostSignal(false)
@@ -134,16 +137,35 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 			continue
 		}
 		if f.Kind == "bye" {
-			if w := peers[f.Peer]; w != nil {
+			for id, w := range peers {
+				if id != f.Peer && !strings.HasPrefix(id, f.Peer+"/") {
+					continue
+				}
 				if w.hasDirectPath() {
 					w.detachSignal(status)
 				} else {
 					w.close()
-					delete(peers, f.Peer)
-					status.remove(f.Peer, w)
+					delete(peers, id)
+					status.remove(id, w)
 				}
 			}
 			continue
+		}
+		if f.Kind == "lease" {
+			for id, w := range peers {
+				if id == f.Peer || strings.HasPrefix(id, f.Peer+"/") {
+					w.grantMu.Lock()
+					w.grant = f.Grant
+					w.grantMu.Unlock()
+				}
+			}
+			continue
+		}
+		if !relay.ValidChannel(f.Channel) {
+			continue
+		}
+		if f.Channel != "" {
+			f.Peer += "/" + f.Channel
 		}
 		w := peers[f.Peer]
 		if w == nil {
@@ -164,7 +186,10 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 					continue
 				}
 			}
-			peer, err := newHostPeer(ctx, ws, f.Peer, key, p.Host, deviceID, opts, d)
+			mode := opts
+			mode.channel = f.Channel
+			mode.directOnly = f.Channel != ""
+			peer, err := newHostPeer(ctx, ws, f.Peer, key, p.Host, deviceID, mode, d)
 			if err != nil {
 				continue
 			}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"math"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,14 +80,14 @@ func TestTerminalViewerUsesPairedHost(t *testing.T) {
 		s.devices = []Object{{"id": "fixture-host", "terminal": true}}
 		return core.View{Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea}}), Children: []core.Node{s.conversation(cx, true)}}
 	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, OSVersion: core.OSVersion{Major: 35}, Idiom: core.IdiomPhone}))
-	toggle := func() {
+	toggle := func(expectedLabel string) {
 		app.Press("id:conversation-more")
-		if got := app.Find("id:terminal-toggle").Props.Label; got != "终端" {
+		if got := app.Find("id:terminal-toggle").Props.Label; got != expectedLabel {
 			t.Fatalf("terminal menu label = %q", got)
 		}
 		app.Press("id:terminal-toggle")
 	}
-	toggle()
+	toggle("终端")
 	app.WaitFor("text:paired-shell", 5*time.Second)
 	if nsgotest.Target() == "android" {
 		app.WaitFor("id:conversation-terminal-key-escape", 3*time.Second)
@@ -107,13 +108,66 @@ func TestTerminalViewerUsesPairedHost(t *testing.T) {
 			t.Fatalf("terminal grid or key bar collapsed with keyboard: panel=%v grid=%v key=%v", panel, scroll, key)
 		}
 	}
-	toggle()
+	toggle("终端 (1)")
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:conversation-terminal") })
-	toggle()
+	toggle("终端 (1)")
 	app.WaitFor("id:conversation-terminal", 3*time.Second)
 	app.Key("q")
 	app.WaitUntil(2*time.Second, func() bool { return len(api.input) > 0 })
 	if got := <-api.input; got != "q" || api.opens.Load() != 1 {
 		t.Fatalf("received %q after %d shell opens", got, api.opens.Load())
+	}
+}
+
+type missingTerminalFixture struct{ *remoteTerminalFixture }
+
+func (f missingTerminalFixture) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.call" {
+		switch str(r, "method") {
+		case "terminal.attach":
+			return nil, model.ErrMissing
+		case "terminal.close":
+			return nil, nil
+		}
+	}
+	return f.remoteTerminalFixture.Call(ctx, method, p, target, r)
+}
+
+func TestMissingTerminalCenteredDesktop(t *testing.T) { checkMissingTerminalLayout(t, 900, true) }
+func TestMissingTerminalCenteredPhone(t *testing.T)   { checkMissingTerminalLayout(t, 320, false) }
+
+func checkMissingTerminalLayout(t *testing.T, width core.Points, dark bool) {
+	t.Helper()
+	env := core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Dark: dark, Locale: "zh-CN"}
+	if !dark {
+		env.OS, env.Idiom = core.OSAndroid, core.IdiomPhone
+	}
+	api := missingTerminalFixture{&remoteTerminalFixture{API: newDemoAPI(), echo: make(chan string, 1)}}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, api)
+		s.applyColors()
+		s.target, s.selected = "fixture-host", Object{"id": "example", "projectDir": "/paired/project"}
+		p := s.selectedTerminal()
+		p.active.title = "PowerShell"
+		p.active.openDone = make(chan struct{})
+		close(p.active.openDone)
+		return core.View{Style: fill, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{s.terminalPane(cx, p)}}
+	}, nsgotest.Size(width, 300), nsgotest.Environment(env), nsgotest.Measure())
+	app.WaitFor("text:"+model.ErrMissing.Error(), 2*time.Second)
+	bar := globalBounds(app.Find("id:terminal-tab-bar"))
+	pane := globalBounds(app.Find("id:terminal-pane"))
+	label := globalBounds(app.Find("id:terminal-error"))
+	icon := globalBounds(app.Find("id:terminal-reconnect"))
+	bodyTop := bar.Origin.Y + bar.Size.Height
+	left, right := label.Origin.X, icon.Origin.X+icon.Size.Width
+	top, bottom := min(label.Origin.Y, icon.Origin.Y), max(label.Origin.Y+label.Size.Height, icon.Origin.Y+icon.Size.Height)
+	if math.Abs(float64((left+right)/2-pane.Origin.X-pane.Size.Width/2)) > 1 || math.Abs(float64((top+bottom-bodyTop-pane.Origin.Y-pane.Size.Height)/2)) > 1 || left < pane.Origin.X || right > pane.Origin.X+pane.Size.Width || label.Origin.X+label.Size.Width > icon.Origin.X {
+		t.Fatalf("missing terminal feedback outside center: panel=%v bar=%v message=%v action=%v", pane, bar, label, icon)
+	}
+	app.Screenshot(choose(dark, "terminal-missing-desktop", "terminal-missing-phone"))
+	app.Press("id:terminal-reconnect")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:conversation-terminal") && !app.Exists("id:terminal-error") })
+	if api.opens.Load() != 1 {
+		t.Fatal("reopening did not start exactly one terminal")
 	}
 }

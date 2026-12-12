@@ -2,6 +2,11 @@ name: ReignHub
 id: dev.agenthub.nsgo
 version: 1.0.0
 build_number: 1
+icon:
+  windows: assets/IconRounded.png
+  linux: assets/IconRounded.png
+  android:
+    png: assets/IconRounded.png
 dev:
   target: native
 build:
@@ -15,6 +20,9 @@ licenses:
 android:
   loopback_cleartext: true
   permissions: [android.permission.INTERNET, android.permission.CAMERA, android.permission.POST_NOTIFICATIONS]
+windows:
+  installer_icon: assets/Setup.ico
+  uninstaller_icon: assets/Setup.ico
 linux:
   maintainer: "liwei <liwei2633@gmail.com>"
   summary: One workspace for your AI agents

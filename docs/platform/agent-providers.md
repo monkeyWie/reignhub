@@ -17,6 +17,14 @@ Reference reviewed: [T3 Code](https://github.com/pingdotgg/t3code/tree/295a0a733
 
 Sources: [driver and instances](https://github.com/pingdotgg/t3code/blob/295a0a7332aa1b0cc2f737dae71bd5e607a6ebb9/packages/provider-core/src/server/driver.ts), [provider boundary](https://github.com/pingdotgg/t3code/blob/295a0a7332aa1b0cc2f737dae71bd5e607a6ebb9/packages/provider-core/src/server/ProviderAdapter.ts), [built-in drivers](https://github.com/pingdotgg/t3code/blob/295a0a7332aa1b0cc2f737dae71bd5e607a6ebb9/apps/server/src/provider/builtInDrivers.ts), [ACP behavior](https://github.com/pingdotgg/t3code/blob/295a0a7332aa1b0cc2f737dae71bd5e607a6ebb9/docs/user/providers-acp.md), [Pi RPC framing](https://github.com/pingdotgg/t3code/blob/295a0a7332aa1b0cc2f737dae71bd5e607a6ebb9/packages/provider-pi/src/server/rpc.ts).
 
+Session renaming uses Codex's native `thread/name/set`. Managed Agents persist the
+chosen display title in the host's session catalogue and retain it through
+native history refreshes and host restarts.
+
+## Project management
+
+The host dispatches project reads, creation, edits and cross-Agent synchronization through `provider.ProjectManager`. Codex uses its app-server project API, and starts the thread with the confirmed native project ID and workspace roots. Managed adapters persist their project definitions per Provider instance and apply the primary directory when starting a session. ZCode and ACP Agents advertising additional directory support receive the other roots on session creation and restore. Pi receives the additional paths in its appended system prompt. ACP Agents without directory negotiation and standalone ZCode receive the paths as context subject to their ordinary tool permissions. Existing execution processes keep their working directory. Edits apply to subsequent session creation and are reconciled with the destination when switching Agents.
+
 ## Runtime boundary
 
 ```mermaid
@@ -89,8 +97,9 @@ The host discovers local interactive and forked conversations through
 session ID. Opening history uses forward pages of `session/messages` and imports
 visible user and assistant text only; reasoning, hidden and synthetic messages
 stay in ZCode. A directory refresh, at most once a minute, picks up changes made
-in ZCode Desktop. macOS runs the CLI shipped in ZCode.app when no `zcode`
-command is installed. The preset names the provider table the runtime boots
+in ZCode Desktop. macOS runs the bundled CLI through the app's background
+`ZCode Helper` when no `zcode` command is installed. This keeps discovery,
+model queries and session executors out of the Dock. The preset names the provider table the runtime boots
 from, so a table refreshed by Desktop keeps its models.
 
 ### Account models
@@ -166,7 +175,7 @@ The runtime asks its client before it can proceed:
 
 ### Account credentials
 
-The local Agents list offers authorization for an installed ZCode provider with an empty login. Activating the inline link calls `host.agent.authorize` and opens the HTTPS URL returned by `zcode login --no-browser`. One CLI process polls per provider, with a five-minute limit. The login URL lives only in memory. Polling the Agents list observes authorization without starting a login. On Z.AI sign-in the host exchanges the browser grant for a business token and persists it encrypted in the provider's private login directory, bound to that grant. A valid business token can obtain project credentials across process restarts and browser-grant expiry. The next model request reports `agentLoginExpired` when both credentials are unusable and the browser grant has expired. Imported history retains a failed assistant outcome even when the model produced no visible reply text.
+The local Agents list offers authorization for an installed ZCode provider with an empty login. Activating the inline link calls `host.agent.authorize` and opens the HTTPS URL returned by `zcode login --no-browser`. One CLI process polls per provider, with a five-minute limit. The local provider status reports `authorizationState` while the CLI waits for browser consent and while the host saves the login. On failure it supplies a fixed category for retry. The Agents list clears the in-progress status after the CLI completes and the host obtains and stores the business token. The login URL lives only in memory. Polling the Agents list observes authorization without starting a login. On Z.AI sign-in the host exchanges the browser grant for a business token and persists it encrypted in the provider's private login directory, bound to that grant. A valid business token can obtain project credentials across process restarts and browser-grant expiry. The next model request reports `agentLoginExpired` when both credentials are unusable and the browser grant has expired. Imported history retains a failed assistant outcome even when the model produced no visible reply text.
 
 Each provider has a private credential file and managed cipher secret in the host data directory. The official CLI writes its browser grant using `ZCODE_CREDENTIALS_FILE` and `ZCODE_CREDENTIAL_SECRET_FILE`. Its personal model configuration also lives in this directory. The native app-server uses these credentials alongside the existing Desktop session directory and original session IDs. Model requests exchange the grant for a short-lived project token, cached in memory. Credential and token failures reach the controller as fixed error codes.
 
@@ -181,7 +190,7 @@ symlink resolution use the host filesystem without launching a Git subprocess.
 
 A session explicitly assigned by its Agent to a project with at least two
 distinct configured roots groups by device, Provider and native project ID.
-The host sets `projectAssigned` only for confirmed membership. Directory
+Mirrors use the source Provider and project ID on the same host. The host sets `projectAssigned` only for confirmed membership. Directory
 containment alone cannot establish it. The controller normalizes host path
 syntax when counting roots. Single-root projects and sessions with unknown
 membership or roots use the ordinary grouping rule. A matching `projectKey`

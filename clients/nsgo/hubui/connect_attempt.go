@@ -90,6 +90,7 @@ func (s *State) connect(p Object) {
 				if str(d, "connectionId") == strings.NewReplacer(" ", "", "-", "").Replace(str(p, "code")) && str(d, "service") == str(p, "service") {
 					a.target = str(d, "id")
 					s.connection(a.target).attempt = a
+					s.devicePairingVersion++
 					s.acceptConnection(a.target, devices)
 					if s.target != a.target {
 						s.navigation.record(nil)
@@ -256,9 +257,9 @@ func (s *State) connectionPanel(cx *core.Scope, id string, a *connectAttempt, in
 		d.Footer = []core.Node{row(actions...)}
 	}
 	if !ui.Touch(cx) {
-		d.Children = []core.Node{core.Scroll{TestID: "connection-body", Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, Children: []core.Node{core.View{Style: core.Style{Gap: 12}, Children: d.Children}}}}
+		d.Children = []core.Node{core.Scroll{TestID: "connection-body", Style: core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)}, Children: []core.Node{core.View{Style: core.Style{Gap: 12}, Children: d.Children}}}}
 	}
-	header := core.View{Style: core.Style{Gap: 10, FlexShrink: 0}, Children: []core.Node{
+	header := core.View{Style: core.Style{Gap: 10, FlexShrink: core.Shrink(0)}, Children: []core.Node{
 		s.connectionHeader(cx, id, a, d.TestID, close),
 		core.Show{When: func() bool {
 			s.read()

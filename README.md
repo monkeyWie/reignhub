@@ -31,7 +31,7 @@ pnpm install
 pnpm check
 pnpm test
 pnpm build:web
-pnpm exec wrangler d1 migrations apply DB --local
+pnpm exec wrangler d1 execute DB --local --file=packages/worker-core/schema.sql --yes
 pnpm exec wrangler dev --port 8787
 ```
 

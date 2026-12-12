@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -99,6 +100,9 @@ func newPi(ctx context.Context, p *Provider, id string, preview bool) (runtimeAg
 	}
 	// Isolate probe history and keep all real sessions durably resumable in Pi.
 	extra := []string{"--mode", "rpc", "--extension", extension}
+	if context := projectDirectoryContext(p.additionalDirectories(id)); context != "" {
+		extra = append(extra, "--append-system-prompt", context)
+	}
 	previewFile := ""
 	if id != "" {
 		file := native
@@ -151,7 +155,7 @@ func newPi(ctx context.Context, p *Provider, id string, preview bool) (runtimeAg
 	}
 	for _, m := range models.Models {
 		encoded, _ := json.Marshal(map[string]string{"provider": m.Provider, "id": m.ID})
-		model := provider.Model{ID: string(encoded), Name: m.Name + " · " + m.Provider, ImageInput: slices.Contains(m.Input, "image")}
+		model := provider.Model{ID: string(encoded), Name: cmp.Or(m.Name, m.ID), ImageInput: slices.Contains(m.Input, "image")}
 		if m.Reasoning {
 			model.Effort = piModelEffort(m.ThinkingLevelMap)
 		}
@@ -499,7 +503,16 @@ func (r *piRuntime) read() {
 				delete(paths, toolID)
 			}
 			kind := "tool"
-			if name == "edit" || name == "write" {
+			switch name {
+			case "read":
+				kind = "read"
+			case "ls":
+				kind = "list"
+			case "grep", "find":
+				kind = "search"
+			case "bash":
+				kind = "command"
+			case "edit", "write":
 				kind = "edit"
 			}
 			r.host.updateTool(r.localID, toolItem(toolID, name, status, kind, changes))

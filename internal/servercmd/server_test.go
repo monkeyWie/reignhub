@@ -313,8 +313,11 @@ func TestControlSTUNServers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		policy := device.Network(t.Context(), "http://"+r.HTTPAddr.String())
+		policy, err := device.Network(t.Context(), "http://"+r.HTTPAddr.String())
 		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if policy.ServiceID == "" || !slices.Equal(policy.PublicSTUN, []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302", "stun:stun.chat.bilibili.com:3478"}) || !slices.Equal(policy.SelfSTUN, tc.udp) || !slices.Equal(policy.TCPSTUN, tc.tcp) {
 			t.Fatal(tc.control, policy)
 		}

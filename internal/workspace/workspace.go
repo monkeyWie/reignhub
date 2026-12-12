@@ -27,11 +27,15 @@ type Resolver struct {
 	paths        map[string]checkout
 	repositories map[string]string
 	origins      map[string]string
+	remoteURLs   map[string]string
 	heads        map[string]provider.GitInfo
 }
 
 func (r *Resolver) directory(path string) checkout {
-	path = CanonicalPath(path)
+	return r.findDirectory(CanonicalPath(path))
+}
+
+func (r *Resolver) findDirectory(path string) checkout {
 	if value, ok := r.paths[path]; ok {
 		return value
 	}
@@ -91,6 +95,18 @@ func (r *Resolver) directory(path string) checkout {
 func GitCommonDir(path string) string {
 	var resolver Resolver
 	return resolver.directory(path).gitDir
+}
+
+// GitCheckoutRoot returns the working tree containing path, including a linked worktree.
+func GitCheckoutRoot(path string) string {
+	var resolver Resolver
+	// Keep the same spelling as the source so the store can open it relative
+	// to the checkout, including when an ancestor of the checkout is a symlink.
+	c := resolver.findDirectory(filepath.Clean(path))
+	if c.gitDir == "" {
+		return ""
+	}
+	return c.root
 }
 
 func (r *Resolver) Session(session provider.Session) provider.Session {
@@ -154,6 +170,10 @@ func (r *Resolver) repositoryKey(gitDir string) string {
 			r.origins = map[string]string{}
 		}
 		r.origins[gitDir] = repositoryAddress(remote)
+		if r.remoteURLs == nil {
+			r.remoteURLs = map[string]string{}
+		}
+		r.remoteURLs[gitDir] = repositoryURL(remote)
 		return key
 	}
 	return ""
@@ -167,6 +187,42 @@ func repositoryIdentity(remote string) string {
 		return ""
 	}
 	return fmt.Sprintf("git:%x", sha256.Sum256([]byte(address)))
+}
+
+// Keep the origin transport and path. Strip URL credentials and query data
+// before publishing the clone address to a controller.
+func repositoryURL(remote string) string {
+	scp := !strings.Contains(remote, "://")
+	if scp {
+		host, path, ok := strings.Cut(remote, ":")
+		if !ok || len(host) == 1 || strings.ContainsAny(host, "/\\") || strings.ContainsAny(path, "\\#?") {
+			return ""
+		}
+		remote = "ssh://" + host + "/" + path
+	}
+	u, err := url.Parse(remote)
+	if err != nil || u.Hostname() == "" || strings.Trim(u.Path, "/") == "" {
+		return ""
+	}
+	switch u.Scheme {
+	case "ssh", "git", "https", "http":
+	default:
+		return ""
+	}
+	gitUser := u.Scheme == "ssh" && u.User != nil && u.User.Username() == "git"
+	u.User = nil
+	if gitUser {
+		u.User = url.User("git")
+	}
+	if scp {
+		prefix := u.Host
+		if gitUser {
+			prefix = "git@" + prefix
+		}
+		return prefix + ":" + strings.TrimPrefix(u.Path, "/")
+	}
+	u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
+	return u.String()
 }
 
 func repositoryAddress(remote string) string {

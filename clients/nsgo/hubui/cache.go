@@ -292,7 +292,7 @@ func (s *State) emptyTranscript(cx *core.Scope) core.Node {
 			return false
 		}
 		w := s.stream
-		if w != nil && w.current() && w.provider == "codex-app" && (w.historyError == nil || codexFirstTurnPending(w.historyError)) {
+		if w != nil && w.current() && (w.historyError == nil || firstTurnPending(w.historyError)) {
 			pending := s.outgoing[w.key]
 			if len(pending) > 0 && pending[len(pending)-1].Status == "failed" {
 				return false
@@ -310,11 +310,14 @@ func (s *State) emptyTranscript(cx *core.Scope) core.Node {
 			}},
 			dynamicText(cx, func() string {
 				if pending() {
+					if w := s.stream; w != nil && w.current() && w.snapshotInFlight && time.Now().Before(s.firstCodexTurns[w.key]) {
+						return locales.For(cx).WaitingForFirstHistory()
+					}
 					return "正在加载消息…"
 				}
 				if s.connected() {
 					if s.stream != nil && s.stream.current() && s.stream.historyError != nil {
-						if s.stream.provider == "codex-app" && codexFirstTurnPending(s.stream.historyError) {
+						if firstTurnPending(s.stream.historyError) {
 							return locales.For(cx).WaitingForFirstHistory()
 						}
 						_, detail := operationErrorText(s.stream.historyError.Error(), nil)

@@ -706,6 +706,9 @@ func TestZCodeSigningShapeAndVersions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bundle, "Info.plist"), []byte(plist), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if got := zcodeBundleVersion(filepath.Join(bundle, "Frameworks", "ZCode Helper.app", "Contents", "MacOS", "ZCode Helper")); got != "4.1.2" {
+		t.Fatalf("background helper reported app version %q", got)
+	}
 	if got := zcodeBundleVersion(filepath.Join(bundle, "MacOS", "ZCode")); got != "4.1.2" {
 		t.Fatalf("bundle version %q", got)
 	}

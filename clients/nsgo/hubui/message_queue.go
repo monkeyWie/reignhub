@@ -87,7 +87,7 @@ func (s *State) queuedMessageRow(cx *core.Scope, message func() Object) core.Nod
 	open := core.NewSignal(cx, false)
 	text := dynamicText(cx, func() string { return str(message(), "text") }, 13, false)
 	text.Selectable = core.SelectableOn
-	more := core.View{Style: core.Style{FlexShrink: 0}, StyleFunc: func() core.Style { return contextualAffordance(cx, "queued-message", true) }, Children: []core.Node{glyph(cx, lucide.Ellipsis, 16)}}
+	more := core.View{Style: core.Style{FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return contextualAffordance(cx, "queued-message", true) }, Children: []core.Node{glyph(cx, lucide.Ellipsis, 16)}}
 	return base.Popover{TestID: "queued-message-" + id, Label: "查看待发送消息", Open: open.Get, OnOpenChange: func(value bool, _ base.Reason) { open.Set(value) }, Placement: core.PlaceTop, Align: core.AlignStart, Offset: 6, Margin: 8,
 		Style: core.Style{Group: "queued-message", MinWidth: core.Pt(0), MinHeight: core.Pt(36), Padding: core.Symmetric(6, 6), CornerRadius: 6}, StyleFunc: func() core.Style { return pressStyle(cx) },
 		Trigger: row(glyph(cx, lucide.ListEnd, 16), singleLine(cx, func() string { return queuedMessagePreview(message()) }, 13, true), spacer(),

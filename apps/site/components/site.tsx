@@ -1,4 +1,5 @@
 "use client";
+import { BrandMark } from "@reignhub/account-ui";
 import { localizeHref } from "../lib/i18n";
 import { legalLinks } from "../lib/legal";
 import { useLocale, useT } from "./locale";
@@ -30,7 +31,7 @@ export function SiteFooter() {
       <div className="footer-top">
         <div>
           <Link className="brand" href="/">
-            ♜ ReignHub
+            <BrandMark /> ReignHub
           </Link>
           <p>{t("你的 Agent 聚合工作台。")}</p>
         </div>

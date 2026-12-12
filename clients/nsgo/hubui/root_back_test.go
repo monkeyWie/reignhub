@@ -70,7 +70,7 @@ func TestAndroidBackConfirmationResetsAfterNavigation(t *testing.T) {
 		t.Fatal("dismissing overlays exited the app")
 	}
 	app.Back()
-	app.WaitFor("id:welcome-connect", time.Second)
+	app.WaitFor("id:home-input", time.Second)
 	app.Back()
 	app.Find("id:exit-hint")
 	if app.BackUnhandled != 0 {
@@ -106,13 +106,23 @@ func TestWorkspaceNavigationControls(t *testing.T) {
 		app.Screenshot("workspace-history")
 	}
 	if app.Exists("id:navigate-forward") {
+		toggleColor := buttonInk(t, app, "toggle-sidebar")
+		for _, id := range []string{"navigate-back", "navigate-forward"} {
+			v := app.Find("id:" + id)
+			if v.Props.Disabled || buttonInk(t, app, id) != toggleColor {
+				t.Fatalf("%s should match the sidebar toggle when available", id)
+			}
+		}
 		app.Press("id:navigate-forward")
 		app.WaitUntil(3*time.Second, func() bool { return str(s.selected, "id") == "demo-pi" })
+		if v := app.Find("id:navigate-forward"); !v.Props.Disabled || v.Style.Opacity >= app.Find("id:toggle-sidebar").Style.Opacity {
+			t.Fatal("forward should be dimmed at the end of history")
+		}
 		back()
 		app.WaitUntil(3*time.Second, func() bool { return str(s.selected, "id") == "demo-chat" })
 	}
 	back()
-	app.WaitFor("id:welcome-connect", 3*time.Second)
+	app.WaitFor("id:home-input", 3*time.Second)
 	if nsgotest.Target() == "android" {
 		app.Back()
 		hint := globalBounds(app.WaitFor("id:exit-hint", time.Second))

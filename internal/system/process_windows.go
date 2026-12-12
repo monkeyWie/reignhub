@@ -146,20 +146,7 @@ func desktopProcess(pid int, executable string, sid *windows.SID) (string, strin
 // Electron subprocesses can outlive their parent. Their own Chromium process
 // type distinguishes them even after the parent is missing from the snapshot.
 func electronHelper(handle windows.Handle) (bool, error) {
-	// Windows command lines are bounded to 32,767 UTF-16 code units.
-	var buffer struct {
-		command windows.NTUnicodeString
-		text    [32768]uint16
-	}
-	var size uint32
-	if err := windows.NtQueryInformationProcess(handle, windows.ProcessCommandLineInformation, unsafe.Pointer(&buffer), uint32(unsafe.Sizeof(buffer)), &size); err != nil {
-		return false, err
-	}
-	command := buffer.command
-	if command.Buffer != &buffer.text[0] || command.Length == 0 || command.Length%2 != 0 {
-		return false, errors.New("Windows 未返回进程启动参数")
-	}
-	args, err := windows.DecomposeCommandLine(windows.UTF16ToString(buffer.text[:int(command.Length)/2]))
+	args, err := ProcessArgs(handle)
 	if err != nil {
 		return false, err
 	}
@@ -173,6 +160,24 @@ func electronHelper(handle windows.Handle) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// ProcessArgs reads argv through a handle to the selected process generation.
+func ProcessArgs(handle windows.Handle) ([]string, error) {
+	// Windows command lines are bounded to 32,767 UTF-16 code units.
+	var buffer struct {
+		command windows.NTUnicodeString
+		text    [32768]uint16
+	}
+	var size uint32
+	if err := windows.NtQueryInformationProcess(handle, windows.ProcessCommandLineInformation, unsafe.Pointer(&buffer), uint32(unsafe.Sizeof(buffer)), &size); err != nil {
+		return nil, err
+	}
+	command := buffer.command
+	if command.Buffer != &buffer.text[0] || command.Length == 0 || command.Length%2 != 0 {
+		return nil, errors.New("Windows 未返回进程启动参数")
+	}
+	return windows.DecomposeCommandLine(windows.UTF16ToString(buffer.text[:int(command.Length)/2]))
 }
 
 func desktopRoots(candidates []provider.Instance, parents map[int]int) []provider.Instance {

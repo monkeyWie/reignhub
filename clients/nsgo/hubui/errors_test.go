@@ -3,6 +3,7 @@ package hubui
 import (
 	"context"
 	"errors"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,9 @@ func TestSessionErrorClassification(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &sessionOperationError{cause: errors.New(tc.raw), target: "remote", device: "工作电脑", provider: tc.provider, source: tc.source, method: tc.method}
+			if tc.provider == "codex-app" && tc.raw == writerConflict {
+				f.cause = &provider.Failure{Code: provider.WriterConflict, Cause: f.cause}
+			}
 			h := sessionAccessHelp(tc.raw, f)
 			if (h.Title != "") != tc.guided {
 				t.Fatalf("unexpected guidance: %#v", h)
@@ -52,7 +56,7 @@ func (f *writerConflictAPI) Call(ctx context.Context, method string, p Object, t
 	}
 	if method == "client.call" && str(r, "method") == "send" {
 		f.sends.Add(1)
-		return nil, errors.New(writerConflict)
+		return nil, &provider.Failure{Code: provider.WriterConflict, Cause: errors.New(writerConflict)}
 	}
 	return f.demoAPI.Call(ctx, method, p, target, r)
 }

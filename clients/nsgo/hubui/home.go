@@ -2,8 +2,11 @@ package hubui
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
@@ -12,22 +15,227 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
-// The landing page occupies the conversation pane; the aggregate sidebar and
-// its catalogue lifetimes remain mounted while users inspect local readiness.
+// Keep unaddressed home text separate from the drafts of individual sessions.
 func (s *State) home(cx *core.Scope) core.Node {
-	if !s.api.CanHost() {
-		return core.Show{When: func() bool { s.read(); return len(s.accountDevices) > 0 }, Then: func(cx *core.Scope) core.Node {
-			return core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{label(cx, "从侧边栏选择会话", 15, true)}}
-		}, Else: s.welcome}
+	l := locales.For(cx)
+	ctx, cancel := context.WithCancel(s.ctx)
+	cx.Cleanup(cancel)
+	target := core.NewMemo(cx, func() string {
+		s.read()
+		if s.firstProjectAgent(control.LocalTarget) != "" {
+			return control.LocalTarget
+		}
+		for _, device := range s.devices {
+			id := str(device, "id")
+			if s.firstProjectAgent(id) != "" {
+				return id
+			}
+		}
+		return ""
+	})
+	ready := func() bool { return target.Get() != "" }
+	busy := func() bool { return s.actionPending("home-workspace") }
+	type agentRoute struct{ host, agent string }
+	requested := core.NewSignal(cx, agentRoute{})
+	route := core.NewMemo(cx, func() agentRoute {
+		host := target.Get()
+		if r := requested.Get(); r.host == host && r.agent != "" && s.canCreateAt(host, r.agent) {
+			return r
+		}
+		return agentRoute{host, s.firstProjectAgent(host)}
+	})
+	var stopDiscovery context.CancelFunc
+	cx.Cleanup(func() {
+		if stopDiscovery != nil {
+			stopDiscovery()
+		}
+	})
+	discover := func(r agentRoute) {
+		if stopDiscovery != nil {
+			stopDiscovery()
+		}
+		if r.agent == "" {
+			s.homeModels.Set(nil)
+			return
+		}
+		path := ""
+		prev := s.homeModels.GetUntracked()
+		if prev != nil && prev.source == r.host {
+			path = prev.workspace
+		}
+		pending := &modelBrowse{source: r.host, agent: r.agent, workspace: path, loading: true}
+		s.homeModels.Set(pending)
+		read, stop := context.WithTimeout(ctx, 12*time.Second)
+		stopDiscovery = stop
+		go func() {
+			defer stop()
+			next := *pending
+			var err error
+			if next.workspace == "" {
+				next.workspace, err = s.homeWorkspacePath(read, r.host, r.agent)
+			}
+			var models any
+			if err == nil {
+				models, err = rpc(read, s.api, r.host, r.agent, "", "models", Object{"fresh": true, "options": Object{"cwd": next.workspace}})
+			}
+			next.setCatalogue(models, err)
+			if prev != nil && prev.source == r.host && prev.agent == r.agent && prev.model != "" &&
+				slices.ContainsFunc(next.models, func(m Object) bool { return str(m, "id") == prev.model }) {
+				next.model = prev.model
+				if choices := objects(next.effortControl()["choices"]); slices.ContainsFunc(choices, func(c Object) bool { return str(c, "id") == prev.effort }) {
+					next.effort = prev.effort
+				}
+			}
+			cx.Post(func() {
+				if ctx.Err() == nil && s.homeModels.GetUntracked() == pending {
+					s.homeModels.Set(&next)
+				}
+			})
+		}()
 	}
-	return core.View{TestID: "workspace-home", Style: fill, StyleFunc: func() core.Style { return s.workspaceSurface(cx) }, Children: []core.Node{
-		core.Scroll{TestID: "home-scroll", Style: fill, Children: []core.Node{
-			core.View{Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(820), AlignSelf: core.AlignCenter, Padding: core.All(32), Gap: 28}, Children: []core.Node{
-				label(cx, locales.For(cx).LocalManagement(), 22, false),
-				s.localOverview(cx, "home-"),
-			}},
-		}},
+	// A confirmed local backend restart invalidates its catalogue even when
+	// the selected host and Agent remain the same.
+	revision := core.NewMemo(cx, func() uint64 {
+		if route.Get().host == control.LocalTarget {
+			s.read()
+			return s.localRuntimeRevision
+		}
+		return 0
+	})
+	cx.Effect(func() { _ = revision.Get(); discover(route.Get()) })
+	start := func() {
+		r := route.GetUntracked()
+		pick := s.homeModels.GetUntracked()
+		if pick == nil || pick.source != r.host || pick.agent != r.agent || pick.loading ||
+			s.selected != nil || s.dialog.GetUntracked() != "" || busy() {
+			return
+		}
+		s.restoreSession = nil
+		open := func(path string) {
+			if !s.canCreateAt(r.host, r.agent) {
+				s.error = l.NoCreateAgent()
+				return
+			}
+			loc := projectLocation{Target: r.host, Provider: r.agent, Path: path, Model: pick.model, Effort: pick.effort}
+			if draft := s.newProjectDraft(loc); draft != nil {
+				s.selectSession(draft)
+				s.takeHomePrompt()
+				s.send("send")
+			}
+		}
+		if pick.workspace != "" {
+			open(pick.workspace)
+			return
+		}
+		// A failed workspace lookup can be retried by sending the preserved prompt.
+		generation := s.sessionGeneration
+		s.runScopedAction(ctx, "home-workspace", true, func(ctx context.Context) (any, error) {
+			return s.homeWorkspacePath(ctx, r.host, r.agent)
+		}, func(v any) { open(v.(string)) }, func() bool {
+			return s.selected == nil && s.sessionGeneration == generation && s.dialog.GetUntracked() == "" && !s.mobileSidebarOpen.GetUntracked() && route.GetUntracked() == r
+		})
+	}
+	disabled := func() bool {
+		pick := s.homeModels.Get()
+		return !ready() || pick == nil || pick.loading || busy() || strings.TrimSpace(s.homeDraft.Get()) == ""
+	}
+	submit := func(text string) {
+		if busy() {
+			return
+		}
+		s.homeDraft.Set(text)
+		if !disabled() {
+			start()
+		}
+	}
+	inputHeight := core.NewSignal(cx, core.Points(46))
+	field := editorInput{TestID: "home-input", Label: l.HomePrompt(), Placeholder: l.HomePrompt(), Value: s.homeDraft.Get, Disabled: busy, OnChange: func(text string) {
+		s.restoreSession = nil
+		s.homeDraft.Set(text)
+	}, Multiline: true, NoAutoCorrect: true, SubmitBehavior: messageSubmitBehavior(cx), OnSubmit: submit,
+	}
+	styleStartEditor(cx, &field, inputHeight)
+	project := core.Show{When: ready, Then: func(cx *core.Scope) core.Node {
+		name := func() string { s.read(); return s.environmentName(target.Get()) }
+		v := button(cx, "home-project", "", lucide.Folder, "ghost", func() {
+			s.createProject = nil
+			s.dialog.Set("create:home")
+		}).(core.View)
+		v.LabelFunc = func() string { return name() + " · ~/.reignhub/workspace · " + l.HomeChooseProject() }
+		v.Tooltip = tooltipCard(cx, dynamicText(cx, v.LabelFunc, 12, false))
+		v.Disabled = busy
+		v.Style.FlexShrink, v.Style.MinWidth = core.Shrink(1), core.Pt(0)
+		v.Children = append(v.Children, singleLine(cx, func() string {
+			if cx.Env().Window().Width < 620 {
+				return name()
+			}
+			dir := "~/.reignhub/workspace"
+			if pick := s.homeModels.Get(); pick != nil && pick.workspace != "" {
+				dir = pick.workspace
+			}
+			return name() + " · " + dir
+		}, 12, true))
+		return v
 	}}
+	action := core.Show{When: ready, Then: func(cx *core.Scope) core.Node {
+		return core.Dynamic(func(cx *core.Scope) core.Node {
+			host := target.Get()
+			return core.Untracked(cx, func() core.Node {
+				open := core.NewSignal(cx, false)
+				cx.Effect(func() {
+					if open.Get() {
+						if pick := s.homeModels.GetUntracked(); pick != nil && pick.err != "" {
+							discover(route.GetUntracked())
+						}
+					}
+				})
+				return s.modelPicker(cx, host, busy, open, s.homeModels, func(id string) {
+					requested.Set(agentRoute{host, id})
+				}, func() {}, func() { discover(route.GetUntracked()) })
+			})
+		})
+	}, Else: func(cx *core.Scope) core.Node {
+		if s.api.CanHost() {
+			return button(cx, "home-configure-agents", l.HomeConfigureAgents(), lucide.Settings2, "ghost", func() { s.openSettings("agents") })
+		}
+		return button(cx, "home-add-device", l.AddDevice(), lucide.MonitorSmartphone, "ghost", func() { s.dialog.Set("devices") })
+	}}
+	send := core.View{TestID: "home-send", Role: core.RoleButton, Label: l.HomeSend(), Disabled: disabled, Busy: busy,
+		OnPress: func(core.PressEvent) { submit(s.homeDraft.GetUntracked()) },
+		Style:   core.Style{Width: core.Pt(40), Height: core.Pt(40), CornerRadius: 20, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+		StyleFunc: func() core.Style {
+			st := filledButtonStyle(cx)
+			st.Disabled = &core.Style{Opacity: core.Alpha(.35)}
+			return st
+		}, Children: []core.Node{core.Show{When: busy, Then: func(cx *core.Scope) core.Node { return actionSpinner(cx, "home-preparing", l.HomeSend(), true, 18) }, Else: func(cx *core.Scope) core.Node {
+			return core.Icon{SVG: lucide.ArrowUp(), Style: core.Style{Width: core.Pt(18), Height: core.Pt(18)}}
+		}}}}
+	editor := core.View{TestID: "home-editor-viewport", Style: core.Style{Overflow: core.Hidden, MinWidth: core.Pt(0)}, Children: []core.Node{field}}
+	card := startComposerCard(cx, "home-composer", editor, row(project, spacer(), action, send))
+	if s.bottomStartComposer(cx) {
+		card.Style.Width = core.Length{}
+		card.Style.AlignSelf = core.AlignStretch
+		card.Style.Margin = core.Edges{Left: 10, Right: 10, Bottom: 10}
+	}
+	return core.View{TestID: "workspace-home", Style: fill, StyleFunc: func() core.Style { return s.conversationSurface(cx) },
+		Children: []core.Node{s.startComposerLayout(cx, l.HomeHeading(), card)}}
+}
+
+func (s *State) homeWorkspacePath(ctx context.Context, host, agent string) (string, error) {
+	v, err := rpc(ctx, s.api, host, agent, "", "directory.workspace", nil)
+	if err != nil {
+		return "", err
+	}
+	if path := str(object(v), "path"); path != "" {
+		return path, nil
+	}
+	return "", errors.New("设备未返回工作目录")
+}
+
+func (s *State) takeHomePrompt() {
+	s.changeDraft(s.homeDraft.GetUntracked())
+	s.homeDraft.Set("")
+	s.homeModels.Set(nil)
 }
 
 func (s *State) local(cx *core.Scope) core.Node {
@@ -65,7 +273,7 @@ func (s *State) localDeviceCode(cx *core.Scope, id string, size core.Points) cor
 			return v
 		}
 		return locales.For(cx).DeviceNotRegistered()
-	}, Selectable: core.SelectableOn, Style: core.Style{FontSize: size, FontWeight: core.FontWeightSemibold, LetterSpacing: 2, FlexShrink: 1, MinWidth: core.Pt(0)}}
+	}, Selectable: core.SelectableOn, Style: core.Style{FontSize: size, FontWeight: core.FontWeightSemibold, LetterSpacing: 2, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}}
 }
 
 func (s *State) localOverview(cx *core.Scope, prefix string) core.Node {

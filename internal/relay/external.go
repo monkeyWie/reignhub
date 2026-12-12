@@ -34,8 +34,10 @@ func Credential(key ed25519.PrivateKey) string {
 type RelayNode struct {
 	nativepath.Endpoint
 	secret []byte
+	Region string
 }
 type NodeConfig struct {
+	Region     string                          `json:"region,omitempty"`
 	Addresses  connectivity.TransportAddresses `json:"addresses"`
 	Credential string                          `json:"credential"`
 }
@@ -104,7 +106,10 @@ func ResolveNodes(nodes []NodeConfig) ([]RelayNode, error) {
 			endpoint.UDPAddress, endpoint.TCPAddress = "", ""
 		}
 		seen[pin] = true
-		out = append(out, RelayNode{endpoint, secret})
+		if !regionPattern.MatchString(node.Region) {
+			return nil, errors.New("invalid relay region")
+		}
+		out = append(out, RelayNode{endpoint, secret, node.Region})
 	}
 	return out, nil
 }

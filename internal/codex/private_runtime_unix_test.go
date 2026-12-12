@@ -4,7 +4,9 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,10 +54,10 @@ func TestInstalledPrivateRuntimeRetainsTurn(t *testing.T) {
 			_ = proc.Kill()
 		}
 	}
-	var stopped string
+	stopped := map[string]bool{}
 	t.Cleanup(func() {
 		for _, pid := range started() {
-			if pid != stopped {
+			if !stopped[pid] {
 				kill(pid)
 			}
 		}
@@ -149,11 +151,43 @@ func TestInstalledPrivateRuntimeRetainsTurn(t *testing.T) {
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+	if err := second.RestartRuntime(ctx); err != nil {
+		t.Fatalf("restart reattached executor: %v", err)
+	}
+	stopped[started()[0]] = true
+	if len(started()) != 2 || started()[0] == started()[1] {
+		t.Fatal("manual restart reused the old executor")
+	}
+	if models, err := second.ProjectModels(ctx, dir); err != nil || len(models) == 0 {
+		t.Fatalf("new executor has no model catalogue: %v", err)
+	}
 	second.Close()
-	stopped = started()[0]
-	kill(stopped)
+	stopped[started()[1]] = true
+	kill(started()[1])
 	connect()
-	if len(started()) != 2 {
+	if len(started()) != 3 {
 		t.Fatal("lost server was not replaced")
+	}
+}
+
+func TestRestartRejectsUnrelatedSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	// Use a short rendezvous even when the default macOS temp path is long.
+	dir, err := os.MkdirTemp("/tmp", "rh-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	target := filepath.Join(dir, "s")
+	listener, err := net.Listen("unix", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopPrivateListener(t.Context(), "codex", path, func() { t.Fatal("unrelated listener was detached") }); !errors.Is(err, errPrivateOwner) {
+		t.Fatalf("unexpected identity check: %v", err)
 	}
 }

@@ -9,8 +9,9 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/terminal"
@@ -92,7 +93,7 @@ type Dispatcher struct {
 		Handle(context.Context, string, string, provider.AttachmentParams) (any, error)
 		Input(scope, id string) (provider.Attachment, string, error)
 	}
-	mutationMu      [64]sync.Mutex
+	mutations       mutationQueues
 	Execute         func(Request, func() Response) Response
 	Providers       map[string]provider.Provider
 	ProviderEnabled func(string) bool
@@ -149,13 +150,11 @@ func (d *Dispatcher) HandleRequest(ctx context.Context, r Request) Response {
 		return d.Handle(ctx, r)
 	}
 	if d.Execute != nil && !ReadOnly(r.Method) && r.Method != "watch" && r.Method != "network" && !strings.HasPrefix(r.Method, "attachment.") {
-		digest := sha256.Sum256([]byte(r.Provider + "/" + r.Session))
-		lock := &d.mutationMu[int(digest[0])%len(d.mutationMu)]
-		lock.Lock()
-		defer lock.Unlock()
-		if err := ctx.Err(); err != nil {
+		release, err := d.mutations.acquire(ctx, mutationKey{r.Provider, r.Session})
+		if err != nil {
 			return Response{ID: r.ID, Error: err.Error()}
 		}
+		defer release()
 		r.ReceiptOwner = "local"
 		if peer, ok := ctx.Value(remoteIdentityKey{}).(string); ok {
 			r.ReceiptOwner = "remote:" + peer
@@ -250,6 +249,18 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 	if r.Method == "watch" {
 		return watch(ctx, p, r)
 	}
+	if r.Method == "attachment.resolve" {
+		var ref struct{ Item, Source string }
+		if json.Unmarshal(r.Params, &ref) != nil || r.Session == "" || r.Turn == "" || ref.Item == "" || ref.Source == "" ||
+			len(r.Session) > 512 || len(r.Turn) > 512 || len(ref.Item) > 512 || len(ref.Source) > 8192 ||
+			strings.ContainsAny(r.Turn+ref.Item, "/\x00") || strings.ContainsRune(r.Session+ref.Source, 0) {
+			return nil, fmt.Errorf("无效的消息附件引用")
+		}
+		if resolver, ok := p.(provider.MessageLinkResolver); ok {
+			return resolver.ResolveMessageLink(ctx, r.Session, r.Turn, ref.Item, ref.Source)
+		}
+		return nil, nil
+	}
 	if strings.HasPrefix(r.Method, "attachment.") {
 		if d.Assets == nil {
 			return nil, fmt.Errorf("附件服务不可用")
@@ -284,23 +295,51 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		return nil, fmt.Errorf("Agent 尚未就绪: %s", status.Detail)
 	}
 	switch r.Method {
+	case "project.read":
+		manager, ok := p.(provider.ProjectManager)
+		var params struct{ ID string }
+		if !ok || !status.Capabilities.ProjectManage || json.Unmarshal(r.Params, &params) != nil || params.ID == "" {
+			return nil, fmt.Errorf("无法读取所选项目")
+		}
+		return manager.ReadProject(ctx, params.ID)
+	case "project.save", "project.sync":
+		return d.writeProject(ctx, p, r)
 	case "projects":
 		if projects, ok := p.(provider.ProjectLister); ok {
 			return projects.Projects(ctx)
 		}
 		return nil, fmt.Errorf("此 Agent 不支持项目目录")
-	case "directory.list", "directory.create":
+	case "directory.list", "directory.create", "directory.workspace":
 		if !status.Capabilities.Create {
 			return nil, fmt.Errorf("此 Agent 不支持新建会话")
 		}
-		var params struct{ Path, Name string }
+		if r.Method == "directory.workspace" {
+			return workspace.EnsureDefaultFolder()
+		}
+		var params struct {
+			Path, Name string
+			Complete   bool
+		}
 		if err := json.Unmarshal(r.Params, &params); err != nil {
 			return nil, err
 		}
 		if r.Method == "directory.list" {
+			if params.Complete {
+				return workspace.CompleteFolder(ctx, params.Path, r.Cursor)
+			}
 			return workspace.ListFolders(ctx, params.Path, r.Cursor)
 		}
 		return workspace.CreateFolder(params.Path, params.Name)
+	case "session.rename":
+		renamer, ok := p.(provider.SessionRenamer)
+		if !ok || !status.Capabilities.SessionRename {
+			return nil, fmt.Errorf("此 Agent 不支持重命名")
+		}
+		title := strings.TrimSpace(r.Text)
+		if r.Session == "" || title == "" || utf8.RuneCountInString(title) > 200 || strings.ContainsFunc(title, unicode.IsControl) {
+			return nil, fmt.Errorf("请输入 1 至 200 个字符的会话名称")
+		}
+		return nil, renamer.RenameSession(ctx, r.Session, title)
 	case "session.fork":
 		forker, ok := p.(provider.SessionForker)
 		if !ok || strings.TrimSpace(r.Session) == "" {
@@ -468,7 +507,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 // are never cached or transparently retried.
 func ReadOnly(method string) bool {
 	switch method {
-	case "providers", "projects", "directory.list", "network", "sessions", "transcript", "approvals", "sync", "models", "composer.settings", "turn.status":
+	case "providers", "projects", "project.read", "directory.list", "network", "sessions", "transcript", "approvals", "sync", "models", "composer.settings", "turn.status", "attachment.resolve":
 		return true
 	}
 	return false

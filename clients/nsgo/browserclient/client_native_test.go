@@ -81,6 +81,13 @@ func TestHostEncryptedInterop(t *testing.T) {
 	if page["path"] != root || len(dirs) != 1 || dirs[0].(map[string]any)["path"] != filepath.Join(root, "workspace") {
 		t.Fatal("remote folder did not round-trip", page)
 	}
+	hostHome := t.TempDir()
+	t.Setenv("HOME", hostHome)
+	t.Setenv("USERPROFILE", hostHome)
+	defaultFolder, err := c.Call(ctx, Object{"method": "directory.workspace", "provider": "fixture"})
+	if err != nil || defaultFolder.(map[string]any)["path"] != filepath.Join(hostHome, ".reignhub", "workspace") {
+		t.Fatal("remote default workspace did not round-trip", defaultFolder, err)
+	}
 	for range 2 {
 		v, e := c.Call(ctx, Object{"method": "sessions", "provider": "fixture"})
 		if e != nil {

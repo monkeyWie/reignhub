@@ -11,10 +11,12 @@ import (
 
 type nativeFileChange struct {
 	Path, Diff string
-	Kind       struct {
-		Type string
-		Move string `json:"move_path"`
-	}
+	Kind       nativeChangeKind
+}
+
+type nativeChangeKind struct {
+	Type string
+	Move string `json:"move_path"`
 }
 
 func codexFileChanges(changes []nativeFileChange) []codediff.File {

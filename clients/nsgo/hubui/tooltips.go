@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -31,6 +32,16 @@ func tooltipCard(cx *core.Scope, children ...core.Node) base.Tooltip {
 	}
 }
 
+// Rich desktop previews stay open while the pointer moves onto their scrollable content.
+func detailsHoverCard(cx *core.Scope, trigger core.Node, content core.Node) base.HoverCard {
+	surface := tooltipCard(cx, content)
+	return base.HoverCard{
+		Trigger: trigger, Children: surface.Children, Placement: core.PlaceRight,
+		OpenDelay: surface.Delay, Offset: surface.Offset, Margin: surface.Margin,
+		PopupStyle: surface.PopupStyle, PopupStyleFunc: surface.PopupStyleFunc,
+	}
+}
+
 // Every information row uses the same icon column and text baseline, including
 // wrapped paths. The entire panel remains one surface.
 func infoRow(cx *core.Scope, id string, icon func() *core.SVG, value func() string, title bool) core.Node {
@@ -43,9 +54,9 @@ func infoRowText(cx *core.Scope, id string, icon func() *core.SVG, text core.Tex
 	if title {
 		text.Style.FontSize, text.Style.LineHeight, text.Style.FontWeight = 13, 20, core.FontWeightSemibold
 	}
-	text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, 1, core.Pt(0)
+	text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 	return core.View{TestID: id, Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 9, MinWidth: core.Pt(0)}, Children: []core.Node{
-		core.View{Style: core.Style{Width: core.Pt(16), Height: core.Pt(20), FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: []core.Node{
+		core.View{Style: core.Style{Width: core.Pt(16), Height: core.Pt(20), FlexShrink: core.Shrink(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: []core.Node{
 			core.Icon{SVGFunc: icon, Style: core.Style{Width: core.Pt(15), Height: core.Pt(15)}, StyleFunc: func() core.Style {
 				return core.Style{Color: choose(title, palette(cx).foreground, palette(cx).mutedText)}
 			}},
@@ -80,9 +91,8 @@ func (s *State) groupInfoLines(item directoryRow) []groupInfoLine {
 	return lines
 }
 
-func (s *State) groupInfo(cx *core.Scope, item func() directoryRow, compact bool) core.Node {
+func (s *State) groupInfo(cx *core.Scope, item func() directoryRow) core.Node {
 	lines := core.NewMemoFunc(cx, func() []groupInfoLine { s.read(); return s.groupInfoLines(item()) }, slices.Equal)
-	previewLimit := func() int { return min(7, max(1, int((cx.Env().Window().Height-200)/46))) }
 	return core.View{TestID: "group-info-card", Style: core.Style{Gap: 10, MinWidth: core.Pt(0)}, StyleFunc: func() core.Style {
 		return core.Style{Width: core.Pt(min(296, max(120, cx.Env().Window().Width-64)))}
 	}, Children: []core.Node{
@@ -109,22 +119,13 @@ func (s *State) groupInfo(cx *core.Scope, item func() directoryRow, compact bool
 		}, false),
 		core.Show{When: func() bool { return len(lines.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
 			return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
-				core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }},
+				core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }},
 				core.Scroll{StyleFunc: func() core.Style {
 					return core.Style{MaxHeight: core.Pt(min(320, max(80, cx.Env().Window().Height-160)))}
 				}, Children: []core.Node{
 					core.View{Style: core.Style{Gap: 10, MinWidth: core.Pt(0)}, Children: []core.Node{
-						core.Each(func() []groupInfoLine {
-							values := lines.Get()
-							if limit := previewLimit(); compact && len(values) > limit {
-								return values[:limit]
-							}
-							return values
-						}, func(v groupInfoLine) string { return v.Key }, func(cx *core.Scope, value func() groupInfoLine, _ func() int) core.Node {
+						core.Each(lines.Get, func(v groupInfoLine) string { return v.Key }, func(cx *core.Scope, value func() groupInfoLine, _ func() int) core.Node {
 							text := dynamicText(cx, func() string { return value().Text }, 12, false)
-							if compact && item().Kind != "location" {
-								text.MaxLines = 2
-							}
 							return infoRowText(cx, "group-info-location", func() *core.SVG {
 								if value().Repository {
 									return lucide.FolderGit2()
@@ -134,21 +135,18 @@ func (s *State) groupInfo(cx *core.Scope, item func() directoryRow, compact bool
 						}),
 					}},
 				}},
-				core.Show{When: func() bool { return compact && len(lines.Get()) > previewLimit() }, Then: func(cx *core.Scope) core.Node {
-					return infoRow(cx, "group-info-more", lucide.Ellipsis, func() string {
-						return locales.For(cx).MoreProjectDetails(fmt.Sprint(len(lines.Get()) - previewLimit()))
-					}, false)
-				}},
 			}}
 		}},
 	}}
 }
 
-func (s *State) sessionTooltip(cx *core.Scope, item func() directoryRow) base.Tooltip {
+func (s *State) sessionInfo(cx *core.Scope, item func() directoryRow) core.Node {
 	optional := func(id string, icon func() *core.SVG, value func() string) core.Node {
 		return core.Show{When: func() bool { return value() != "" }, Then: func(cx *core.Scope) core.Node { return infoRow(cx, id, icon, value, false) }}
 	}
-	tip := tooltipCard(cx, core.View{TestID: "session-hover-card", Style: core.Style{Gap: 10, MinWidth: core.Pt(0)}, Children: []core.Node{
+	return core.View{TestID: "session-hover-card", Style: core.Style{Gap: 10, MinWidth: core.Pt(0)}, StyleFunc: func() core.Style {
+		return core.Style{Width: core.Pt(min(294, tooltipMaxWidth(cx)-2*tooltipInset))}
+	}, Children: []core.Node{
 		infoRow(cx, "session-info-title", lucide.MessageCircle, func() string { return item().Title }, true),
 		infoRow(cx, "session-info-device", func() *core.SVG {
 			return s.hostIcon(cx, str(item().Session, "deviceId"))
@@ -158,8 +156,26 @@ func (s *State) sessionTooltip(cx *core.Scope, item func() directoryRow) base.To
 			v := item().Session
 			return s.providerName(str(v, "deviceId"), str(v, "providerId"))
 		}, false),
-		optional("session-info-model", lucide.Cpu, func() string { return str(item().Session, "model") }),
-		optional("session-info-path", lucide.Folder, func() string { return item().Path }),
+		optional("session-info-model", lucide.Cpu, func() string {
+			return (provider.Model{ID: str(item().Session, "model")}).DisplayName()
+		}),
+		core.Scroll{TestID: "session-info-paths", StyleFunc: func() core.Style {
+			return core.Style{MaxHeight: core.Pt(min(280, max(54, cx.Env().Window().Height-224)))}
+		}, Children: []core.Node{core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+			core.Each(func() []groupDirectory {
+				row := item()
+				var dirs []groupDirectory
+				if row.Path != "" {
+					dirs = append(dirs, groupDirectory{Target: str(row.Session, "deviceId"), Path: row.Path})
+				}
+				if hasMultipleProjectRoots(row.Session) {
+					_, dirs = appendProjectDetails(nil, dirs, row.Session)
+				}
+				return dirs
+			}, func(d groupDirectory) string { return projectPath(d.Path) }, func(cx *core.Scope, dir func() groupDirectory, _ func() int) core.Node {
+				return infoRowText(cx, "session-info-path", lucide.Folder, dynamicText(cx, func() string { return dir().Path }, 12, false), false)
+			}),
+		}}}},
 		optional("session-info-branch", lucide.GitBranch, func() string {
 			git := object(item().Session["gitInfo"])
 			if branch := str(git, "branch"); branch != "" {
@@ -170,8 +186,5 @@ func (s *State) sessionTooltip(cx *core.Scope, item func() directoryRow) base.To
 			}
 			return ""
 		}),
-	}})
-	tip.PopupStyle.Width = core.Pt(320)
-	tip.Placement = core.PlaceRight // Rich sidebar details open toward the content.
-	return tip
+	}}
 }

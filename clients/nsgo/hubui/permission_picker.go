@@ -27,13 +27,13 @@ func permissionIcon(id string, full bool) func() *core.SVG {
 
 func compactPermissionStyle() core.Style {
 	const size = 44
-	return core.Style{Width: core.Pt(size), MinWidth: core.Pt(size), Height: core.Pt(size), FlexShrink: 0,
+	return core.Style{Width: core.Pt(size), MinWidth: core.Pt(size), Height: core.Pt(size), FlexShrink: core.Shrink(0),
 		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 8}
 }
 
 func permissionGlyph(size core.Points, ink func() core.Color) core.Node {
 	return core.Icon{TestID: "permission-glyph", SVG: lucide.TriangleAlert(),
-		Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: 0}, StyleFunc: ui.Colored(ink)}
+		Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.Shrink(0)}, StyleFunc: ui.Colored(ink)}
 }
 
 func permissionPicker(cx *core.Scope, id, title, selected string, options []chat.Option, modes map[string]string, fullIDs map[string]bool, fullSelected, compact bool, change func(string)) core.Node {
@@ -62,7 +62,7 @@ func permissionPicker(cx *core.Scope, id, title, selected string, options []chat
 		}
 		children := []core.Node{
 			ui.Icon(icon, 16, secondary),
-			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: lines},
+			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: lines},
 		}
 		if opt.ID == selected {
 			children = append(children, ui.Icon(lucide.Check, 14, check))
@@ -95,5 +95,5 @@ func permissionPicker(cx *core.Scope, id, title, selected string, options []chat
 		PopupStyleFunc: func() core.Style {
 			return ui.FinOf(cx).Menu().Over(core.Style{Width: core.Pt(min(320, cx.Env().Window().Width-16)), CornerRadius: ui.RadiusCard, BorderWidth: 1})
 		},
-		Children: []core.Node{core.Scroll{Style: core.Style{MaxHeight: core.Pt(348), FlexShrink: 1}, Children: []core.Node{core.View{Style: core.Style{Padding: core.All(6), Gap: 2}, Children: rows}}}}}
+		Children: []core.Node{core.Scroll{Style: core.Style{MaxHeight: core.Pt(348), FlexShrink: core.Shrink(1)}, Children: []core.Node{core.View{Style: core.Style{Padding: core.All(6), Gap: 2}, Children: rows}}}}}
 }

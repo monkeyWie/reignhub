@@ -12,7 +12,7 @@ import (
 	uidiff "github.com/nsgo-dev/nsgo/ui/diff"
 )
 
-// NSGo 0.4 puts the selectable code column beside the gutter. Attach copy to
+// NSGo puts the selectable code column beside the gutter. Attach copy to
 // that column so file headers, hunk headers and line numbers stay out of it.
 type selectableDiff struct{ uidiff.View }
 
@@ -30,6 +30,20 @@ func bindDiffSelection(cx *core.Scope, n core.Node) core.Node {
 			for i, child := range v.Children {
 				v.Children[i] = bindDiffSelection(cx, child)
 			}
+		}
+		return v
+	case core.Show:
+		bind := func(render func(*core.Scope) core.Node) func(*core.Scope) core.Node {
+			if render == nil {
+				return nil
+			}
+			return func(branch *core.Scope) core.Node { return bindDiffSelection(branch, render(branch)) }
+		}
+		v.Then, v.Else = bind(v.Then), bind(v.Else)
+		return v
+	case core.Group:
+		for i, child := range v {
+			v[i] = bindDiffSelection(cx, child)
 		}
 		return v
 	case core.Scroll:
@@ -101,7 +115,7 @@ func diffSourceView(cx *core.Scope, path string, hunks func() string, back func(
 		})
 	}
 	file := singleLine(cx, func() string { return path }, 13, false)
-	file.Style.FlexShrink = 1
+	file.Style.FlexShrink = core.Shrink(1)
 	return core.View{TestID: "diff-source", Style: fill, Children: []core.Node{
 		row(labelledIconButton(cx, "diff-back", msgs.BackToDiff(), lucide.ArrowLeft, back), file, spacer(), version(false, msgs.BeforeChange()), version(true, msgs.AfterChange())),
 		core.Dynamic(func(cx *core.Scope) core.Node {

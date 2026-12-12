@@ -2,6 +2,7 @@ package hubui
 
 import (
 	"context"
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -42,7 +43,7 @@ func (s *State) refreshDevicePresence() {
 			}
 			if err == nil {
 				statuses := objects(v)
-				s.directoryDelay = min(5*time.Minute, 2*max(30*time.Second, s.directoryDelay))
+				s.directoryDelay = min(30*time.Minute, 2*max(30*time.Second, s.directoryDelay))
 				for _, row := range statuses {
 					if flag(row, "online") {
 						s.directoryDelay = 30 * time.Second
@@ -57,6 +58,58 @@ func (s *State) refreshDevicePresence() {
 			s.changed()
 		})
 	}()
+}
+
+func (s *State) syncOnlineWaits() {
+	if s.onlineWaits == nil {
+		s.onlineWaits = map[string]context.CancelFunc{}
+	}
+	wanted := map[string]bool{}
+	for _, d := range s.devices {
+		id := str(d, "id")
+		online, known := s.presenceFor(d)["online"].(bool)
+		if !known || online || flag(d, "accountMember") || flag(d, "connected") || !flag(d, "autoReconnect") {
+			continue
+		}
+		wanted[id] = true
+		if s.onlineWaits[id] != nil {
+			continue
+		}
+		ctx, cancel := context.WithCancel(s.ctx)
+		s.onlineWaits[id] = cancel
+		go func() {
+			backoff := 30 * time.Second
+			for ctx.Err() == nil {
+				_, err := s.api.Call(ctx, "client.waitOnline", Object{"id": id}, "", nil)
+				if err == nil {
+					s.cx.Post(func() {
+						defer cancel()
+						if ctx.Err() != nil {
+							return
+						}
+						delete(s.onlineWaits, id)
+						delete(s.devicePresence, id)
+						delete(s.retrying, id)
+						s.autoReconnect()
+						s.changed()
+					})
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(connectivity.RetryJitter(backoff)):
+				}
+				backoff = min(10*time.Minute, 2*backoff)
+			}
+		}()
+	}
+	for id, cancel := range s.onlineWaits {
+		if !wanted[id] {
+			cancel()
+			delete(s.onlineWaits, id)
+		}
+	}
 }
 
 func (s *State) presenceInterval() time.Duration {
@@ -119,7 +172,8 @@ func (s *State) deviceOffline(id string) bool {
 func (s *State) applyDevicePresence(statuses []Object) {
 	for _, status := range statuses {
 		id := str(status, "id")
-		wasOffline := s.deviceOffline(id)
+		previous, known := s.devicePresence[id]["online"].(bool)
+		wasOffline := known && !previous
 		if s.devicePresence == nil {
 			s.devicePresence = map[string]Object{}
 		}

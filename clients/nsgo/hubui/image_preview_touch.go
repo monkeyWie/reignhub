@@ -159,7 +159,7 @@ func touchPhotoView(cx *core.Scope, img core.Image, size func() core.Size, full 
 	}
 	img.StyleFunc = func() core.Style {
 		pixels := size()
-		return core.Style{Width: core.Pt(max(1, pixels.Width)), Height: core.Pt(max(1, pixels.Height)), FlexShrink: 0}
+		return core.Style{Width: core.Pt(max(1, pixels.Width)), Height: core.Pt(max(1, pixels.Height)), FlexShrink: core.Shrink(0)}
 	}
 	image := core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{
 		Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0),

@@ -35,7 +35,7 @@ jobs:
           SITE_URL: https://reignhub.app
       - name: Verify website routes, docs and console
         run: |
-          pnpm exec wrangler d1 migrations apply DB --local --config apps/site/wrangler.jsonc
+          pnpm exec wrangler d1 execute DB --local --file=packages/worker-core/schema.sql --yes --config apps/site/wrangler.jsonc
           pnpm exec wrangler dev --config apps/site/wrangler.jsonc --port 8787 > /tmp/reignhub-site.log 2>&1 &
           site_pid=$!
           trap 'kill "$site_pid" 2>/dev/null || true' EXIT

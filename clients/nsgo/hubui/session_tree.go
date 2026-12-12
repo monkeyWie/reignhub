@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/nsgo-dev/nsgo/core"
 	"reflect"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
+	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
 const (
@@ -54,6 +56,8 @@ func (o projectSortOrder) sortSessions(sessions []Object) {
 }
 
 type sidebarPreferences struct {
+	Width             core.Points      `json:"width"`
+	Compact           bool             `json:"compact"`
 	Sort              projectSortOrder `json:"sort,omitempty"`
 	Hidden            bool             `json:"hidden,omitempty"`
 	Unread            map[string]bool  `json:"unread,omitempty"`
@@ -73,6 +77,10 @@ func (s *State) loadSidebarPreferences() {
 	var p sidebarPreferences
 	if raw, ok := s.cx.Storage().GetItem("session-sidebar"); ok && json.Unmarshal([]byte(raw), &p) == nil {
 		s.sidebarHidden.Set(p.Hidden)
+		s.compactSessions = p.Compact
+		if p.Width >= 260 && p.Width <= 480 {
+			s.sessionWidth.Set(p.Width)
+		}
 		if p.Sort == sortNewestCreated || p.Sort == sortOldestCreated {
 			s.projectSort = p.Sort
 		}
@@ -94,7 +102,7 @@ func (s *State) loadSidebarPreferences() {
 
 }
 func (s *State) saveSidebarPreferences() {
-	raw, err := json.Marshal(sidebarPreferences{Sort: s.projectSort, Hidden: s.sidebarHidden.GetUntracked(), Unread: s.unreadSessions, View: s.grouping, Pinned: s.pinned, Collapsed: s.collapsed, Removed: s.removedSessions, UncertainRemovals: s.uncertainRemovals})
+	raw, err := json.Marshal(sidebarPreferences{Width: s.sessionWidth.GetUntracked(), Compact: s.compactSessions, Sort: s.projectSort, Hidden: s.sidebarHidden.GetUntracked(), Unread: s.unreadSessions, View: s.grouping, Pinned: s.pinned, Collapsed: s.collapsed, Removed: s.removedSessions, UncertainRemovals: s.uncertainRemovals})
 	if err == nil {
 		err = s.cx.Storage().SetItem("session-sidebar", string(raw))
 	}
@@ -294,8 +302,18 @@ func (s *State) sessionTreeBy(sessions []Object, grouping string) []*sessionTree
 	order = func(node *sessionTreeNode) {
 		node.childrenByKey = nil
 		s.projectSort.sortSessions(node.Sessions)
+		var ready map[string]bool
+		if grouping == groupAgent && node.Kind == "device" && s.connectionReady(node.Target) {
+			ready = make(map[string]bool)
+			for _, agent := range s.workspace(node.Target).providers {
+				ready[str(agent, "id")] = agentAvailable(agent)
+			}
+		}
 		sort.Slice(node.Children, func(i, j int) bool {
 			a, b := node.Children[i], node.Children[j]
+			if order := availabilityOrder(ready[a.Provider], ready[b.Provider]); order != 0 {
+				return order < 0
+			}
 			if order := s.projectSort.compareTime(a.SortTime, b.SortTime); order != 0 {
 				return order < 0
 			}
@@ -313,6 +331,7 @@ func (s *State) sessionTreeBy(sessions []Object, grouping string) []*sessionTree
 }
 
 type directoryRow struct {
+	Prompt                                                           *persistence.PromptHit
 	ID, Title, Path, Group, Kind, Section, Target, Provider, Project string
 	Session                                                          Object
 	Header, More, AfterPins                                          bool
@@ -341,6 +360,12 @@ func sessionDirectoryRow(section string, ss Object, depth int) directoryRow {
 }
 
 func (s *State) directoryRows() sidebarRows {
+	result := s.catalogueRows()
+	s.appendPromptRows(&result)
+	return result
+}
+
+func (s *State) catalogueRows() sidebarRows {
 	s.read()
 	sessions := s.filteredSessions()
 	var result sidebarRows

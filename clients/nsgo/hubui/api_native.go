@@ -137,3 +137,12 @@ func (n *nativeAPI) Navigation(ctx context.Context, k persistence.Session) ([]pe
 	defer db.Close()
 	return db.Navigation(ctx, k)
 }
+
+func (n *nativeAPI) SearchPrompts(ctx context.Context, sessions []persistence.Session, query string, limit int) ([]persistence.PromptHit, error) {
+	db, err := appdb.Open(appdb.Path(n.dir))
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return db.SearchPrompts(ctx, sessions, query, limit)
+}

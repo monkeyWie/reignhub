@@ -14,18 +14,8 @@ import (
 	"strings"
 )
 
-// Network permits controller candidate discovery to fall back to public STUN.
-// Hosts use HostNetwork because their authorization identity is mandatory.
-func Network(ctx context.Context, service string) connectivity.Policy {
-	policy, err := fetchNetwork(ctx, service)
-	if err != nil {
-		connectivity.Note(ctx, "network-fallback", "network", "连接配置暂不可用，使用公共 STUN", "继续尝试直连与可用的服务中继", "warning")
-		return connectivity.DefaultPolicy()
-	}
-	return policy
-}
-
-func fetchNetwork(ctx context.Context, service string) (connectivity.Policy, error) {
+// Network leaves discovery endpoints under the service operator's control.
+func Network(ctx context.Context, service string) (connectivity.Policy, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
 	defer cancel()
 	var policy connectivity.Policy
@@ -35,7 +25,7 @@ func fetchNetwork(ctx context.Context, service string) (connectivity.Policy, err
 
 // HostNetwork never substitutes an empty trust identity after discovery fails.
 func HostNetwork(ctx context.Context, service string) (connectivity.Policy, error) {
-	policy, err := fetchNetwork(ctx, service)
+	policy, err := Network(ctx, service)
 	if err != nil {
 		return policy, fmt.Errorf("获取服务授权配置失败: %w", err)
 	}

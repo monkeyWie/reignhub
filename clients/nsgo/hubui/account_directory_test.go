@@ -157,16 +157,35 @@ func (f *mobileAccountFixture) Call(ctx context.Context, method string, p Object
 	return f.accountDirectoryFixture.Call(ctx, method, p, target, r)
 }
 
+func TestControllerWithoutLoginSkipsAccountSnapshot(t *testing.T) {
+	f := &mobileAccountFixture{&accountDirectoryFixture{environmentFixture: &environmentFixture{demoAPI: newDemoAPI()}}}
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, f)
+		s.refreshAccountStatus()
+		return core.View{}
+	})
+	app.Settle()
+	if s.accountStatusLoading || s.accountStatus["linked"] != false || s.accountWatchOrigin != "" {
+		t.Fatal("fresh controller started account discovery")
+	}
+}
+
 func TestSignedInPhoneOpensAccountDirectory(t *testing.T) {
 	f := &mobileAccountFixture{&accountDirectoryFixture{environmentFixture: &environmentFixture{demoAPI: newDemoAPI()}, started: make(chan string, 4), gates: map[string]chan struct{}{"first": make(chan struct{}), "second": make(chan struct{})}, connected: map[string]bool{}}}
-	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		if err := cx.Storage().SetItem("account-service", DefaultService); err != nil {
+			t.Fatal(err)
+		}
+		return RootWithAPI(cx, f, true)
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("id:device-first", 5*time.Second)
 	app.WaitFor("id:device-second", time.Second)
 	app.Back()
-	if app.Exists("id:welcome-connect") {
-		t.Fatal("signed-in phone still prompted for manual pairing")
+	if !app.Exists("id:home-input") {
+		t.Fatal("signed-in phone lost its home composer")
 	}
 	close(f.gates["first"])
 	app.WaitFor(sessionSelector("first", "codex-app", "same"), 5*time.Second)

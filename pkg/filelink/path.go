@@ -12,6 +12,22 @@ import (
 var lineSuffix = regexp.MustCompile(`:[0-9]+(?::[0-9]+)?$`)
 var lineFragment = regexp.MustCompile(`^L[0-9]+(?:C[0-9]+)?(?:-L?[0-9]+(?:C[0-9]+)?)?$`)
 
+func IsRasterImage(path string) bool {
+	switch strings.ToLower(pathpkg.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	}
+	return false
+}
+
+func IsMarkdown(path string) bool {
+	switch strings.ToLower(pathpkg.Ext(path)) {
+	case ".md", ".markdown", ".mdown", ".mkd":
+		return true
+	}
+	return false
+}
+
 func drivePath(p string) bool {
 	return len(p) > 2 && (p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z') && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
 }

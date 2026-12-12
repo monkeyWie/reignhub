@@ -23,8 +23,8 @@ func TestLANHTTPPolicy(t *testing.T) {
 }
 
 func TestSTUNPolicyExplicitEmpty(t *testing.T) {
-	if len(STUN(nil)) == 0 {
-		t.Fatal("missing service configuration lost its fallback")
+	if len(STUN(nil)) != 0 {
+		t.Fatal("unknown service policy enabled public probes")
 	}
 	if got := STUN(Object{"publicStun": []any{}, "selfStun": []any{}, "tcpStun": []any{"probe.example:26331"}}); len(got) != 0 {
 		t.Fatal("browser added UDP probes to a TCP-only configuration", got)

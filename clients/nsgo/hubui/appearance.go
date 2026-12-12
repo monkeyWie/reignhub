@@ -112,7 +112,7 @@ func (field searchField) Render(cx *core.Scope) core.Node {
 	}
 	height := choose(ui.Touch(cx), core.Points(44), 36)
 	input.Placeholder, input.NoAutoCorrect = input.Label, true
-	input.Style = core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Height: core.Pt(height), FontSize: 14,
+	input.Style = core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pt(height), FontSize: 14,
 		Padding: core.Edges{Left: field.iconInset + iconSize + 8, Right: 8}, CornerRadius: 8}
 	input.StyleFunc = func() core.Style { return textInputStyle(cx) }
 	icon := core.Icon{TestID: input.TestID + "-icon", SVG: lucide.Search(), Style: core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize)},

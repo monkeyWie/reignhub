@@ -28,7 +28,7 @@ func palette(cx *core.Scope) tones {
 		selected: role("selected", p.SurfacePressed), accent: p.Accent, brand: role("brand", p.Accent), focus: p.Focus, code: role("codeSurface", p.Surface)}
 }
 
-var fill = core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)}
+var fill = core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), MinHeight: core.Pt(0)}
 
 func row(nodes ...core.Node) core.Node {
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinWidth: core.Pt(0)}, Children: nodes}
@@ -63,7 +63,7 @@ func emptySearchResults(cx *core.Scope, id, message string) core.View {
 func singleLine(cx *core.Scope, value func() string, size core.Points, muted bool) core.Text {
 	t := dynamicText(cx, value, size, muted)
 	t.MaxLines = 1
-	t.Style.FlexShrink = 1
+	t.Style.FlexShrink = core.Shrink(1)
 	t.Style.MinWidth = core.Pt(0)
 	return t
 }
@@ -73,7 +73,7 @@ func dynamicText(cx *core.Scope, value func() string, size core.Points, muted bo
 	return t
 }
 func glyph(cx *core.Scope, icon func() *core.SVG, size core.Points) core.Node {
-	return core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FontSize: size, FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).foreground} }}
+	return core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FontSize: size, FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).foreground} }}
 }
 
 const buttonHorizontalPadding core.Points = 12
@@ -81,17 +81,17 @@ const buttonHorizontalPadding core.Points = 12
 func button(cx *core.Scope, id, title string, icon func() *core.SVG, variant string, onPress func()) core.Node {
 	nodes := []core.Node{}
 	if icon != nil {
-		nodes = append(nodes, core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: 0}})
+		nodes = append(nodes, core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.Shrink(0)}})
 	}
 	if title != "" {
-		t := core.Text{Content: title, MaxLines: 1, Style: core.Style{FontSize: 13, LineHeight: 18, FlexShrink: 1, MinWidth: core.Pt(0)}}
+		t := core.Text{Content: title, MaxLines: 1, Style: core.Style{FontSize: 13, LineHeight: 18, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}}
 		nodes = append(nodes, t)
 	}
 	return core.View{TestID: id, Role: core.RoleButton, Label: title, OnPress: func(core.PressEvent) {
 		if onPress != nil {
 			onPress()
 		}
-	}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 8, Padding: core.Symmetric(8, buttonHorizontalPadding), MinHeight: core.Pt(36), CornerRadius: 10, FlexShrink: 0}, StyleFunc: func() core.Style {
+	}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 8, Padding: core.Symmetric(8, buttonHorizontalPadding), MinHeight: core.Pt(36), CornerRadius: 10, FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style {
 		c := palette(cx)
 		st := pressStyle(cx).Merge(core.Style{Color: c.foreground})
 		if variant == "outline" {
@@ -132,7 +132,7 @@ func (s *State) refreshSessionsButton(cx *core.Scope) core.Node {
 	return v
 }
 func divider(cx *core.Scope) core.Node {
-	return core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pct(100), FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }}
+	return core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pct(100), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }}
 }
 
 func (s *State) copyButton(cx *core.Scope, id, title, variant string, value func() string, disabled ...func() bool) core.Node {
@@ -186,7 +186,7 @@ func contentSection(cx *core.Scope, title, description string, nodes ...core.Nod
 }
 
 func sectionDivider(cx *core.Scope) core.Node {
-	return core.View{Style: core.Style{Height: core.Pt(1), Width: core.Pct(100), FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }}
+	return core.View{Style: core.Style{Height: core.Pt(1), Width: core.Pct(100), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }}
 }
 
 func Root(cx *core.Scope) core.Node {
@@ -212,9 +212,12 @@ func RootWithAPI(cx *core.Scope, api API, start bool) core.Node {
 	return s.workspaceView(cx)
 }
 
+const workspaceViewID = "agenthub"
+
 func (s *State) workspaceView(cx *core.Scope) core.Node {
+	s.workspaceKeys(cx)
 	page := core.NewMemo(cx, func() bool { return s.width.Get() < compactBreakpoint })
-	window := s.windowFrame(cx, core.View{TestID: "agenthub", Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea}}), StyleFunc: func() core.Style {
+	window := s.windowFrame(cx, core.View{TestID: workspaceViewID, Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea}}), StyleFunc: func() core.Style {
 		return core.Style{Background: palette(cx).canvas, Color: palette(cx).foreground, FontSize: 13}
 	}, OnLayout: func(b core.Bounds) { s.width.Set(b.Size.Width) }, Children: []core.Node{
 		s.withMobilePreview(cx, core.Dynamic(func(cx *core.Scope) core.Node {
@@ -235,7 +238,7 @@ func (s *State) workspaceView(cx *core.Scope) core.Node {
 				})
 				return core.View{Style: fill, Children: []core.Node{s.workspaceToolbar(cx), core.View{Style: fill.Merge(core.Style{Direction: core.Row}), Children: []core.Node{
 					core.View{TestID: "sidebar-container", StyleFunc: func() core.Style {
-						return core.Style{Display: choose(s.sidebarCollapsed(), core.DisplayNone, core.DisplayFlex), Width: core.Pt(s.sidebarWidth()), MinHeight: core.Pt(0), FlexShrink: 0}
+						return core.Style{Display: choose(s.sidebarCollapsed(), core.DisplayNone, core.DisplayFlex), Width: core.Pt(s.sidebarWidth()), MinHeight: core.Pt(0), FlexShrink: core.Shrink(0)}
 					}, Children: []core.Node{s.directory(cx)}},
 					s.resize(cx),
 					core.Dynamic(func(cx *core.Scope) core.Node {
@@ -259,14 +262,17 @@ func (s *State) workspaceView(cx *core.Scope) core.Node {
 func (s *State) resize(cx *core.Scope) core.Node {
 	w := s.sessionWidth
 	var initial core.Points
-	return core.View{TestID: "resize-sessions", Style: core.Style{Width: core.Pt(5), FlexShrink: 0, AlignItems: core.AlignCenter}, StyleFunc: func() core.Style {
+	return core.View{TestID: "resize-sessions", Style: core.Style{Width: core.Pt(5), FlexShrink: core.Shrink(0), AlignItems: core.AlignCenter}, StyleFunc: func() core.Style {
 		return core.Style{Display: choose(s.sidebarCollapsed(), core.DisplayNone, core.DisplayFlex), Background: palette(cx).background}
 	}, Class: "cursor-col-resize", OnPan: func(e core.PanEvent) {
 		if e.Phase == core.GestureBegan {
 			initial = w.Get()
 		}
-		lo, hi := core.Points(260), core.Points(400)
+		lo, hi := core.Points(260), core.Points(480)
 		w.Set(min(hi, max(lo, initial+e.Translation.X)))
+		if e.Phase == core.GestureEnded {
+			s.saveSidebarPreferences()
+		}
 	}, Children: []core.Node{core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pct(100)}, StyleFunc: func() core.Style { return core.Style{Hover: &core.Style{Background: palette(cx).border}} }}}}
 }
 func choose[T any](condition bool, a, b T) T {
@@ -277,8 +283,4 @@ func choose[T any](condition bool, a, b T) T {
 }
 func isMobile(cx *core.Scope) bool {
 	return cx.Env().OS() == core.OS("ios") || cx.Env().OS() == core.OS("android")
-}
-
-func (s *State) welcome(cx *core.Scope) core.Node {
-	return core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(32), Gap: 20}), StyleFunc: func() core.Style { return s.workspaceSurface(cx) }, Children: []core.Node{glyph(cx, lucide.Network, 52), label(cx, "你的 Agent，随处连接", 26, false), label(cx, "输入设备 ID，连接电脑上的 Codex 与其它 Agent。", 13, true), button(cx, "welcome-connect", "连接你的电脑", nil, "primary", func() { s.dialog.Set("connect") })}}
 }

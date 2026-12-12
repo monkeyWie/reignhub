@@ -155,7 +155,7 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 					}
 					return st
 				}, Children: []core.Node{core.View{
-					TestID: fmt.Sprintf("question-option-icon-%s-%d-%d", id, i, j), Style: core.Style{Width: core.Pt(20), Height: core.Pt(20), FlexShrink: 0, Margin: core.Edges{Top: 1}, BorderWidth: 1, CornerRadius: 5, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+					TestID: fmt.Sprintf("question-option-icon-%s-%d-%d", id, i, j), Style: core.Style{Width: core.Pt(20), Height: core.Pt(20), FlexShrink: core.Shrink(0), Margin: core.Edges{Top: 1}, BorderWidth: 1, CornerRadius: 5, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 					StyleFunc: func() core.Style {
 						c := palette(cx)
 						return core.Style{Color: choose(selected(), c.brand, c.mutedText), BorderColor: choose(selected(), c.brand, c.mutedText.Faded(.35))}
@@ -165,12 +165,12 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 						}
 						return core.Text{Content: fmt.Sprint(j + 1), Style: core.Style{FontSize: 12, LineHeight: 18}}
 					})}},
-					core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 2}, Children: body},
+					core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 2}, Children: body},
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						if busy() && selected() {
 							return core.View{Style: core.Style{Margin: core.Edges{Top: 3}}, Children: []core.Node{s.loadingRing("question-option-loading-"+id, "正在确认回答", 16)}}
 						}
-						return core.Icon{SVG: lucide.ArrowRight(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: 0, Margin: core.Edges{Top: 3}}, StyleFunc: func() core.Style {
+						return core.Icon{SVG: lucide.ArrowRight(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.Shrink(0), Margin: core.Edges{Top: 3}}, StyleFunc: func() core.Style {
 							st := core.Style{Color: palette(cx).mutedText}
 							if !selected() {
 								st.Opacity = core.Alpha(0)
@@ -204,7 +204,7 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 		input := editorInput{TestID: fmt.Sprintf("question-input-%s-%d", id, i), Label: "自定义回答", Placeholder: choose(len(options) > 0, "或输入其他回答…", "输入你的回答…"), Disabled: disabled, Masked: flag(q, "isSecret"), Multiline: !flag(q, "isSecret"),
 			Value: customText, OnChange: setCustom, SubmitBehavior: messageSubmitBehavior(cx), OnSubmit: submitCustom,
 			OnContentSizeChange: func(size core.Size) { height.Set(min(5*lineHeight, max(lineHeight, size.Height))) },
-			Style:               core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), FontSize: 14, LineHeight: lineHeight, TextAlignVertical: core.TextAlignVerticalTop, Overflow: core.Hidden},
+			Style:               core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontSize: 14, LineHeight: lineHeight, TextAlignVertical: core.TextAlignVerticalTop, Overflow: core.Hidden},
 			StyleFunc:           func() core.Style { return textInputStyle(cx).Merge(core.Style{Height: core.Pt(height.Get())}) }}
 		pencil := questionLeadingIcon(cx, "question-input-icon-"+id, lucide.Pencil)
 		var actions []core.Node
@@ -297,7 +297,7 @@ func questionHeaderButton(cx *core.Scope, id, title string, icon func() *core.SV
 
 // Share the option badge column; response padding accounts for its one-point border.
 func questionLeadingIcon(cx *core.Scope, id string, icon func() *core.SVG) core.Node {
-	return core.View{TestID: id, Style: core.Style{Width: core.Pt(20), Height: core.Pt(20), FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: []core.Node{
-		core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }},
+	return core.View{TestID: id, Style: core.Style{Width: core.Pt(20), Height: core.Pt(20), FlexShrink: core.Shrink(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: []core.Node{
+		core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }},
 	}}
 }

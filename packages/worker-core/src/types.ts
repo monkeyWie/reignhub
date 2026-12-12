@@ -5,8 +5,17 @@ export interface CoreEnv {
   ROOMS: DurableObjectNamespace;
   ALLOWED_ORIGINS?: string;
   EXTERNAL_STUN?: string | string[];
+  DISABLE_PUBLIC_STUN?: string | boolean;
   PUBLIC_URL?: string;
-  EXTERNAL_RELAYS?: string | { addresses: string[]; credential: string }[];
+  EXTERNAL_RELAYS?:
+    | string
+    | {
+        addresses: string[];
+        credential: string;
+        region?: string;
+        latitude?: number;
+        longitude?: number;
+      }[];
 }
 export interface Policy {
   deployment: "self-hosted" | "saas";
@@ -22,14 +31,15 @@ export interface Policy {
     host: string,
   ): Promise<{ client: string; public: string; binding: string }[]>;
   hostOnline?(env: CoreEnv, host: string, decision: Decision): Promise<void>;
-  relayUsageUrl?(env: CoreEnv): string;
+  relayControlUrl?(env: CoreEnv): string;
   useRelay?(
     env: CoreEnv,
     host: string,
     client: string,
     holder: string,
     release: boolean,
-  ): Promise<void>;
+  ): Promise<number>;
+  revokeRelay?(env: CoreEnv, host: string, client: string): Promise<void>;
   admit(
     env: CoreEnv,
     device: DeviceRow,

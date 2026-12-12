@@ -57,9 +57,7 @@ def main():
         assets.mkdir()
         for name in allowed:
             shutil.copy2(web / name, assets / name)
-        html = (assets / 'index.html').read_text().replace('href="/icon.svg"', 'href="/assets/chat/icon.svg"')
-        (assets / 'index.html').write_text(html)
-        shutil.copy2(ROOT / 'apps/site/app/icon.svg', assets / 'icon.svg')
+        shutil.copy2(ROOT / 'apps/site/app/icon.png', assets / 'icon.png')
         for os_name, arch in targets:
             name = f'reignhub-server-{args.version}-{os_name}-{arch}'
             bundle = Path(temp) / name

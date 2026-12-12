@@ -12,7 +12,7 @@ import {
   type Decision,
 } from "@reignhub/protocol";
 import { devices, grants, pairings, type DeviceRow } from "./schema";
-import { enrollNodes } from "./external-relay";
+import { enrollNodes, preferredRelay } from "./external-relay";
 import { issueGrant, hash, id, random, serviceIdentity, un64 } from "./crypto";
 import { unrestricted, type CoreEnv, type Policy } from "./types";
 export * from "./schema";
@@ -26,6 +26,7 @@ export async function routePlan(
   deviceID: string,
   role: Role,
   decision: Decision,
+  preferred = "",
 ) {
   // Managed, metered entitlements remain subject to their live policy.
   const durable = policy.deployment === "self-hosted";
@@ -36,7 +37,7 @@ export async function routePlan(
     role,
     decision,
     durable ? "private" : "managed",
-    durable ? undefined : policy.relayUsageUrl?.(env),
+    durable ? undefined : policy.relayControlUrl?.(env),
   );
   const identity = await serviceIdentity(env);
   const nodes = decision.limits.allowRelay
@@ -49,6 +50,7 @@ export async function routePlan(
         role,
         signed.ticket,
         decision.limits.relayNodes,
+        preferred,
       )
     : [];
   return {
@@ -245,6 +247,7 @@ export async function handleCore(
     let result: Response;
     if (url.pathname === routes.config) {
       const identity = await serviceIdentity(env);
+      const discovery = stunServers(env);
       result = json({
         protocol: PROTOCOL,
         deployment: policy.deployment,
@@ -252,7 +255,14 @@ export async function handleCore(
         loginProviders: policy.loginProviders(env),
         serviceId: identity.serviceId,
         grantPublicKey: identity.public,
-        ...stunServers(env),
+        policyVersion: await hash(
+          JSON.stringify([
+            discovery.publicStun,
+            discovery.selfStun,
+            discovery.tcpStun,
+          ]),
+        ),
+        ...discovery,
       });
     } else if (
       url.pathname === routes.signal ||
@@ -284,6 +294,18 @@ export async function handleCore(
         !(await canAccess(env, device.id, hostID))
       )
         throw new APIError("PAIRING_REQUIRED", "请先取得被控设备授权", 403);
+      if (role === "host" && url.pathname === routes.signal) {
+        const pin = preferredRelay(
+          env,
+          hostID,
+          request.cf as IncomingRequestCfProperties | undefined,
+        );
+        if (pin !== host.relayPin)
+          await drizzle(env.DB)
+            .update(devices)
+            .set({ relayPin: pin })
+            .where(eq(devices.id, hostID));
+      }
       // Strip caller-supplied metadata. Only authenticated routing identity crosses this boundary.
       const headers = new Headers();
       headers.set("Upgrade", "websocket");
@@ -377,7 +399,15 @@ export async function handleCore(
               role,
             );
             result = json(
-              await routePlan(env, policy, hostID, device.id, role, decision),
+              await routePlan(
+                env,
+                policy,
+                hostID,
+                device.id,
+                role,
+                decision,
+                host.relayPin,
+              ),
             );
             result.headers.set("Cache-Control", "no-store");
             break;
@@ -635,10 +665,12 @@ export async function handleCore(
             if (
               revoked.meta.changes &&
               !(await canAccess(env, String(input.client), device.id))
-            )
+            ) {
               await roomCall(env, device.id, "/revoke", {
                 device: String(input.client),
               });
+              await policy.revokeRelay?.(env, device.id, String(input.client));
+            }
             result = json({ ok: true });
             break;
           }

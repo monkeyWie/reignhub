@@ -28,6 +28,8 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <application
+        android:icon="@mipmap/launcher"
+        android:roundIcon="@mipmap/launcher"
         android:networkSecurityConfig="@xml/preview_network_security"
         android:label="NSGo"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"

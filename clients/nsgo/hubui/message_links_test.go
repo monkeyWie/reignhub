@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -244,5 +246,225 @@ func TestLongSourceReferenceTooltipWraps(t *testing.T) {
 	app.Screenshot("source-reference-wrapped-path")
 	if hint.Size.Height < 36 || hint.Origin.X < 0 || hint.Origin.X+hint.Size.Width > 1000 {
 		t.Fatalf("long path must wrap inside the viewport: %+v", hint)
+	}
+}
+
+func TestRenderedReplyCopiesReadableFileCitation(t *testing.T) {
+	if target := nsgotest.Target(); target != "" && target != "web" {
+		t.Skip("uses desktop hover and the test clipboard")
+	}
+	const filename = "域名 汇总.csv"
+	const citation = `:codex-file-citation{path="/example/uploads/域名 汇总.csv" artifact_kind="workbook" purpose="source"}`
+	app := startSelectionFixture(t, Object{"id": "cited", "role": "assistant", "text": "汇总完成。\n\n" + citation})
+	body := "id:message-body-turn|cited"
+	app.WaitFor(body+" >> text:"+filename, time.Second)
+	if strings.Contains(app.Dump(), "codex-file-citation") {
+		t.Fatal("the raw directive appeared in the transcript")
+	}
+	app.Hover(body)
+	app.Press("id:copy-message-turn|cited")
+	if want := "汇总完成。\n\n`" + filename + "`"; app.Clipboard != want {
+		t.Fatalf("copied reply = %q, want %q", app.Clipboard, want)
+	}
+}
+
+func TestMarkdownFilePreview(t *testing.T) {
+	testMarkdownFilePreview(t, "local-path")
+}
+
+func TestEditedLocalMarkdownCardRetriesAndSavesDisplayedFile(t *testing.T) {
+	if isWeb() {
+		t.Skip("native working file")
+	}
+	dir, destination := t.TempDir(), t.TempDir()
+	name := "Session notes.md"
+	file := filepath.Join(dir, name)
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("\x00invalid text")
+	f := &downloadFixture{demoAPI: newDemoAPI(), data: []byte("# Previous revision")}
+	a := f.attachment()
+	a["source"], a["kind"], a["name"] = "Session%20notes.md#L2", "file", name
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s := newState(cx, f)
+		s.target, s.selected = "local", Object{"id": "fixture", "providerId": "codex-app", "cwd": dir}
+		s.downloads.pick = func(_ *core.Scope, done func(string, error)) { done(destination, nil) }
+		return core.View{Style: fill, Children: []core.Node{s.fileTile(cx, func() Object { return a }), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
+	}, nsgotest.Size(760, 640), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	card := "id:text-apk"
+	if !app.Exists(card) {
+		card = "id:attachment-apk"
+	}
+	app.Press(card)
+	app.WaitFor("id:text-preview-retry", 2*time.Second)
+	body := globalBounds(app.Find("id:text-preview-status"))
+	message := globalBounds(app.Find("text:此文件无法显示为文本"))
+	retry := globalBounds(app.Find("id:text-preview-retry"))
+	centerX := body.Origin.X + body.Size.Width/2
+	for _, b := range []core.Bounds{message, retry} {
+		if math.Abs(float64(b.Origin.X+b.Size.Width/2-centerX)) > 2 {
+			t.Fatalf("status content off-center: %v in %v", b, body)
+		}
+	}
+	if body.Size.Height < 100 || math.Abs(float64(message.Origin.Y+retry.Origin.Y+retry.Size.Height-2*body.Origin.Y-body.Size.Height)) > 3 {
+		t.Fatalf("status group not vertically centered: %v %v in %v", message, retry, body)
+	}
+	app.Screenshot("markdown-preview-centered-error")
+	const displayed = "# Current revision\n"
+	write(displayed)
+	app.Press("id:text-preview-retry")
+	app.WaitFor("text:Current revision", 2*time.Second)
+	if f.reads.Load() != 0 {
+		t.Fatal("local card read the earlier attachment")
+	}
+	if nsgotest.Target() == "" {
+		write("# Edited again\n")
+		pressTextPreviewAction(app, "download")
+		app.WaitUntil(2*time.Second, func() bool {
+			saved, _ := os.ReadFile(filepath.Join(destination, name))
+			return string(saved) == displayed
+		})
+	}
+}
+func TestRemoteMarkdownLinkPreview(t *testing.T)      { testMarkdownFilePreview(t, "remote-link") }
+func TestPhoneMarkdownAttachmentPreview(t *testing.T) { testMarkdownFilePreview(t, "phone-attachment") }
+
+func testMarkdownFilePreview(t *testing.T, mode string) {
+	t.Helper()
+	target, trigger := "remote", "text:Read document"
+	name := "Session notes.MARKDOWN"
+	href := "Session%20notes.MARKDOWN#L2"
+	env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}
+	width, height := core.Points(960), core.Points(740)
+	if mode == "phone-attachment" {
+		env.OS, env.Idiom, env.Dark = core.OSAndroid, core.IdiomPhone, true
+		width, height, trigger = 360, 720, "id:attachment-apk"
+	}
+	body := "# Reading notes\n\n```mermaid\nflowchart LR\n  accTitle: Review flow\n  A[Review] --> B[Publish]\n```\n\n- First entry\n- Second entry\n\n```go\nfunc review() {}\n```\n"
+	body += strings.Repeat("\nRead on for the next section.\n", 36)
+	f := &linkRoutingAPI{downloadFixture: &downloadFixture{demoAPI: newDemoAPI(), data: []byte(body)}, routes: make(chan string, 4)}
+	a := f.attachment()
+	a["source"], a["name"], a["kind"], a["mime"] = href, name, "file", "application/octet-stream"
+	m := Message{ID: "report", Role: "assistant", Text: "[Read document](" + href + ")", Attachments: []Object{a}}
+	cwd := ""
+	if mode == "local-path" {
+		if isWeb() {
+			t.Skip("native local filesystem")
+		}
+		target, cwd, m.Attachments = "local", t.TempDir(), nil
+		if err := os.WriteFile(filepath.Join(cwd, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s := newState(cx, f)
+		s.target, s.selected = target, Object{"id": "fixture", "providerId": "codex-app", "cwd": cwd}
+		return core.View{Style: fill, Children: []core.Node{s.message(cx, func() Message { return m }), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
+	}, nsgotest.Size(width, height), nsgotest.Environment(env), nsgotest.Measure())
+	if f.reads.Load() != 0 {
+		t.Fatal("read before opening preview")
+	}
+	if mode == "phone-attachment" {
+		app.Press(trigger)
+	} else {
+		app.PressAt(trigger, core.Point{X: 18, Y: 10})
+	}
+	app.WaitFor("text:Reading notes", 3*time.Second)
+	checkDiagram := func() {
+		canvas := app.Find("label:Review flow")
+		if canvas.Kind != nsgotest.KindCanvas || len(canvas.Ops) == 0 {
+			t.Fatal("file preview did not paint the flowchart")
+		}
+	}
+	checkDiagram()
+	pressTextPreviewMode(app, "source")
+	if app.Find("id:text-preview-source").Text != body {
+		t.Fatal("source mode lost the original Mermaid fence")
+	}
+	pressTextPreviewMode(app, "split")
+	checkDiagram()
+	pressTextPreviewMode(app, "rendered")
+	app.Find("text:First entry")
+	app.Find("text:func review() {}")
+	if app.Exists("id:attachment-text") || app.Exists("id:attachment-sheet") {
+		t.Fatal("did not open the rendered document directly")
+	}
+	scroll := app.Find("id:text-preview-scroll")
+	before := scroll.Bounds()
+	toolbar := globalBounds(app.Find("id:text-preview-toolbar"))
+	closeButton := globalBounds(app.Find("id:text-preview-close"))
+	if closeButton.Origin.X < toolbar.Origin.X+toolbar.Size.Width/2 || closeButton.Origin.Y+closeButton.Size.Height > toolbar.Origin.Y+toolbar.Size.Height+1 {
+		t.Fatal("close is outside the trailing toolbar", toolbar, closeButton)
+	}
+	if mode == "local-path" {
+		if len(app.RevealedFiles) != 0 || f.reads.Load() != 0 {
+			t.Fatal("local preview opened file manager or used a remote read")
+		}
+	} else {
+		if app.Exists("id:text-preview-more") {
+			app.Press("id:text-preview-more")
+			app.Find("id:text-preview-download")
+			app.Key("escape")
+		} else {
+			app.Find("id:text-preview-download")
+		}
+		select {
+		case route := <-f.routes:
+			if route != "remote/codex-app/fixture" {
+				t.Fatal("wrong preview route", route)
+			}
+		default:
+			t.Fatal("no remote read")
+		}
+	}
+	app.Screenshot("markdown-" + mode)
+	app.Scroll("id:text-preview-scroll", 120)
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:text-preview-scroll").Offset.Y > 0 })
+	offset := app.Find("id:text-preview-scroll").Offset.Y
+	pressTextPreviewAction(app, "fullscreen")
+	app.Settle()
+	expanded := app.Find("id:text-preview-scroll")
+	if expanded.Offset.Y != offset || expanded.ID != scroll.ID || expanded.Bounds().Size.Height <= before.Size.Height || expanded.Bounds().Size.Width <= before.Size.Width {
+		t.Fatalf("fullscreen did not expand mounted reader: %+v -> %+v", before, expanded.Bounds())
+	}
+	pressTextPreviewAction(app, "fullscreen")
+	app.Settle()
+	if app.Find("id:text-preview-scroll").Bounds() != before {
+		t.Fatal("restore changed original reader layout")
+	}
+	app.Press("id:text-preview-close")
+	if app.Exists("id:text-preview-scroll") || f.reads.Load() > 1 {
+		t.Fatal("preview was not dismissed or reread the file")
+	}
+}
+
+func TestPhoneRemoteScreenshotLinkOpensSelectedOriginal(t *testing.T) {
+	f := &downloadFixture{demoAPI: newDemoAPI(), data: gridPhotoPNG(t, 240, 160)}
+	var files []Object
+	for _, name := range []string{"task-list.png", "task-detail.png"} {
+		a := f.attachment()
+		a["id"], a["name"], a["kind"], a["mime"], a["source"] = name, name, "image", "image/png", "/host/.codex/artifacts/pr/"+name
+		files = append(files, a)
+	}
+	m := Message{ID: "answer", Role: "assistant", Text: "[View list](" + str(files[0], "source") + ")\n\n[View details](" + str(files[1], "source") + ")", Attachments: files}
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s = newState(cx, f)
+		s.target, s.selected = "remote", Object{"id": "fixture", "providerId": "codex-app", "cwd": "/host/repo"}
+		return core.View{Style: fill, Children: []core.Node{s.message(cx, func() Message { return m }), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}), nsgotest.Measure())
+	app.PressAt("text:View details", core.Point{X: 16, Y: 9})
+	app.WaitFor("id:preview-image", 2*time.Second)
+	app.WaitUntil(3*time.Second, func() bool { return len(app.Find("id:preview-image").Image.Source.Data) > 0 })
+	img := app.Find("id:preview-image")
+	if img.Props.Label != "task-detail.png" || !bytes.Equal(img.Image.Source.Data, f.data) || len(s.downloads.tasks.GetUntracked()) != 0 {
+		t.Fatal("link did not open the selected original")
 	}
 }

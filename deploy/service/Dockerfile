@@ -13,7 +13,7 @@ COPY clients/nsgo ./clients/nsgo
 COPY scripts/build.sh scripts/go-toolexec.sh ./scripts/
 COPY scripts/platform/build-console.mjs ./scripts/platform/build-console.mjs
 COPY apps/site/components/console-loading.css ./apps/site/components/console-loading.css
-COPY apps/site/app/icon.svg ./apps/site/app/icon.svg
+COPY apps/site/app/icon.png ./apps/site/app/icon.png
 ARG VERSION=dev
 # A Docker build only needs Node built-ins and Go, not Next.js or Cloudflare.
 RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \

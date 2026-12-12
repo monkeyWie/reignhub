@@ -326,6 +326,9 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 	params := Object{}
 	for _, device := range s.devices {
 		if str(device, "id") == id {
+			if online, known := s.presenceFor(device)["online"].(bool); automatic && !pair && known && !online {
+				ctx = connectivity.IndependentOnly(ctx)
+			}
 			params = Object{"code": str(device, "connectionId"), "service": str(device, "service"), "public": device["public"], "name": s.clientName, "relayOnly": device["relayOnly"], "accountMember": device["accountMember"], "automatic": automatic}
 		}
 	}
@@ -388,6 +391,9 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 				s.logConnection(id, "retry-result", "本轮连接结束", err.Error(), "warning")
 			}
 			if err == nil {
+				if pair && !automatic {
+					s.devicePairingVersion++
+				}
 				s.acceptConnection(id, objects(v))
 				s.reconcileRouteMode(id, a, s.networkDevice(id))
 				if id == s.target {

@@ -8,7 +8,7 @@
     "check": "tsc --noEmit && node ../../scripts/platform/check-site-content.mjs",
     "build": "node ../../scripts/platform/build-console.mjs && next build",
     "preview": "opennextjs-cloudflare preview",
-    "deploy": "wrangler d1 migrations apply DB --remote && opennextjs-cloudflare deploy",
+    "deploy": "wrangler d1 execute DB --remote --file=../../packages/worker-core/schema.sql --yes && opennextjs-cloudflare deploy",
     "build:worker": "opennextjs-cloudflare build",
     "test": "tsx --test test-*.test.ts"
   },

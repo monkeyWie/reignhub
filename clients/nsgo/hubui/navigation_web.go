@@ -93,5 +93,3 @@ func (s *State) installWorkspaceNavigation() {
 		pop.Release()
 	})
 }
-
-func openWebsite() { js.Global().Get("location").Call("assign", "/") }

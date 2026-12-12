@@ -2,11 +2,11 @@ package agents
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -67,6 +67,7 @@ func (p *Provider) Authorize(ctx context.Context) (string, error) {
 	if attempt == nil {
 		attempt = &zcodeLoginAttempt{ready: make(chan struct{})}
 		p.loginAttempt = attempt
+		p.loginState = "waiting"
 		go p.runLogin(attempt)
 	}
 	p.mu.Unlock()
@@ -87,8 +88,10 @@ func (p *Provider) Authorize(ctx context.Context) (string, error) {
 
 func (p *Provider) runLogin(attempt *zcodeLoginAttempt) {
 	published := false
+	outcome := "storageFailed"
 	defer func() {
 		p.mu.Lock()
+		p.loginState = outcome
 		p.loginAttempt = nil
 		if !published {
 			close(attempt.ready)
@@ -98,6 +101,7 @@ func (p *Provider) runLogin(attempt *zcodeLoginAttempt) {
 	ctx, cancel := context.WithTimeout(p.life, 5*time.Minute)
 	defer cancel()
 	store := p.zcodeLogin.store
+	priorGrant, _ := p.zcodeLogin.token.loginToken(ctx, "zai")
 	dir := filepath.Dir(store.path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return
@@ -105,6 +109,7 @@ func (p *Provider) runLogin(attempt *zcodeLoginAttempt) {
 	if err := prepareZCodeSecret(store); err != nil {
 		return
 	}
+	outcome = "loginFailed"
 	def := p.def
 	def.Env = maps.Clone(p.def.Env)
 	// Isolate the CLI's post-login config patch as well as the credential store.
@@ -125,7 +130,8 @@ func (p *Provider) runLogin(attempt *zcodeLoginAttempt) {
 	if err != nil {
 		return
 	}
-	cmd.Stderr = io.Discard
+	var diagnostic zcodeStderr
+	cmd.Stderr = &diagnostic
 	if err = cmd.Start(); err != nil {
 		return
 	}
@@ -145,12 +151,48 @@ func (p *Provider) runLogin(attempt *zcodeLoginAttempt) {
 	if scan.Err() != nil {
 		cancel()
 	}
-	if err := cmd.Wait(); err == nil {
-		// Capture the platform session while the browser grant is fresh, even if
-		// the user closes the Agents list and starts their first turn tomorrow.
-		if grant, err := p.zcodeLogin.token.loginToken(ctx, "zai"); err == nil && grant != "" {
-			_, _ = p.zcodeLogin.token.businessLogin(ctx, grant)
+	exitErr := cmd.Wait()
+	grant, grantErr := p.zcodeLogin.token.loginToken(ctx, "zai")
+	// The CLI commits the login before patching its default model. An error in
+	// that later step must not discard a newly granted, usable login.
+	if exitErr != nil && (grantErr != nil || grant == "" || grant == priorGrant || zcodeLoginExpired(grant)) {
+		outcome = zcodeLoginFailureState(diagnostic, ctx.Err())
+		return
+	}
+	if !published {
+		return
+	}
+	p.mu.Lock()
+	p.loginState = "saving"
+	p.mu.Unlock()
+	outcome = "storageFailed"
+	if grantErr != nil || grant == "" || zcodeLoginExpired(grant) {
+		return
+	}
+	if _, err := p.zcodeLogin.token.businessLogin(ctx, grant); err != nil {
+		var credentialErr *zcodeAuthError
+		if !errors.As(err, &credentialErr) {
+			outcome = "planFailed"
 		}
+		return
+	}
+	outcome = ""
+}
+
+// Only a fixed category can leave the host. CLI stderr can contain an OAuth URL.
+func zcodeLoginFailureState(stderr []byte, ctxErr error) string {
+	tail := bytes.ToLower(stderr)
+	switch {
+	case errors.Is(ctxErr, context.DeadlineExceeded), bytes.Contains(tail, []byte("authorization timed out")), bytes.Contains(tail, []byte("auth_timeout")):
+		return "expired"
+	case bytes.Contains(tail, []byte("credential")), bytes.Contains(tail, []byte("before login commit")):
+		return "storageFailed"
+	case bytes.Contains(tail, []byte("project_token_")), bytes.Contains(tail, []byte("coding plan")):
+		return "planFailed"
+	case bytes.Contains(tail, []byte("fetch failed")), bytes.Contains(tail, []byte("network")), bytes.Contains(tail, []byte("econn")):
+		return "networkFailed"
+	default:
+		return "loginFailed"
 	}
 }
 

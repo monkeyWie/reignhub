@@ -1,4 +1,5 @@
 "use client";
+import { BrandMark } from "@reignhub/account-ui";
 import { useT } from "./locale";
 import {
   ArrowUp,
@@ -62,7 +63,9 @@ export function ProductPreview() {
                 {t("帮我梳理一下自建部署步骤。")}
               </div>
               <div className="preview-agent">
-                <span className="preview-agent-logo">♜</span>
+                <span className="preview-agent-logo">
+                  <BrandMark size={18} />
+                </span>
                 <div>
                   <p>{t("已经整理好了，分为三个步骤：")}</p>
                   <ol>

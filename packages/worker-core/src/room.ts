@@ -48,6 +48,20 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
   private state(ws: WebSocket): SocketState | null {
     return ws.deserializeAttachment() as SocketState | null;
   }
+  private async wakeSubscribers(host: string) {
+    for (const ws of this.ctx.getWebSockets("watch")) {
+      const device = this.state(ws)?.device;
+      try {
+        if (device && (await canAccess(this.env, device, host)))
+          ws.send("online:" + host);
+      } catch {
+      } finally {
+        try {
+          ws.close(1000, "completed");
+        } catch {}
+      }
+    }
+  }
   private sockets(
     role?: Role,
     route: "signal" | "relay" = "signal",
@@ -157,8 +171,15 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       ws.serializeAttachment(s);
       if (s.bytes <= 65536) return true;
     }
+    let until: number;
     try {
-      await this.policy.useRelay(this.env, s.host, s.device, s.holder, false);
+      until = await this.policy.useRelay(
+        this.env,
+        s.host,
+        s.device,
+        s.holder,
+        false,
+      );
     } catch (e) {
       this.send(ws, {
         kind: "error",
@@ -168,15 +189,20 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       return false;
     }
     const current = this.state(ws);
-    if (!current || current.closed || current.holder !== s.holder) return false;
-    current.usageUntil = now + 45;
+    if (!current || current.closed || current.holder !== s.holder) {
+      await this.policy
+        .useRelay(this.env, s.host, s.device, s.holder, true)
+        .catch(() => {});
+      return false;
+    }
+    current.usageUntil = until;
     ws.serializeAttachment(current);
     return true;
   }
   private async decision(
     s: Pick<SocketState, "device" | "host" | "role">,
     operation: "connect" | "renew" | "relay",
-  ): Promise<Decision & { directoryRevision?: string }> {
+  ): Promise<Decision & { directoryRevision?: string; relayPin?: string }> {
     const { device, host } = await this.identities(s.device, s.host);
     const decision = await this.policy.admit(
       this.env,
@@ -195,6 +221,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       }
       return {
         ...decision,
+        relayPin: host.relayPin,
         directoryRevision: JSON.stringify([
           host.directoryRevision,
           decision.quotaKey,
@@ -202,7 +229,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
         ]),
       };
     }
-    return decision;
+    return { ...decision, relayPin: host.relayPin };
   }
   // Only negotiated P2P signaling may sleep. Check live ownership and policy
   // before using an expired signaling leg, in either direction.
@@ -253,6 +280,26 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
             });
           return json({ ok: true });
         }
+        if (url.pathname === "/relay-renew") {
+          for (const ws of this.sockets(undefined, "relay")) {
+            const state = this.state(ws)!;
+            if (
+              state.holder === input.holder &&
+              typeof input.until === "number"
+            ) {
+              state.usageUntil = input.until;
+              ws.serializeAttachment(state);
+              return json({ ok: true });
+            }
+          }
+          return json({ ok: false }, 404);
+        }
+        if (url.pathname === "/relay-revoke") {
+          for (const ws of this.sockets(undefined, "relay"))
+            if (this.state(ws)?.holder === input.holder)
+              this.disconnect(ws, 1008, "relay authorization changed");
+          return json({ ok: true });
+        }
         if (url.pathname === "/revoke") {
           for (const ws of this.sockets("client"))
             if (this.state(ws)?.device === input.device)
@@ -284,8 +331,34 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       const deviceID = request.headers.get("x-reignhub-device")!;
       const relay = url.pathname === routes.relay;
       const currentHost = this.host();
+      if (
+        !relay &&
+        role === "client" &&
+        url.searchParams.get("watch") === "1"
+      ) {
+        if (this.ctx.getWebSockets("watch").length >= 64)
+          throw new APIError("RATE_LIMITED", "订阅过多", 429);
+        const [client, server] = Object.values(new WebSocketPair());
+        server.serializeAttachment({
+          protocol: PROTOCOL,
+          route: "watch",
+          host: hostID,
+          device: deviceID,
+        });
+        this.ctx.acceptWebSocket(server, ["watch"]);
+        this.ctx.setWebSocketAutoResponse(
+          new WebSocketRequestResponsePair("reign:ping", "reign:pong"),
+        );
+        if (currentHost) server.send("online:" + hostID);
+        return new Response(null, {
+          status: 101,
+          webSocket: client,
+          headers: { "Sec-WebSocket-Protocol": SOCKET_PROTOCOL },
+        });
+      }
       let state: SocketState;
       let hostDecision: Decision | undefined;
+      let initialPlan: Awaited<ReturnType<typeof routePlan>> | undefined;
       if (relay) {
         const peer = url.searchParams.get("peer");
         const signal = this.sockets(role).find((ws) => {
@@ -329,6 +402,15 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           "connect",
         );
         if (role === "host") hostDecision = decision;
+        initialPlan = await routePlan(
+          this.env,
+          this.policy,
+          hostID,
+          deviceID,
+          role,
+          decision,
+          decision.relayPin,
+        );
         const grant = await issueGrant(
           this.env,
           hostID,
@@ -362,6 +444,8 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       const [client, server] = Object.values(new WebSocketPair());
       server.serializeAttachment(state);
       this.ctx.acceptWebSocket(server, [state.route, role]);
+      if (hostDecision && !currentHost)
+        this.ctx.waitUntil(this.wakeSubscribers(hostID));
       if (hostDecision && !currentHost && this.policy.hostOnline)
         this.ctx.waitUntil(
           this.policy
@@ -374,6 +458,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       );
       this.send(server, {
         kind: "welcome",
+        routePlan: initialPlan,
         idleSignal: state.idleSignal,
         peer: state.peer,
         protocol: PROTOCOL,
@@ -399,6 +484,10 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
     message: string | ArrayBuffer,
   ): Promise<void> {
     const state = this.state(ws);
+    if (state && String(state.route) === "watch") {
+      ws.close(1008, "unexpected message");
+      return;
+    }
     if (state?.protocol !== PROTOCOL) {
       this.disconnect(ws, 1008, "unsupported protocol");
       return;
@@ -454,26 +543,23 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
         ws.serializeAttachment(state);
         this.send(ws, {
           kind: "lease",
-          ...(state.role === "host"
-            ? {
-                routePlan:
-                  decision.limits.allowRelay &&
-                  assignedRelays(
-                    this.env,
-                    state.host,
-                    decision.limits.relayNodes ?? 3,
-                  ).length > 0
-                    ? await routePlan(
-                        this.env,
-                        this.policy,
-                        state.host,
-                        state.device,
-                        state.role,
-                        decision,
-                      )
-                    : { grant: "" },
-              }
-            : {}),
+          routePlan:
+            decision.limits.allowRelay &&
+            assignedRelays(
+              this.env,
+              state.host,
+              decision.limits.relayNodes ?? 3,
+            ).length
+              ? await routePlan(
+                  this.env,
+                  this.policy,
+                  state.host,
+                  state.device,
+                  state.role,
+                  decision,
+                  decision.relayPin,
+                )
+              : { grant: "" },
           peer: state.peer,
           grant: state.grant,
           allowRelay: state.allowRelay,
@@ -510,6 +596,12 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
         await this.renewIdleSignal(ws, state);
       }
       const auth = state;
+      if (
+        f.channel !== undefined &&
+        (state.route !== "signal" ||
+          !["QUIC", "TCP", "WebRTC"].includes(f.channel))
+      )
+        throw new APIError("INVALID_FRAME", "无效的信令通道");
       if (auth.expires <= now)
         throw new APIError("LEASE_EXPIRED", "连接授权已到期");
       if (state.route === "signal") {
@@ -569,6 +661,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           }
           this.send(target, {
             peer: targetAuth.peer,
+            channel: f.channel,
             kind: f.kind,
             body: f.body,
           });
@@ -598,6 +691,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
         this.send(target, {
           peer: state.peer,
           device: state.device,
+          channel: f.channel,
           kind: f.kind,
           body: f.body,
           grant: auth.grant,
@@ -616,9 +710,11 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
     }
   }
   webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    if (String(this.state(ws)?.route) === "watch") return;
     this.disconnect(ws, code, reason || "closed");
   }
   webSocketError(ws: WebSocket): void {
+    if (String(this.state(ws)?.route) === "watch") return;
     this.disconnect(ws, 1011, "socket error");
   }
 }

@@ -47,13 +47,17 @@ An account-enabled control may return an opaque `accountBinding` from authentica
 
 Both native peers advertise the `native` and `quic` capabilities in the encrypted hello. The host responds with their intersection. Native direct paths prefer QUIC over a UDP ICE candidate pair, then authenticated TCP. ICE credentials and candidates travel in encrypted signals. Direct QUIC uses mutually pinned TLS 1.3 identities derived from the fresh pairing session. Peers without native negotiation retain WebRTC and authorized WebSocket relay. A healthy direct session can survive signaling loss while its authorization remains valid.
 
-A paired native controller races saved direct addresses, its assigned Go node and online signaling. It verifies the pairing secret and completes an encrypted network RPC. An authenticated `peer.select` request binds the chosen peer to an increasing generation in the logical connection carried by the hello. New requests use the selected peer. Pending replies drain on the original peer. Relay-only mode omits direct candidates. The controller can change this preference during approval or transport setup. Only transport selection restarts, and a previously verified pool built for a different mode cannot be resumed. Browsers race the control WebSocket relay, the assigned Go WSS relay and WebRTC negotiation through either reachable service. Paired browsers store their own enrollment in IndexedDB. The first selected peer serves requests immediately and starts a 30-second selection window. Healthy P2P peers take precedence during that window. Peers in the same class compete on smoothed end-to-end network RPC time, with a switching margin of 20% and at least 12 ms. At the deadline the controller retires every alternative and closes its peer after outstanding requests finish. While the selection window is open a healthy standby can take over after two failed health probes. After the window closes, active use and explicit connectivity hints check only the retained peer. A lost connection can start a fresh selection window on reconnect. Controller diagnostics read this pool and existing directory observations locally. Displaying connection status adds no service endpoint, wire fields or network probes.
+A paired native controller races saved direct addresses, its assigned Go node and online signaling. It verifies the pairing secret and completes an encrypted network RPC. An authenticated `peer.select` request binds the chosen peer to an increasing generation in the logical connection carried by the hello. New requests use the selected peer. Pending replies drain on the original peer. Relay-only mode omits direct candidates. The controller can change this preference during approval or transport setup. Only transport selection restarts, and a previously verified pool built for a different mode cannot be resumed. Browsers race the control WebSocket relay, the assigned Go WSS relay and WebRTC negotiation through either reachable service. Paired browsers store their own enrollment in local SQLite. The first selected peer serves requests immediately and starts a 30-second selection window. Healthy P2P peers take precedence during that window. Peers in the same class compete on smoothed end-to-end network RPC time, with a switching margin of 20% and at least 12 ms. At the deadline the controller retires every alternative and closes its peer after outstanding requests finish. While the selection window is open a healthy standby can take over after two failed health probes. After the window closes, active use and explicit connectivity hints check only the retained peer. A lost connection can start a fresh selection window on reconnect. Controller diagnostics read this pool and existing directory observations locally. Displaying connection status adds no service endpoint, wire fields or network probes.
 
 Go and Worker accept authenticated `POST /p2p/v3/routes` with the target host ID. The reply includes a scoped connection grant and, when permitted, a pinned node endpoint and a membership key bound to service namespace, operator issuer, host, device and role. Only control and node hold the parent credential. A private self-hosted grant carries the `offline` scope and zero expiry. Access still requires the current host pairing secret on every connection. The host checks local authorization at dispatch and before sending results. Local revocation disconnects the controller and persists its pairing generation for conditional notification when control returns.
 
 The Go node listens for QUIC and TLS/TCP using ALPN `reign-native/4`. A host registers once per assigned node. New admissions prove possession against a fresh node challenge. The node delivers controller invitations to that registration and pairs each controller with an independently authenticated host leg. TCP, QUIC and WebSocket legs can be mixed. The Go listener accepts binary WebSocket records at `/p2p/v3/node` with subprotocol `reign.node.v3`. A browser-origin socket can present only a controller role. On WSS the client verifies an Ed25519 signature covering its fresh challenge with the enrolled node pin before sending its membership proof. A reverse proxy may terminate public TLS. The service WebSocket bearer credential is scoped to its own origin. The node forwards opaque records. An operator-managed membership additionally pins the service grant issuer and requires a current, role-bound relay grant on each leg. The node consumes renewals on lane 2 and closes an expired leg. The host independently verifies the controller’s device key. Managed grants refresh over HTTPS or the configured HTTP service origin. Signal socket availability does not gate renewal.
 
-Managed discovery may include two `alternates` in addition to the primary node. Both endpoints receive the same bounded set, and the host registers on each. Managed nodes read the optional `relayUsageUrl` from a verified operator grant. Before forwarding business data the node signs an HTTPS admission request with its node key. The operator counts distinct host/controller pairs across transports. A forwarding holder releases on standby or close. A lost release expires after 60 seconds. Probe and setup traffic is bounded to 64 KiB per minute per candidate before admission. Private nodes require only local enrollment. Route probe chunks use record type 3 on independent links or the `probe` flag on WebSocket frames. A controller can demote a relay with record 4 or a `standby` frame.
+Discovery may include two `alternates` in addition to the primary node. Both endpoints receive the same bounded set, and the host registers on each. The Worker can prefer a node using the host request's Cloudflare location and configured node coordinates or region. Go can prefer a node sharing the host's network prefix. Stable rendezvous hashing orders the other candidates without an external IP lookup. Proximity is a hint and does not measure latency.
+
+Managed nodes read the optional `relayControlUrl` from a verified operator grant. Each node authenticates a shared WSS connection to `/api/relay/control` with its node key. Before forwarding business data it acquires a holder for the host and controller. The operator counts distinct pairs across transports and pushes admission deadlines and revocations. Standby or close releases the holder. Loss of the control socket or expiration without a new authorization stops forwarding. This admission channel is independent of the signed transport grants. Private nodes require only local enrollment.
+
+Probe and setup traffic is bounded to 64 KiB per minute per candidate before admission. Route probe chunks use record type 3 on independent links or the `probe` flag on WebSocket frames. A controller can demote a relay with record 4 or a `standby` frame.
 
 Encrypted ICE and TCP candidate signals may include an optional public `mappingServer` (host and port) for a server-reflexive candidate. An authenticated TCP dialer may report its selected advertised destination with a `tcp-selected` signal. The recipient resolves it against its own advertised candidates. Older peers can omit this diagnostic information. Services forward these signals as opaque frames.
 
@@ -62,6 +66,14 @@ Native peers prepare the configured node transports in parallel through the memb
 The host advertises a persistent listener in encrypted pairing and native hello messages. The controller retains up to eight addresses for each of three recent local networks. Reachable saved addresses support a fresh connection after both devices restart. A changed NAT mapping can require new candidates exchanged through a reachable node or signaling service.
 
 Native records contain a one-byte lane, a big-endian uint16 body length and at most 32 KiB of payload. QUIC opens two bidirectional streams in order, each prefixed by its one-byte lane index. Lane 0 carries control and ordinary messages, lane 1 carries bulk data. TLS/TCP multiplexes both record types on one stream. Application payloads retain their authenticated device-to-device chunk framing. Progressive transcript responses between negotiated native peers carry a per-request sequence starting at 1, including the final success. The receiving inbox withholds out-of-order fragments within its existing byte and count limits.
+
+### Connection establishment and presence
+
+One logical dial uses one authenticated service signal socket. The optional signal frame `channel` is one of `QUIC`, `TCP` and `WebRTC`. The default channel carries the relay peer. Each candidate has its own encryption context and request inbox. The service supplies the authenticated role's `routePlan` on welcome and refreshes it by lease. Plans and grants never cross to the opposite role. Independent route retrieval remains available during service signal loss.
+
+A controller with a manual pairing can wait on `/p2p/v3/signal?role=client&watch=1&id=<host>`. The service checks access at admission and before the one-shot `online:<host>` notification. Heartbeats use `reign:ping` and `reign:pong`. Account directory members use the account watch. A negative presence observation permits cached independent routes and suppresses automatic service dialing until a wake or reconciliation.
+
+The discovery configuration includes an opaque `policyVersion`. Go control configuration accepts `disablePublicStun` and Worker accepts `DISABLE_PUBLIC_STUN`. Configured probe servers remain available independently. External relay entries accept an optional `region` of up to 32 ASCII letters, digits, underscores or hyphens. Both roles use a deterministic host rotation with distinct regions preferred, bounded by the service limit and three nodes.
 
 ## Encrypted RPC version 5
 
@@ -96,6 +108,8 @@ when its `error` describes an Agent/UI exception. Controllers preserve this code
 through local JSON bridges, reconcile the resulting history and do not expose a
 write retry while the outcome is unknown. Go and Worker services forward this
 encrypted response unchanged and require no service API changes.
+
+`session.rename` carries the target provider and session plus the new title in `text`. A host advertising `capabilities.sessionRename` accepts a trimmed title of 1–200 Unicode characters without control characters. Catalogue entries may include a credential-free clone address in `gitInfo.remoteUrl`. Both services forward these fields inside the encrypted device channel.
 
 `session.fork` is an encrypted endpoint mutation with `provider` and the source `session`. A host advertising `capabilities.sessionFork` returns the new session with a distinct ID. The source retains its writer. The device services forward the encrypted request and response.
 
@@ -260,15 +274,19 @@ request and returns its registered project names and roots. Controllers also use
 project roots in the device's session catalogue. A project choice identifies
 one device, Agent and host path. Providers advertising `capabilities.projectCreate` accept an optional native `options.projectId` on `create`. The host reads the selected project’s current roots and validates the chosen path before starting a session.
 
+A Provider advertising `projectManage` accepts `project.save` with an optional existing project ID, an optional name, and absolute directories in `roots`, primary first. A read-only `project.read` takes its ID and returns the current definition before editing. An edit targets the owning Provider. The host validates directory membership, existence and uniqueness. A `project.sync` request to a destination Provider references the source by `params.provider` and `params.id` on the same host. It reads the current source definition and returns the destination project, reusing the mirror for the same source identity. Both operations use the host mutation receipts. A mirrored project carries its source in `origin` for edits and grouping.
+
 A creation-capable Agent supports host directory browsing.
 
 `directory.list` accepts a creation-capable Agent, a
 `params.path` and optional pagination `cursor`. An empty path opens the host
 home directory. The result contains the absolute `path`, optional `parent`,
-child `folders` with a name and absolute path, and optional `nextCursor`.
+child `folders` with a name and absolute path, and optional `nextCursor`. With `params.complete`, a partial final path component returns matching children of its parent and sets `partialName`.
 `directory.create` creates a single new child under an absolute `params.path`
 using `params.name` and returns its name and path. Folder creation uses the
-host's normal mutation receipts. Both operations use the current host user's
+host's normal mutation receipts. The parameterless `directory.workspace`
+mutation ensures `~/.reignhub/workspace` exists on the execution host and
+returns its name and absolute path. All three operations use the current host user's
 filesystem permissions. Remote calls travel over the paired encrypted channel.
 Both service runtimes forward these operations opaquely.
 
@@ -292,6 +310,16 @@ Local controllers use the same request and receipt semantics through an in-proce
 Caller. Remote callers add authentication and encrypted transport and cannot use
 local `host.*`/`client.*` administration. Go relay and Worker room still forward
 opaque frames; no service route, grant, pairing or storage changes are required.
+
+## Image links in cached messages
+
+When a cached Markdown image link lacks attachment metadata, a controller can
+request `attachment.resolve` with the owning provider, session, turn and
+`params: {item, source}`. The response is the matching exported attachment or
+`null` if the provider has no export. Read errors propagate to the caller.
+Codex first checks the scoped archive, then reads the named turn through the
+requested item and applies its normal export rules. File bytes use the existing
+attachment read and checksum verification.
 
 ## Resumable attachment uploads
 

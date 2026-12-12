@@ -299,6 +299,77 @@ func TestDesktopAttachmentRevealsFullName(t *testing.T) {
 	}
 }
 
+func TestDesktopFileCaptionUsesAvailableWidth(t *testing.T) {
+	switch nsgotest.Target() {
+	case "", "macos", "windows", "linux", "web":
+	default:
+		t.Skip("desktop attachment actions")
+	}
+	const name = "月度数据反馈事件分析报告.csv"
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, newDemoAPI())
+		s.target = "local"
+		s.applyColors()
+		m := Message{ID: "upload", Role: "user", Attachments: []Object{
+			{"id": "csv", "kind": "file", "state": "ready", "name": name},
+			{"id": "short", "kind": "file", "state": "ready", "name": "a"},
+		}}
+		return core.View{Style: fill.Merge(core.Style{Padding: core.All(16)}), StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{
+			button(cx, "outside", "Files", nil, "ghost", nil),
+			s.message(cx, func() Message { return m }),
+		}}
+	}, nsgotest.Size(820, 300), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Focus("id:outside")
+	app.Hover("id:outside")
+	card := app.Find("id:attachment-csv").Bounds()
+	if card.Size.Width >= 250 {
+		t.Fatalf("filename card retained a fixed width: %v", card)
+	}
+	caption := func() core.Bounds { return app.Find("id:attachment-name-csv").Bounds() }
+	right := func(b core.Bounds) core.Points { return b.Origin.X + b.Size.Width }
+	checkResting := func() {
+		t.Helper()
+		gap := right(card) - right(caption())
+		if gap < 8 || gap > 12 {
+			t.Fatalf("resting filename leaves %g points at the trailing edge", gap)
+		}
+	}
+	checkResting()
+	app.Screenshot("attachment-filename-resting")
+	checkActions := func() {
+		t.Helper()
+		actions := app.Find("id:attachment-actions-csv").Bounds()
+		gap := actions.Origin.X - right(caption())
+		if app.Find("id:attachment-csv").Bounds() != card || gap < 2 || gap > 10 {
+			t.Fatalf("visible actions and filename do not fit the card: caption=%v actions=%v", caption(), actions)
+		}
+	}
+	if nsgotest.Target() != "macos" {
+		app.Hover("id:attachment-csv")
+		checkActions()
+		app.Hover("id:outside")
+		checkResting()
+	}
+	app.Focus("id:download-csv")
+	checkActions()
+	app.Focus("id:outside")
+	checkResting()
+	short := app.Find("id:attachment-short").Bounds()
+	if short.Size.Width >= 70 {
+		t.Fatalf("one-letter filename reserves space for actions at rest: %v", short)
+	}
+	app.Focus("id:download-short")
+	active := app.Find("id:attachment-short").Bounds()
+	actions := app.Find("id:attachment-actions-short").Bounds()
+	if actions.Origin.X < active.Origin.X || right(actions) > right(active) || app.Find("id:attachment-name-short").Bounds().Size.Width < 1 {
+		t.Fatalf("tiny attachment clipped its controls or text: card=%v actions=%v", active, actions)
+	}
+	app.Focus("id:outside")
+	if app.Find("id:attachment-short").Bounds() != short {
+		t.Fatal("tiny attachment did not return to its content width")
+	}
+}
+
 func TestTouchAttachmentCaptionUsesCardWidth(t *testing.T) {
 	switch nsgotest.Target() {
 	case "", "android", "ios_simulator":
@@ -322,10 +393,10 @@ func TestTouchAttachmentCaptionUsesCardWidth(t *testing.T) {
 	}
 }
 
-func TestAttachmentCardsResponsiveGridLight(t *testing.T) { testAttachmentCardsGrid(t, false) }
-func TestAttachmentCardsResponsiveGridDark(t *testing.T)  { testAttachmentCardsGrid(t, true) }
+func TestAttachmentCardsWrapToFitLight(t *testing.T) { testAttachmentCardsWrap(t, false) }
+func TestAttachmentCardsWrapToFitDark(t *testing.T)  { testAttachmentCardsWrap(t, true) }
 
-func testAttachmentCardsGrid(t *testing.T, dark bool) {
+func testAttachmentCardsWrap(t *testing.T, dark bool) {
 	app, s, _ := attachmentCardsFixture(t, dark)
 	imageID := app.Find("role:image photo-0.png").ID
 	fileID := app.Find("id:attachment-2").ID
@@ -337,8 +408,10 @@ func testAttachmentCardsGrid(t *testing.T, dark bool) {
 		grid := globalBounds(app.Find("id:attachments-cards"))
 		lastImage := globalBounds(app.Find("id:attachment-1"))
 		firstFile := globalBounds(app.Find("id:attachment-2"))
-		columns := max(1, int((grid.Size.Width+8)/268))
-		columnWidth := (grid.Size.Width - core.Points(columns-1)*8) / core.Points(columns)
+		nextX, nextY := grid.Origin.X, firstFile.Origin.Y
+		if nextY < lastImage.Origin.Y+lastImage.Size.Height {
+			t.Fatal("files overlap the image strip")
+		}
 		for i := range 7 {
 			card := globalBounds(app.Find("id:attachment-" + fmt.Sprint(i)))
 			if card.Size.Width <= 0 || card.Origin.X < grid.Origin.X-.5 || card.Origin.X+card.Size.Width > grid.Origin.X+grid.Size.Width+.5 {
@@ -363,14 +436,17 @@ func testAttachmentCardsGrid(t *testing.T, dark bool) {
 				}
 			}
 			if i >= 2 {
-				col, row := (i-2)%columns, (i-2)/columns
-				wantX := grid.Origin.X + core.Points(col)*(columnWidth+8)
-				wantY := firstFile.Origin.Y + core.Points(row)*(firstFile.Size.Height+8)
-				if firstFile.Origin.Y < lastImage.Origin.Y+lastImage.Size.Height ||
-					math.Abs(float64(card.Origin.X-wantX)) > 1 || math.Abs(float64(card.Origin.Y-wantY)) > 1 ||
-					math.Abs(float64(card.Size.Width-columnWidth)) > 1 {
-					t.Fatalf("gallery width %g: file %d at %v, want column %d of %d at (%g, %g), width %g", grid.Size.Width, i, card, col+1, columns, wantX, wantY, columnWidth)
+				if nextX+card.Size.Width > grid.Origin.X+grid.Size.Width+1 {
+					nextX, nextY = grid.Origin.X, nextY+firstFile.Size.Height+8
 				}
+				maxWidth := min(core.Points(260), grid.Size.Width)
+				if math.Abs(float64(card.Origin.X-nextX)) > 1 || math.Abs(float64(card.Origin.Y-nextY)) > 1 || card.Size.Width > maxWidth+1 {
+					t.Fatalf("file %d at %v, want (%g, %g) within %g", i, card, nextX, nextY, maxWidth)
+				}
+				if i == 2 && math.Abs(float64(card.Size.Width-maxWidth)) > 1 || i == 3 && card.Size.Width >= maxWidth-1 {
+					t.Fatalf("file %d did not fit its name at width %g: %v", i, grid.Size.Width, card)
+				}
+				nextX += card.Size.Width + 8
 			}
 			if s.cx.Env().Desktop() {
 				download := globalBounds(app.Find("id:download-" + fmt.Sprint(i)))
@@ -445,20 +521,22 @@ func testMessageAttachmentPlacement(t *testing.T, role string) {
 		body := globalBounds(app.Find("id:message-body-cards"))
 		image := globalBounds(app.Find("id:attachment-0"))
 		file := globalBounds(app.Find("id:attachment-2"))
-		if file.Origin.Y < body.Origin.Y+body.Size.Height {
-			t.Fatal("file attachments must follow the text")
-		}
 		if role == "user" {
 			if image.Origin.Y+image.Size.Height > body.Origin.Y+.5 || image.Size.Width > 89 || image.Size.Height != image.Size.Width {
 				t.Fatalf("user image is not a compact preview above the bubble: %v %v", image, body)
+			}
+			lastFile := globalBounds(app.Find("id:attachment-6"))
+			if file.Origin.Y < image.Origin.Y+image.Size.Height || lastFile.Origin.Y+lastFile.Size.Height > body.Origin.Y ||
+				math.Abs(float64(lastFile.Origin.X+lastFile.Size.Width-body.Origin.X-body.Size.Width)) > 1 {
+				t.Fatalf("sent files must sit between photos and text and end at the bubble edge: %v %v %v", image, lastFile, body)
 			}
 			images := globalBounds(app.Find("id:user-images-cards"))
 			last := globalBounds(app.Find("id:attachment-1"))
 			if last.Size != image.Size || math.Abs(float64(last.Origin.X+last.Size.Width-images.Origin.X-images.Size.Width)) > 1 {
 				t.Fatal("user previews are not right aligned")
 			}
-		} else if image.Origin.Y < body.Origin.Y+body.Size.Height {
-			t.Fatal("Agent image appears above its text")
+		} else if image.Origin.Y < body.Origin.Y+body.Size.Height || file.Origin.Y < image.Origin.Y+image.Size.Height {
+			t.Fatal("Agent text must precede its images and file attachments")
 		}
 		app.Screenshot(fmt.Sprintf("message-attachments-%s-%g", role, width))
 	}
@@ -556,11 +634,15 @@ func TestInlineImagesAppearWhenHistoryResolvesAttachments(t *testing.T) {
 	app.Press("id:attachment-landscape-1.png")
 	app.WaitFor("id:image-preview", time.Second)
 	app.Find("text:1 / 3")
-	app.Press("id:preview-fullscreen")
-	if app.Exists("id:preview-next") || app.Exists("text:1 / 3") {
-		t.Fatal("immersive photo exposed gallery controls")
+	// Native targets use the device's actual idiom; the in-process fixture
+	// above uses a phone. Only touch fullscreen hides the gallery controls.
+	if target := nsgotest.Target(); target == "" || target == "android" || target == "ios_simulator" {
+		app.Press("id:preview-fullscreen")
+		if app.Exists("id:preview-next") || app.Exists("text:1 / 3") {
+			t.Fatal("immersive photo exposed gallery controls")
+		}
+		tapPhoto(app)
 	}
-	tapPhoto(app)
 	app.WaitUntil(2*time.Second, func() bool {
 		return app.Find("id:preview-next").WindowFrame().Size.Width > 0
 	})
@@ -568,4 +650,17 @@ func TestInlineImagesAppearWhenHistoryResolvesAttachments(t *testing.T) {
 	app.WaitFor("text:2 / 3", 2*time.Second)
 	app.Press("id:preview-previous")
 	app.WaitFor("text:1 / 3", 2*time.Second)
+}
+
+func TestUploadedFileWithoutTextAlignsWithSender(t *testing.T) {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, newDemoAPI())
+		m := Message{ID: "upload", Role: "user", Attachments: []Object{{"id": "csv", "kind": "file", "name": "域名汇总.csv", "state": "ready"}}}
+		return core.View{Style: fill.Merge(core.Style{Padding: core.All(12)}), Children: []core.Node{s.message(cx, func() Message { return m })}}
+	}, nsgotest.Size(320, 640), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	owner := globalBounds(app.Find("id:message-upload"))
+	file := globalBounds(app.Find("id:attachment-csv"))
+	if app.Exists("id:message-body-upload") || file.Origin.X < owner.Origin.X || file.Size.Width <= 0 || math.Abs(float64(file.Origin.X+file.Size.Width-owner.Origin.X-owner.Size.Width)) > 1 {
+		t.Fatalf("attachment-only message layout: message=%v file=%v", owner, file)
+	}
 }

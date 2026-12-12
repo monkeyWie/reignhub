@@ -159,14 +159,15 @@ type servicesConfig struct {
 }
 
 type controlConfig struct {
-	Enable         bool                            `json:"enable"`
-	Listen         string                          `json:"listen,omitempty"`
-	Database       string                          `json:"database,omitempty"`
-	WebDir         string                          `json:"webDir,omitempty"`
-	AllowedOrigins []string                        `json:"allowedOrigins,omitempty"`
-	STUNServers    connectivity.TransportAddresses `json:"stunServers,omitempty"`
-	ExternalRelays []relay.NodeConfig              `json:"externalRelays,omitempty"`
-	TLS            *struct {
+	Enable            bool                            `json:"enable"`
+	Listen            string                          `json:"listen,omitempty"`
+	Database          string                          `json:"database,omitempty"`
+	WebDir            string                          `json:"webDir,omitempty"`
+	AllowedOrigins    []string                        `json:"allowedOrigins,omitempty"`
+	STUNServers       connectivity.TransportAddresses `json:"stunServers,omitempty"`
+	DisablePublicSTUN bool                            `json:"disablePublicStun,omitempty"`
+	ExternalRelays    []relay.NodeConfig              `json:"externalRelays,omitempty"`
+	TLS               *struct {
 		CertFile string `json:"certFile"`
 		KeyFile  string `json:"keyFile"`
 	} `json:"tls,omitempty"`
@@ -218,6 +219,7 @@ type Config struct {
 	Listen, State, Web, TLSCert, TLSKey                  string
 	Origins                                              []string
 	STUNServers                                          connectivity.Endpoints
+	DisablePublicSTUN                                    bool
 	STUNListen, TCPSTUNListen, STUNPublic, TCPSTUNPublic string
 	NativeListen, NativePublic                           string
 	Nodes                                                []relay.RelayNode
@@ -243,6 +245,7 @@ func (s servicesConfig) resolve() (Config, error) {
 		}
 		var err error
 		c.STUNServers, err = ctrl.STUNServers.Resolve()
+		c.DisablePublicSTUN = ctrl.DisablePublicSTUN
 		if err != nil {
 			return c, fmt.Errorf("control.stunServers: %w", err)
 		}

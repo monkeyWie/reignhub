@@ -24,12 +24,15 @@ import (
 )
 
 type Options struct {
+	Discovery         func() connectivity.Policy
 	HostRoutes        func(relay.Routes)           `json:"-"`
 	HasAccountPeers   func() bool                  `json:"-"`
 	HostSignal        func(connected bool)         `json:"-"`
 	DirectoryChanged  func()                       `json:"-"`
 	AccountRemoved    func(client, binding string) `json:"-"`
 	directOnly        bool
+	channel           string
+	group             *signalGroup
 	nodeEndpoint      string
 	logicalID         string
 	status            *HostStatus
@@ -37,6 +40,7 @@ type Options struct {
 	RememberAddresses func([]nativepath.Endpoint)                 `json:"-"`
 	Credentials       *relay.RouteCredentials                     `json:"-"`
 	FetchRoutes       func(context.Context) (relay.Routes, error) `json:"-"`
+	SaveRoutes        func(context.Context, relay.Routes) error   `json:"-"`
 	OnClientInfo      func(string, device.ClientInfo) error       `json:"-"`
 	Progress          func(connectivity.Progress)                 `json:"-"`
 	PublicSTUN        []string
@@ -179,6 +183,11 @@ func relayEndpoint(p Pairing, role, peer string) string {
 }
 
 func newWire(ctx context.Context, ws *websocket.Conn, peer, key string, host bool, opts Options, onData func([]byte)) (*wire, error) {
+	if opts.Discovery != nil {
+		policy := opts.Discovery()
+		opts.ICEServers = policy.Servers()
+		opts.PublicSTUN, opts.SelfSTUN, opts.TCPSTUN = policy.PublicSTUN, policy.SelfSTUN, policy.TCPSTUN
+	}
 	derived := sha256.Sum256([]byte("reign/p2p/peer/" + peer + "/" + key))
 	crypto, err := newCryptor(hex.EncodeToString(derived[:]))
 	if err != nil {
@@ -211,6 +220,10 @@ func (w *wire) relaySendContext(parent context.Context, kind string, data []byte
 		return err
 	}
 	f := relay.Frame{Peer: w.peer, Kind: kind, Body: sealed}
+	if w.opts.channel != "" && w.independent == nil {
+		f.Channel = w.opts.channel
+		f.Peer = strings.TrimSuffix(w.peer, "/"+f.Channel)
+	}
 	raw, _ := json.Marshal(f)
 	ctx, cancel := context.WithTimeout(parent, connectivity.StageTimeout)
 	defer cancel()

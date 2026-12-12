@@ -105,7 +105,7 @@ func (p *Provider) Status(ctx context.Context) provider.Status {
 	p.mu.Lock()
 	c, b, last, endpoint := p.client, p.ipc, p.lastError, p.endpoint
 	p.mu.Unlock()
-	s := provider.Status{ID: "codex-app", Name: "Codex", State: "unavailable", Installed: app != "" || cli != "", Running: len(instances) > 0, InstallPath: app, Instances: instances, LastError: last, Capabilities: provider.Capabilities{ComposerSettings: true, SessionRemoval: "archive", SessionFork: true, ProjectList: true, ProjectCreate: true, Streaming: true, History: true, Create: true, Send: true, Steer: true, Interrupt: true, Approvals: true, Desktop: true, ImageInput: true, FileInput: true}}
+	s := provider.Status{ID: "codex-app", Name: "Codex", State: "unavailable", Installed: app != "" || cli != "", Running: len(instances) > 0, InstallPath: app, Instances: instances, LastError: last, Capabilities: provider.Capabilities{ComposerSettings: true, SessionRemoval: "archive", SessionRename: true, SessionFork: true, ProjectList: true, ProjectManage: true, ProjectCreate: true, Streaming: true, History: true, Create: true, Send: true, Steer: true, Interrupt: true, Approvals: true, Desktop: true, ImageInput: true, FileInput: true}}
 	if appErr != nil {
 		s.LastError = appErr.Error()
 	}
@@ -125,6 +125,7 @@ func (p *Provider) Status(ctx context.Context) provider.Status {
 	}
 	if c != nil && c.Alive() {
 		s.State, s.Detail, s.Endpoint = "connected", "已就绪", endpoint
+		s.Capabilities.RuntimeRestart = endpoint == "stdio" || endpoint == "local-socket" && canStopPrivateListener
 		if b != nil {
 			if ipc := b.client(); ipc != nil && ipc.Alive() {
 				s.Running, s.Endpoint, s.DesktopClients = true, "ipc", len(instances)
@@ -249,6 +250,25 @@ func (p *Provider) TurnStatus(ctx context.Context, session, turn string) (provid
 }
 
 func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.Transcript, error) {
+	result, err := p.transcript(ctx, id, cursor)
+	if err == nil {
+		return result, nil
+	}
+	var code string
+	switch message := err.Error(); {
+	case strings.Contains(message, "thread/turns/list is unavailable before first user message"), strings.Contains(message, "includeTurns is unavailable before first user message"):
+		code = provider.FirstTurnPending
+	case strings.HasSuffix(message, "list_turns is not supported yet (RPC -32601)"):
+		code = provider.TurnListUnavailable
+	case strings.Contains(message, "failed to read session metadata"):
+		code = provider.MetadataPending
+	default:
+		return result, err
+	}
+	return result, &provider.Failure{Code: code, Cause: err}
+}
+
+func (p *Provider) transcript(ctx context.Context, id, cursor string) (provider.Transcript, error) {
 	ctx, cursor, err := pageContext(ctx, id, cursor)
 	if err != nil {
 		return provider.Transcript{}, err
@@ -537,10 +557,25 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 		if err != nil {
 			return provider.Session{}, err
 		}
-		session.Project = &provider.Project{ID: project.ID, Name: project.Name, Root: roots[0], Roots: roots}
+		info := project.info()
+		session.Project = &info
+		session.ProjectAssigned = true
 		return session, nil
 	}
 	return p.createThread(ctx, params, "")
+}
+
+func (p *Provider) RenameSession(ctx context.Context, id, title string) error {
+	if !safeThreadID(id) {
+		return errors.New("无效 Codex 会话 ID")
+	}
+	p.mu.Lock()
+	client := p.client
+	p.mu.Unlock()
+	if client == nil || !client.Alive() {
+		return provider.ErrUnavailable
+	}
+	return p.threadWrite(ctx, client, "thread/name/set", map[string]string{"threadId": id, "name": title}, nil)
 }
 
 func (p *Provider) ForkSession(ctx context.Context, source string) (provider.Session, error) {
@@ -667,6 +702,9 @@ func (p *Provider) threadClient(ctx context.Context, id string) (*rpc.Client, er
 func (p *Provider) resumeThread(ctx context.Context, c *rpc.Client, id string) (*rpc.Client, error) {
 	var resumed json.RawMessage
 	if err := c.Call(ctx, "thread/resume", map[string]any{"threadId": id, "excludeTurns": true}, &resumed); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "already has an active writer") {
+			return nil, &provider.Failure{Code: provider.WriterConflict, Cause: err}
+		}
 		return nil, fmt.Errorf("无法接续原会话（不会另建会话）: %w", err)
 	}
 	return p.registerSubscription(c, id, resumed, false)

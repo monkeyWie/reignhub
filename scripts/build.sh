@@ -38,8 +38,10 @@ if [ "$#" -gt 0 ]; then
   case "$nsgo_output" in /*) ;; *) nsgo_output="$nsgo_invocation_dir/$nsgo_output" ;; esac
   export REIGNHUB_BUILD_VERSION="$nsgo_version" REIGNHUB_BUILD_NUMBER="$nsgo_build_number"
   go tool nsgo build -target "$exec_target" "$@" -output "$nsgo_output"
+  case "$exec_target" in *web*) node "$reignhub_root/scripts/platform/sqlite-worker.mjs" "$nsgo_output";; esac
   case "$exec_target" in *android*) python3 "$reignhub_root/scripts/build-android-host.py" --targets "$exec_target" --output "$nsgo_output";; esac
 else
   go tool nsgo build -output "$reignhub_root/dist"
+  node "$reignhub_root/scripts/platform/sqlite-worker.mjs" "$reignhub_root/dist"
   python3 "$reignhub_root/scripts/build-android-host.py" --targets android_arm64 --output "$reignhub_root/dist"
 fi

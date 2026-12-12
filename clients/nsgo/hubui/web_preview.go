@@ -27,21 +27,24 @@ type portMapping struct {
 }
 
 func (s *State) forgetPreviews(device string) {
+	if device == "" {
+		return
+	}
 	for pending, cancel := range s.pendingPorts {
 		if pending.device == device {
 			cancel()
 		}
 	}
 	for win, p := range s.previewWindows {
-		if p.visual != nil && p.visual.device == device {
+		if p.owner() == device {
 			win.Close()
 		}
 	}
-	if p := s.mobilePreview.GetUntracked(); p != nil && p.visual != nil && p.visual.device == device {
+	if p := s.mobilePreview.GetUntracked(); p != nil && p.owner() == device {
 		s.mobilePreview.Set(nil)
 		s.previewFraction.Set(0)
 	}
-	if s.webPreview.visual != nil && s.webPreview.visual.device == device {
+	if s.webPreview.owner() == device {
 		s.webPreview = servicePreview{}
 		if s.dialog.GetUntracked() == "web-preview" {
 			s.closeDialog()
@@ -55,12 +58,55 @@ func (s *State) forgetPreviews(device string) {
 		m.mapping.Close()
 		return true
 	})
+	if profile := devicePreviewStore(s.cx, device); profile != "" {
+		// Allow native child windows to release their profile before deletion.
+		s.cx.RequestAnimationFrame(func(time.Time) {
+			s.cx.DeleteWebsiteDataStore(profile, func(err error) {
+				if err != nil {
+					s.showNotice(locales.For(s.cx).PreviewClearFailed())
+				}
+			})
+		})
+	}
 }
 
 type servicePreview struct {
+	device  string
 	visual  *visualizationPreview
 	source  *url.URL
 	mapping *webpreview.Mapping
+}
+
+func (p servicePreview) owner() string {
+	if p.visual != nil {
+		return p.visual.device
+	}
+	return p.device
+}
+
+func previewProfile(device string) string {
+	if device == "" {
+		return ""
+	}
+	return "reign-" + hashBytes([]byte(device))[:32]
+}
+
+func devicePreviewStore(cx *core.Scope, device string) string {
+	env := cx.Env()
+	switch env.OS() {
+	case core.OSMacOS:
+		if !env.OSVersion().AtLeast(14, 0) {
+			return ""
+		}
+	case core.OSIOS:
+		if !env.OSVersion().AtLeast(17, 0) {
+			return ""
+		}
+	case core.OSWindows, core.OSLinux:
+	default:
+		return ""
+	}
+	return previewProfile(device)
 }
 
 func (s *State) openPreviewBrowser(address string) {
@@ -75,7 +121,7 @@ func (p servicePreview) samePage(other servicePreview) bool {
 	if p.visual != nil || other.visual != nil {
 		return p.visual == other.visual
 	}
-	return p.mapping == other.mapping && p.source.String() == other.source.String()
+	return p.device == other.device && p.mapping == other.mapping && p.source.String() == other.source.String()
 }
 
 func (s *State) displayPreview(p servicePreview) {
@@ -121,7 +167,7 @@ func (s *State) displayPreview(p servicePreview) {
 
 func (s *State) openService(target string, u *url.URL, localPort, source string) {
 	if target == control.LocalTarget {
-		s.displayPreview(servicePreview{source: u})
+		s.displayPreview(servicePreview{device: target, source: u})
 		return
 	}
 	if isWeb() {
@@ -145,7 +191,7 @@ func (s *State) openService(target string, u *url.URL, localPort, source string)
 	origin := webpreview.Origin(u)
 	generation := s.sessionGeneration
 	open := func(m *webpreview.Mapping) {
-		s.displayPreview(servicePreview{source: u, mapping: m})
+		s.displayPreview(servicePreview{device: target, source: u, mapping: m})
 	}
 	for _, m := range s.portMappings {
 		if m.device == target && m.origin == origin {
@@ -252,12 +298,12 @@ func previewToolbar(cx *core.Scope, heading core.Node, closePreview, hide func()
 		actions = append(actions, visualAction(cx, "close-web-preview", msg.CloseWebPreview(), lucide.X, closePreview))
 	}
 	controls := core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: 0, Padding: core.Edges{Right: 4}}, Children: actions}
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.Shrink(0), Padding: core.Edges{Right: 4}}, Children: actions}
 	center := core.View{Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 6}), Children: []core.Node{heading}}
 	if closePreview == nil {
 		return windowTitleBar(cx, "web-preview-toolbar", center, controls)
 	}
-	return core.View{TestID: "web-preview-toolbar", Style: core.Style{Height: core.Pt(48), FlexShrink: 0, Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 4}},
+	return core.View{TestID: "web-preview-toolbar", Style: core.Style{Height: core.Pt(48), FlexShrink: core.Shrink(0), Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 4}},
 		Children: []core.Node{leading, center, controls}}
 }
 
@@ -272,8 +318,9 @@ func (s *State) previewContent(cx *core.Scope, p servicePreview, closePreview, h
 			}
 			s.openPreviewBrowser(address)
 		})
-		bar := previewToolbar(cx, singleLine(cx, func() string { return v.title }, 14, false), closePreview, hide, v.layoutControl(cx, "switch-expanded-visualization-layout"), browser)
-		return []core.Node{bar, v.webView(cx, true, func(err error) { s.showNotice(msg.WebLoadFailed() + err.Error()) })}
+		ref := &core.Ref{}
+		bar := previewToolbar(cx, singleLine(cx, func() string { return v.title }, 14, false), closePreview, hide, v.layoutControl(cx, "switch-expanded-visualization-layout"), s.previewSnapshotButton(cx, "web-preview-snapshot", ref, true, nil), browser)
+		return []core.Node{bar, v.webView(cx, ref, true, func(err error) { s.showNotice(msg.WebLoadFailed() + err.Error()) })}
 	}
 	current := p.source
 	if p.mapping != nil {
@@ -292,7 +339,8 @@ func (s *State) previewContent(cx *core.Scope, p servicePreview, closePreview, h
 		}
 		return actionSpinner(cx, "web-preview-loading", msg.PreviewLoading(), false, 14)
 	}), singleLine(cx, title.Get, 14, false)}
-	bar := previewToolbar(cx, heading, closePreview, hide, browserButton)
+	snapshot := s.previewSnapshotButton(cx, "web-preview-snapshot", &ref, false, func() bool { return loading.Get() || loadError.Get() != "" })
+	bar := previewToolbar(cx, heading, closePreview, hide, snapshot, browserButton)
 	failure := core.Dynamic(func(cx *core.Scope) core.Node {
 		if loadError.Get() == "" {
 			return nil
@@ -301,8 +349,9 @@ func (s *State) previewContent(cx *core.Scope, p servicePreview, closePreview, h
 			ref.Load(core.WebSrc(current.String()))
 		}))
 	})
+	store := devicePreviewStore(cx, p.device)
 	view := core.WebView{TestID: "service-webview", Label: msg.WebPreview(), Style: fill, Ref: &ref,
-		Source: core.WebSrc(current.String()), PinchZoom: true, Incognito: cx.Env().OS() != core.OSAndroid,
+		Source: core.WebSrc(current.String()), PinchZoom: true, DataStore: store, Incognito: store == "" && cx.Env().OS() != core.OSAndroid,
 		OnLoadStart: func(core.WebNavigation) { loadError.Set(""); loading.Set(true) },
 		OnLoad:      func(core.WebNavigation) { loading.Set(false) },
 		OnNavigationStateChange: func(nav core.WebNavigation) {
@@ -335,6 +384,17 @@ func portInput(raw string) (*url.URL, error) {
 	}
 	return webpreview.Parse(raw)
 }
+func (s *State) forwardedPortCount() int {
+	s.read()
+	n := 0
+	for _, m := range s.portMappings {
+		if m.device == s.target {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *State) portsButton(cx *core.Scope) core.Node {
 	if isWeb() {
 		return nil

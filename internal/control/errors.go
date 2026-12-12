@@ -49,9 +49,9 @@ func ErrorCode(err error) string {
 	if errors.Is(err, provider.ErrTurnChanged) {
 		return TurnChanged
 	}
-	var response *ResponseError
+	var response interface{ ResponseCode() string }
 	if errors.As(err, &response) {
-		return response.Code
+		return response.ResponseCode()
 	}
 	return ""
 }

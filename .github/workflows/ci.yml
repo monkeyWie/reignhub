@@ -271,7 +271,7 @@ jobs:
       - run: pnpm build:web
       - name: Verify actual Worker to native host interoperability
         run: |
-          pnpm exec wrangler d1 migrations apply DB --local
+          pnpm exec wrangler d1 execute DB --local --file=packages/worker-core/schema.sql --yes
           pnpm exec wrangler dev --port 8787 > /tmp/reignhub-worker.log 2>&1 &
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true' EXIT

@@ -49,7 +49,7 @@ func (s *State) withMobilePreview(cx *core.Scope, workspace core.Node) core.Node
 			children := s.previewContent(cx, *p, closePreview, func() { s.previewFraction.Set(0) })
 			var start float32
 			grip := core.View{TestID: "web-preview-divider", Role: core.RoleButton, Label: locales.For(cx).ResizeWebPreview(),
-				Style: core.Style{Height: core.Pt(32), FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+				Style: core.Style{Height: core.Pt(32), FlexShrink: core.Shrink(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 				OnPress: func(core.PressEvent) {
 					if s.previewFraction.GetUntracked() == 1 {
 						s.previewFraction.Set(initialPreviewFraction)
@@ -81,7 +81,7 @@ func (s *State) withMobilePreview(cx *core.Scope, workspace core.Node) core.Node
 			}
 			return core.View{TestID: "web-preview", StyleFunc: func() core.Style {
 				f := s.previewFraction.Get()
-				return core.Style{Height: core.Pct(f * 100), Display: choose(f == 0, core.DisplayNone, core.DisplayFlex), Overflow: core.Hidden, FlexShrink: 0, Background: palette(cx).background}
+				return core.Style{Height: core.Pct(f * 100), Display: choose(f == 0, core.DisplayNone, core.DisplayFlex), Overflow: core.Hidden, FlexShrink: core.Shrink(0), Background: palette(cx).background}
 			}, Children: append(children, grip)}
 		})
 	})

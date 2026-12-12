@@ -72,6 +72,10 @@ func (r *acpRuntime) Capabilities() provider.Capabilities {
 	return provider.Capabilities{ComposerSettings: true, MaxAttachmentBytes: 20 << 20, Streaming: true, History: true, Create: true, Send: true, Interrupt: true, Approvals: true, ImageInput: r.init.AgentCapabilities.PromptCapabilities.Image, FileInput: r.init.AgentCapabilities.PromptCapabilities.EmbeddedContext}
 }
 func (r *acpRuntime) Open(ctx context.Context, cwd, native string) (string, error) {
+	var directories []string
+	if r.init.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
+		directories = r.host.additionalDirectories(r.localID)
+	}
 	var modes *acp.SessionModeState
 	var options []acp.SessionConfigOption
 	if native != "" {
@@ -82,7 +86,7 @@ func (r *acpRuntime) Open(ctx context.Context, cwd, native string) (string, erro
 		r.native = acp.SessionId(native)
 		r.replaying = true
 		r.mu.Unlock()
-		resp, err := r.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(native), Cwd: cwd, McpServers: []acp.McpServer{}})
+		resp, err := r.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(native), Cwd: cwd, AdditionalDirectories: directories, McpServers: []acp.McpServer{}})
 		r.mu.Lock()
 		r.replaying = false
 		replay := r.replay
@@ -97,7 +101,7 @@ func (r *acpRuntime) Open(ctx context.Context, cwd, native string) (string, erro
 			r.host.replaceHistory(r.localID, replay)
 		}
 	} else {
-		resp, err := r.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+		resp, err := r.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, AdditionalDirectories: directories, McpServers: []acp.McpServer{}})
 		if err != nil {
 			return "", err
 		}
@@ -173,6 +177,11 @@ func (r *acpRuntime) Prompt(ctx context.Context, text string, attachments []prov
 		}
 	}
 	content := []acp.ContentBlock{acp.TextBlock(text)}
+	if r.init.AgentCapabilities.SessionCapabilities.AdditionalDirectories == nil {
+		if context := projectDirectoryContext(r.host.additionalDirectories(r.localID)); context != "" {
+			content = append(content, acp.TextBlock(context))
+		}
+	}
 	for i, a := range attachments {
 		if i >= len(paths) {
 			return errors.New("附件路径不存在")

@@ -175,6 +175,8 @@ func CallContext(parent context.Context, raw string) string {
 		out, e = h.List()
 	case "client.checkConnection":
 		h.CheckPaths(in.Target)
+	case "client.waitOnline":
+		e = h.WaitOnline(ctx, p.ID)
 	case "client.presence":
 		out, e = h.Presence(ctx, p.IDs...)
 	case "client.connect":

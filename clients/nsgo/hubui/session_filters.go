@@ -49,6 +49,9 @@ func sessionProjectKey(ss Object) string {
 		if agent == projectDraftProvider {
 			agent = str(ss, "draftAgent")
 		}
+		if origin := object(object(ss["project"])["origin"]); str(origin, "id") != "" && str(origin, "provider") != "" {
+			agent, id = str(origin, "provider"), str(origin, "id")
+		}
 		identity = []string{"native", str(ss, "deviceId"), agent, id}
 	} else if identity[1] == "" {
 		identity = []string{"directory", str(ss, "deviceId"), projectDirectory(ss).Key}
@@ -60,9 +63,12 @@ func sessionProjectKey(ss Object) string {
 func (s *State) filteredSessions() []Object { return s.sessionsMatching(s.filters) }
 
 func (s *State) sessionsMatching(f sessionFilters) []Object {
+	return s.matchCatalogue(f, strings.ToLower(strings.TrimSpace(s.sessionSearch)))
+}
+
+func (s *State) matchCatalogue(f sessionFilters, query string) []Object {
 	result := uniqueSessions(s.sessions)
 	filtered := result[:0]
-	query := strings.ToLower(strings.TrimSpace(s.sessionSearch))
 	for _, ss := range result {
 		if s.removedSessions[sessionIdentity(ss)] {
 			continue
@@ -77,6 +83,7 @@ func (s *State) sessionsMatching(f sessionFilters) []Object {
 }
 
 func (s *State) filtersChanged() {
+	s.searchPrompts(50)
 	s.catalogueVersion++
 	s.changed()
 }
@@ -93,19 +100,33 @@ func (s *State) sessionFilterOptions(dimension string) []sessionFilterOption {
 		return options
 	}
 	agents := map[string]string{}
+	ready := map[string]bool{}
 	for _, ss := range s.sessions {
 		id := s.sessionAgent(ss)
 		agents[id] = s.providerName(str(ss, "deviceId"), id)
 	}
-	return sortedAgentOptions(agents)
+	for _, device := range s.devices {
+		target := str(device, "id")
+		if s.connectionReady(target) {
+			for _, p := range s.workspace(target).providers {
+				if agentAvailable(p) {
+					ready[str(p, "id")] = true
+				}
+			}
+		}
+	}
+	return sortedAgentOptions(agents, ready)
 }
 
-func sortedAgentOptions(agents map[string]string) []sessionFilterOption {
+func sortedAgentOptions(agents map[string]string, ready map[string]bool) []sessionFilterOption {
 	var options []sessionFilterOption
 	for id, name := range agents {
 		options = append(options, sessionFilterOption{id, name})
 	}
 	sort.Slice(options, func(i, j int) bool {
+		if order := availabilityOrder(ready[options[i].Key], ready[options[j].Key]); order != 0 {
+			return order < 0
+		}
 		if options[i].Title == options[j].Title {
 			return options[i].Key < options[j].Key
 		}

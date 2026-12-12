@@ -68,7 +68,7 @@ func (s *State) sessionUnread(ss Object) bool {
 }
 
 func unreadDot(cx *core.Scope, id, title string) core.Node {
-	return core.View{TestID: "unread-" + id, Label: title, Tooltip: tooltipCard(cx, label(cx, title, 12, false)), Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).brand} }}
+	return core.View{TestID: "unread-" + id, Label: title, Tooltip: tooltipCard(cx, label(cx, title, 12, false)), Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).brand} }}
 }
 
 func (s *State) sessionStatusLabel(ss Object) string {

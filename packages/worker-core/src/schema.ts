@@ -13,6 +13,7 @@ export const devices = sqliteTable("devices", {
   tokenHash: text("token_hash").notNull().unique(),
   host: integer("host", { mode: "boolean" }).notNull(),
   seen: integer("seen").notNull(),
+  relayPin: text("relay_pin").notNull().default(""),
   directoryRevision: integer("directory_revision").notNull().default(0),
 });
 export const grants = sqliteTable(

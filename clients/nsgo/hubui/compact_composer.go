@@ -6,6 +6,20 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
+// Reserve the floating header, the action row and their insets before
+// allowing the editor to grow. The native editor scrolls the remaining text.
+func compactEditorLimit(cx *core.Scope, lineHeight, maxLines core.Points, uploads bool) core.Points {
+	insets := core.Insets(cx)
+	room := cx.Env().Window().Height - insets.Top - max(insets.Bottom, cx.Env().KeyboardHeight())
+	const header = 8 + compactHeaderPillHeight + 8
+	const actions = 44 + 16 + 8 + 10
+	room -= header + actions
+	if uploads {
+		room -= 64 + 30 + 8
+	}
+	return lineHeight * min(maxLines, max(1, core.Points(int(room/lineHeight))))
+}
+
 // Move the existing field and buttons between grid cells so a change of height
 // preserves the platform editor, its selection and any active composition.
 func (s *State) compactComposerBody(cx *core.Scope, field editorInput, attach, model, action core.Node, editing *core.Signal[bool], expanded func() bool) core.Node {

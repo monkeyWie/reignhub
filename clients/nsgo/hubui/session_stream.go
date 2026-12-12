@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -35,7 +34,6 @@ type sessionStream struct {
 	nextSnapshot                          time.Time
 	verified                              bool
 	writerReady                           bool
-	firstCodexRead                        bool
 	historyError                          error
 }
 
@@ -83,8 +81,8 @@ func (w *sessionStream) startSnapshot() {
 	if !w.current() || w.snapshotInFlight || time.Now().Before(w.nextSnapshot) {
 		return
 	}
-	if w.s.firstCodexTurns[w.key] {
-		w.firstCodexRead = true
+	firstTurnUntil, newCodexTurn := w.s.firstCodexTurns[w.key]
+	if newCodexTurn && firstTurnUntil.IsZero() {
 		w.syncing(true)
 		return
 	}
@@ -110,9 +108,7 @@ func (w *sessionStream) startSnapshot() {
 	if w.target != control.LocalTarget && w.s.transcript == nil && !w.s.openingCacheChecked && w.s.snapshots != nil {
 		coldStore = w.s.snapshots.storage
 	}
-	firstCodexRead := w.firstCodexRead
-	openingCodex := w.provider == "codex-app" && !w.verified
-	w.firstCodexRead = false
+	opening := !w.verified || started.Before(firstTurnUntil)
 	go func() {
 		previewCtx, stopPreviews := context.WithCancel(w.ctx)
 		defer stopPreviews()
@@ -132,16 +128,10 @@ func (w *sessionStream) startSnapshot() {
 		v, err := rpc(ctx, w.s.api, w.target, w.provider, w.session, "transcript", options)
 		// The controller can reopen the conversation while the host is still
 		// materializing the first turn, after the local send has already settled.
-		if openingCodex {
-			for _, delay := range []time.Duration{250 * time.Millisecond, time.Second} {
-				if err == nil {
-					break
-				}
-				missingMetadata := firstCodexRead && strings.Contains(err.Error(), "failed to read session metadata")
-				if !missingMetadata && !codexFirstTurnPending(err) {
-					break
-				}
-				if readretry.Wait(ctx, delay) != nil {
+		if opening {
+			for attempt := 0; err != nil; attempt++ {
+				delay := openingRetry(err, attempt, firstTurnUntil)
+				if delay == 0 || readretry.Wait(ctx, delay) != nil {
 					break
 				}
 				v, err = rpc(ctx, w.s.api, w.target, w.provider, w.session, "transcript", options)
@@ -187,10 +177,20 @@ func (w *sessionStream) startSnapshot() {
 	}()
 }
 
-func codexFirstTurnPending(err error) bool {
-	message := err.Error()
-	return strings.Contains(message, "thread/turns/list is unavailable before first user message") ||
-		strings.Contains(message, "includeTurns is unavailable before first user message")
+func firstTurnPending(err error) bool { return control.ErrorCode(err) == provider.FirstTurnPending }
+
+func openingRetry(err error, attempt int, firstTurnUntil time.Time) time.Duration {
+	delays := [...]time.Duration{250 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
+	remaining := time.Until(firstTurnUntil)
+	beforeFirstMessage := firstTurnPending(err)
+	// The same native error on an established thread is a genuine read failure.
+	if remaining > 0 && (beforeFirstMessage || control.ErrorCode(err) == provider.TurnListUnavailable) {
+		return min(remaining, delays[min(attempt, len(delays)-1)])
+	}
+	if attempt < 2 && (beforeFirstMessage || remaining > 0 && control.ErrorCode(err) == provider.MetadataPending) {
+		return delays[attempt]
+	}
+	return 0
 }
 
 func (w *sessionStream) applySnapshotPreview(epoch string, partial Object, verifyingPage, coldStore bool) {
@@ -241,6 +241,9 @@ func (w *sessionStream) finishSnapshot(started time.Time, epoch string, t Object
 		return
 	}
 	w.verified = true
+	if len(objects(t["turns"])) > 0 {
+		delete(w.s.firstCodexTurns, w.key)
+	}
 	// History is readable even if the live subscription has not joined yet.
 	// Its event boundary can establish the initial baseline independently.
 	if w.epoch == "" {

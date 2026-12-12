@@ -143,6 +143,7 @@ func NewWithDB(db *gorm.DB, origins []string) (*Server, error) {
 	s.Network.ServiceID = s.ServiceID
 	s.Network.GrantPublicKey = base64.RawURLEncoding.EncodeToString(public)
 	s.Network.Deployment = "self-hosted"
+	s.relay.Plan = s.routePlan
 	s.relay.Grant = func(host, client, role string) string {
 		now := time.Now().Unix()
 		ticket, _ := access.Sign(private, access.Grant{Audience: access.Audience, Namespace: s.ServiceID, HostID: host, DeviceID: client, Role: role, Scopes: []string{"connect", "relay"}, IssuedAt: now, ExpiresAt: now + 180, ID: relay.ID()})
@@ -266,6 +267,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			policy.TCPSTUN = []string{strings.TrimPrefix(connectivity.STUNURL(r.Host, s.TCPSTUNPort), "stun:")}
 		}
 		s.ConfiguredSTUN.AppendSTUN(&policy)
+		policy.Version = policy.Revision()
 		writeJSON(w, 200, struct {
 			connectivity.Policy
 			Protocol        int      `json:"protocol"`
@@ -388,13 +390,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if id == in.Host {
 			role = "host"
 		}
-		ticket, err := access.Sign(s.signer, access.Grant{Audience: access.Audience, Namespace: s.ServiceID, HostID: in.Host, DeviceID: id, Role: role, Scopes: []string{"connect", "offline"}, IssuedAt: now, ID: relay.ID()})
-		if err != nil {
+		plan := s.routePlan(in.Host, id, role, r.Host)
+		if plan == nil {
 			apiError(w, "signing unavailable", 503)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		write(relay.Routes{Grant: ticket, Node: s.relay.Enroll(s.ServiceID, in.Host, id, role, r.Host, s.nativeKey)})
+		write(plan)
 	case "/p2p/v3/devices/profile", "/p2p/v3/host/directory":
 		directory := r.URL.Path == "/p2p/v3/host/directory"
 		if directory && !me.Host {
@@ -557,6 +559,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Authenticate resolves a device credential without exposing its stored token hash.
+func (s *Server) routePlan(host, device, role, authority string) *relay.Routes {
+	ticket, err := access.Sign(s.signer, access.Grant{Audience: access.Audience, Namespace: s.ServiceID, HostID: host, DeviceID: device, Role: role, Scopes: []string{"connect", "offline"}, IssuedAt: time.Now().Unix(), ID: relay.ID()})
+	if err != nil {
+		return nil
+	}
+	plan := &relay.Routes{Grant: ticket}
+	if nodes := s.relay.Enroll(s.ServiceID, host, device, role, authority, s.nativeKey); len(nodes) > 0 {
+		plan.Node, plan.Alternates = nodes[0], nodes[1:]
+	}
+	return plan
+}
+
 func (s *Server) Authenticate(token string) (Device, bool) {
 	id := s.identity(token)
 	var d Device

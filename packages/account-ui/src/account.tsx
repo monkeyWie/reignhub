@@ -1,4 +1,5 @@
 "use client";
+import { BrandMark } from "./brand-mark";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "./ui";
 import { EmailSignIn } from "./email-sign-in";
@@ -168,7 +169,7 @@ export function AccountPage({
     <main className="account-page">
       <nav>
         <a className="brand" href="/">
-          ♜ ReignHub
+          <BrandMark /> ReignHub
         </a>
         <a href="/web">返回控制台 ↗</a>
       </nav>
@@ -488,7 +489,7 @@ export function AdminPage() {
     <main className="account-page">
       <nav>
         <a className="brand" href="/">
-          ♜ ReignHub
+          <BrandMark /> ReignHub
         </a>
         <a href="/account">返回账号</a>
       </nav>

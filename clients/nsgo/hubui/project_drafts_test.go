@@ -3,6 +3,7 @@ package hubui
 import (
 	"context"
 	"errors"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"strings"
@@ -17,6 +18,7 @@ type firstMessageFixture struct {
 }
 
 const firstMetadataError = "failed to read thread: thread-store internal error: failed to read session metadata"
+const unsupportedTurnList = "list_turns is not supported yet (RPC -32601)"
 
 type firstCodexHistoryAPI struct {
 	*projectCreationAPI
@@ -53,7 +55,14 @@ func (f *firstCodexHistoryAPI) Call(ctx context.Context, method string, p Object
 			}
 		case "transcript":
 			if f.reads.Add(1) <= f.missingReads {
-				return nil, errors.New(f.historyError)
+				code := provider.FirstTurnPending
+				switch f.historyError {
+				case unsupportedTurnList:
+					code = provider.TurnListUnavailable
+				case firstMetadataError:
+					code = provider.MetadataPending
+				}
+				return nil, &provider.Failure{Code: code, Cause: errors.New(f.historyError)}
 			}
 			return Object{"streamEpoch": "host", "streamCursor": 1, "turns": []Object{{"id": "first", "status": "completed", "items": []Object{{"id": "prompt", "role": "user", "text": "first prompt"}}}}}, nil
 		}
@@ -62,16 +71,20 @@ func (f *firstCodexHistoryAPI) Call(ctx context.Context, method string, p Object
 }
 
 func TestNewCodexSessionFirstMessageHistory(t *testing.T) {
-	for _, mode := range []string{"acknowledged", "live-before-ack", "turn-list-pending", "send-rejected", "persistent-error"} {
+	for _, mode := range []string{"acknowledged", "live-before-ack", "turn-list-pending", "unsupported-then-ready", "send-rejected", "persistent-error"} {
 		t.Run(mode, func(t *testing.T) {
 			f := &firstCodexHistoryAPI{projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 2)}, ack: make(chan struct{}), turn: make(chan struct{}, 1), missingReads: 1}
 			f.historyError = firstMetadataError
+			if mode == "unsupported-then-ready" {
+				f.historyError = unsupportedTurnList
+				f.missingReads = 3
+			}
 			if mode == "send-rejected" {
 				f.sendError = errors.New("Agent 尚未就绪: 正在连接")
 			}
 			if mode == "turn-list-pending" || mode == "send-rejected" {
 				f.historyError = "thread created is not materialized yet; thread/turns/list is unavailable before first user message (RPC -32600)"
-				f.missingReads = 4
+				f.missingReads = 3
 			}
 			if mode == "persistent-error" {
 				f.missingReads = 10
@@ -104,7 +117,7 @@ func TestNewCodexSessionFirstMessageHistory(t *testing.T) {
 				close(f.ack)
 			}
 			if mode == "send-rejected" {
-				app.WaitUntil(4*time.Second, func() bool { return s.stream.historyError != nil && !s.stream.snapshotInFlight })
+				app.WaitUntil(time.Second, func() bool { return s.pendingSend() == "" && f.reads.Load() > 0 })
 				local := s.outgoing[s.key()]
 				if len(local) != 1 || local[0].Status != "failed" || app.Exists("id:transcript-placeholder") || app.Exists("text:正在等待 Codex 同步首轮消息…") {
 					t.Fatal("failed first send was obscured by history feedback")
@@ -117,16 +130,18 @@ func TestNewCodexSessionFirstMessageHistory(t *testing.T) {
 				}
 			} else {
 				wantReads := int32(2)
-				if mode == "turn-list-pending" {
-					app.WaitFor("text:正在等待 Codex 同步首轮消息…", 4*time.Second)
-					if f.reads.Load() != 3 || app.Exists("text:消息加载失败："+f.historyError) {
-						t.Fatal("unmaterialized turns did not get a bounded history retry")
+				if mode == "unsupported-then-ready" || mode == "turn-list-pending" {
+					app.WaitUntil(2*time.Second, func() bool { return f.reads.Load() >= 2 || app.Exists("id:retry-transcript") })
+					app.Find("text:正在等待 Codex 同步首轮消息…")
+					if app.Exists("id:retry-transcript") || app.Exists("text:消息加载失败："+f.historyError) {
+						t.Fatal("temporary turn-list error exposed as a failed history load")
 					}
-					app.Press("id:retry-transcript")
-					wantReads = 5
+					wantReads = 4
 				}
-				app.WaitUntil(3*time.Second, func() bool { return s.stream.verified && len(s.outgoing[s.key()]) == 0 })
-				if f.reads.Load() != wantReads || len(s.messageRows) != 1 || s.messageRows[0].Text != "first prompt" || s.stream.historyError != nil {
+				app.WaitUntil(5*time.Second, func() bool {
+					return s.stream.verified && len(s.outgoing[s.key()]) == 0 && !app.Exists("id:transcript-placeholder")
+				})
+				if f.reads.Load() != wantReads || len(s.messageRows) != 1 || s.messageRows[0].Text != "first prompt" || s.stream.historyError != nil || app.Exists("id:transcript-placeholder") {
 					t.Fatal("first history did not reconcile a single user message", f.reads.Load(), s.messageRows)
 				}
 				if mode == "live-before-ack" {
@@ -136,6 +151,37 @@ func TestNewCodexSessionFirstMessageHistory(t *testing.T) {
 			app.WaitUntil(time.Second, func() bool { return s.pendingSend() == "" })
 			if f.sends.Load() != 1 || len(f.writes) != 0 {
 				t.Fatal("history recovery repeated creation or submission")
+			}
+		})
+	}
+}
+
+func TestCodexUnsupportedTurnListAfterFirstSendWindow(t *testing.T) {
+	for _, mode := range []string{"established", "reopened-during-first-send-window"} {
+		t.Run(mode, func(t *testing.T) {
+			f := &firstCodexHistoryAPI{
+				projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}},
+				historyError:       unsupportedTurnList, missingReads: 100,
+			}
+			var s *State
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
+				s = workspaceLayoutFixture(cx)
+				s.api = f
+				return s.workspaceView(cx)
+			}, nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+			app.Post(func() {
+				if mode == "reopened-during-first-send-window" {
+					s.firstCodexTurns = map[string]time.Time{"remote|codex-app|created": time.Now().Add(500 * time.Millisecond)}
+				}
+				s.selectSession(Object{"deviceId": "remote", "providerId": "codex-app", "id": "created"})
+			})
+			if mode == "reopened-during-first-send-window" {
+				app.WaitFor("text:正在等待 Codex 同步首轮消息…", time.Second)
+			}
+			app.WaitFor("text:消息加载失败："+unsupportedTurnList, 2*time.Second)
+			app.Find("id:retry-transcript")
+			if mode == "established" && f.reads.Load() != 1 || f.sends.Load() != 0 {
+				t.Fatal("opening history retried an established turn list or submitted a message")
 			}
 		})
 	}

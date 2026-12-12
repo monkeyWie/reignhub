@@ -47,7 +47,7 @@ func (r loadingRing) Render(cx *core.Scope) core.Node {
 	// neutral ink and the shared native rotation binding.
 	return base.Progress{TestID: r.id, Label: r.label, Indeterminate: func() bool { return true },
 		TrackStyle: core.Style{Display: core.DisplayNone},
-		Style:      core.Style{Width: core.Pt(r.size), Height: core.Pt(r.size), FlexShrink: 0, Animated: &core.AnimatedStyle{Rotate: r.motion.rotation}},
+		Style:      core.Style{Width: core.Pt(r.size), Height: core.Pt(r.size), FlexShrink: core.Shrink(0), Animated: &core.AnimatedStyle{Rotate: r.motion.rotation}},
 		Children: []core.Node{core.Canvas{Style: core.Style{FlexGrow: 1}, Draw: func(d *core.Drawing, size core.Size) {
 			diameter := float32(min(size.Width, size.Height))
 			if diameter <= 0 {

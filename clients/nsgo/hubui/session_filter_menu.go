@@ -25,7 +25,7 @@ func sessionFilterChoice(cx *core.Scope, id string, title func() string, leading
 	accessibleTitle := title
 	if len(detail) > 0 {
 		description := detail[0]
-		caption = core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{text, core.Show{When: func() bool { return description() != "" }, Then: func(cx *core.Scope) core.Node { return singleLine(cx, description, 12, true) }}}}
+		caption = core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{text, core.Show{When: func() bool { return description() != "" }, Then: func(cx *core.Scope) core.Node { return singleLine(cx, description, 12, true) }}}}
 		accessibleTitle = func() string {
 			if d := description(); d != "" {
 				return title() + " · " + d
@@ -39,7 +39,7 @@ func sessionFilterChoice(cx *core.Scope, id string, title func() string, leading
 	}
 	return base.MenuItem{TestID: id, LabelFunc: accessibleTitle, Checked: checked, OnSelect: selectOption, NoCloseOnSelect: true,
 		Style: sessionFilterMenuRow(cx), StyleFunc: func() core.Style { return pressStyle(cx) },
-		Children: append(children, caption, core.Icon{SVG: lucide.Check(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), FlexShrink: 0}, StyleFunc: func() core.Style {
+		Children: append(children, caption, core.Icon{SVG: lucide.Check(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style {
 			return core.Style{Color: palette(cx).accent, Opacity: core.Alpha(choose(checked(), float32(1), float32(0)))}
 		}})}
 }
@@ -166,6 +166,7 @@ func (s *State) filterMenu(cx *core.Scope, section string, f filterMenuModel, op
 						groups = append(groups, choice)
 					}
 					children = append(children, ui.MenuSeparator{}, sessionFilterSubmenu(cx, "session-grouping", l.SessionListView(), lucide.List, nil, groups))
+					children = append(children, sessionFilterChoice(cx, "compact-sessions", l.CompactSessions, nil, func() bool { s.read(); return s.compactSessions }, func() { s.compactSessions = !s.compactSessions; s.saveSidebarPreferences() }))
 					var orders []core.Node
 					for _, o := range []struct {
 						key   projectSortOrder

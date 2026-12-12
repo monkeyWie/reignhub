@@ -42,7 +42,7 @@ func bottomSheet(cx *core.Scope, sheet base.Sheet) base.Sheet {
 }
 
 func sheetSwipeHandle(cx *core.Scope, id string, close func()) core.View {
-	return core.View{TestID: id, Style: core.Style{Height: core.Pt(20), FlexShrink: 0, JustifyContent: core.JustifyCenter},
+	return core.View{TestID: id, Style: core.Style{Height: core.Pt(20), FlexShrink: core.Shrink(0), JustifyContent: core.JustifyCenter},
 		Children: []core.Node{sheetHandle(cx)}, PanActivation: core.PanActivation{ActiveOffsetY: 8, FailOffsetX: 12},
 		OnPan: func(e core.PanEvent) {
 			if e.Phase == core.GestureEnded && e.Translation.Y > 40 {
@@ -52,7 +52,7 @@ func sheetSwipeHandle(cx *core.Scope, id string, close func()) core.View {
 }
 
 func sheetHandle(cx *core.Scope) core.Node {
-	return core.View{Style: core.Style{AlignSelf: core.AlignCenter, FlexShrink: 0, Width: core.Pt(32), Height: core.Pt(4), CornerRadius: 2}, StyleFunc: func() core.Style {
+	return core.View{Style: core.Style{AlignSelf: core.AlignCenter, FlexShrink: core.Shrink(0), Width: core.Pt(32), Height: core.Pt(4), CornerRadius: 2}, StyleFunc: func() core.Style {
 		return core.Style{Background: palette(cx).mutedText.Faded(.35)}
 	}}
 }

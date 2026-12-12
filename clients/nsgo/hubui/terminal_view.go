@@ -15,6 +15,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
 	model "github.com/monkeyWie/reignhub/internal/terminal"
+	"github.com/monkeyWie/reignhub/internal/webpreview"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
@@ -81,8 +82,15 @@ func (s *State) toggleTerminal() {
 		s.composerRef.Focus()
 	}
 }
-func (s *State) terminalMenuItem(cx *core.Scope) core.Node {
-	return compactActionRow(cx, "terminal-toggle", locales.For(cx).Terminal(), lucide.SquareTerminal, s.toggleTerminal, func() bool { return !s.canToggleTerminal() })
+func (s *State) terminalMenuItem(cx *core.Scope) *conversationMenuAction {
+	return &conversationMenuAction{id: "terminal-toggle", title: locales.For(cx).Terminal(), icon: lucide.SquareTerminal, selectAction: s.toggleTerminal, disabled: func() bool { return !s.canToggleTerminal() }, count: func() int {
+		s.read()
+		p := s.terminalPanels[s.key()]
+		if p == nil || !p.visible && (p.active == nil || p.active.route.target == "") {
+			return 0
+		}
+		return len(p.tabs)
+	}}
 }
 func (s *State) terminalButton(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -138,7 +146,7 @@ func (s *State) withTerminal(cx *core.Scope, chat core.Node) core.Node {
 			},
 		}
 		return core.Group{handle, core.View{StyleFunc: func() core.Style {
-			return core.Style{Height: core.Pt(panelHeight()), FlexShrink: 0, MinWidth: core.Pt(0)}
+			return core.Style{Height: core.Pt(panelHeight()), FlexShrink: core.Shrink(0), MinWidth: core.Pt(0)}
 		}, Children: []core.Node{s.terminalPane(cx, p)}}}
 	}}}}
 }
@@ -455,47 +463,84 @@ func (s *State) terminalContent(cx *core.Scope, p *terminalPanel, tab *terminalT
 		tab.revision++
 		s.changed()
 	}
+	hasProblem := func() bool {
+		s.read()
+		return !tab.closing && (problem.Get() != "" || exited.Get())
+	}
 	return core.View{Style: fill, Children: []core.Node{
-		core.Show{When: busy.Get, Then: func(cx *core.Scope) core.Node {
-			return s.loadingRing("terminal-connecting", locales.For(cx).TerminalConnecting(), 12)
-		}},
 		core.Show{When: func() bool {
 			s.read()
-			return !tab.closing && (problem.Get() != "" || exited.Get())
+			return busy.Get() || hasProblem() || tab.closeError != ""
 		}, Then: func(cx *core.Scope) core.Node {
 			status := dynamicText(cx, func() string {
+				s.read()
+				if tab.closeError != "" {
+					return tab.closeError
+				}
 				if err := problem.Get(); err != "" {
 					return err
 				}
 				return locales.For(cx).TerminalExited()
 			}, 11, true)
-			reconnect := core.Dynamic(func(cx *core.Scope) core.Node {
-				title := locales.For(cx).ReconnectTerminal()
-				if exited.Get() || missing.Get() {
-					title = locales.For(cx).ReopenTerminal()
+			status.Role = core.RoleStatus
+			status.Style.FlexShrink, status.Style.MinWidth = core.Shrink(1), core.Pt(0)
+			status.Style.TextAlign, status.Style.WhiteSpace = core.TextAlignCenter, core.WhiteSpaceNormal
+			return core.View{Style: core.Style{
+				Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.Symmetric(2, 12), Gap: 6,
+			}, StyleFunc: func() core.Style {
+				if live.Get() == nil {
+					return fill
 				}
-				v := contextualIconButton(cx, "terminal-reconnect", title, lucide.RefreshCw, retry)
-				v.Disabled = func() bool { s.read(); return tab.closing || busy.Get() }
-				return v
-			})
-			return core.View{TestID: "terminal-error", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(2, 12), Gap: 6}, Children: []core.Node{
-				core.Show{When: func() bool { s.read(); return tab.closeError == "" }, Then: func(*core.Scope) core.Node { return status }}, reconnect,
+				return core.Style{} // Keep the final shell output readable below the status.
+			}, Children: []core.Node{
+				core.Show{When: busy.Get, Then: func(cx *core.Scope) core.Node {
+					return s.loadingRing("terminal-connecting", locales.For(cx).TerminalConnecting(), 12)
+				}},
+				core.Show{When: func() bool { s.read(); return hasProblem() || tab.closeError != "" }, Then: func(*core.Scope) core.Node {
+					status.TestID = "terminal-error"
+					return status
+				}},
+				core.Show{When: hasProblem, Then: func(cx *core.Scope) core.Node {
+					return core.Dynamic(func(cx *core.Scope) core.Node {
+						title := locales.For(cx).ReconnectTerminal()
+						if exited.Get() || missing.Get() {
+							title = locales.For(cx).ReopenTerminal()
+						}
+						v := contextualIconButton(cx, "terminal-reconnect", title, lucide.RefreshCw, retry)
+						if ui.Touch(cx) {
+							v.Style.Width, v.Style.Height, v.Style.Padding = core.Pt(44), core.Pt(44), core.All(12)
+						}
+						v.Disabled = func() bool { s.read(); return tab.closing || busy.Get() }
+						return v
+					})
+				}},
 			}}
 		}},
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			t := live.Get()
 			if t == nil {
-				return core.View{Style: fill}
+				return nil
 			}
 			ref := &terminal.Ref{}
 			light, dark := terminal.LightTheme(), terminal.DarkTheme()
 			light.Background, light.Foreground = core.RGB(lightColors.page), core.RGB(lightColors.text)
 			dark.Background, dark.Foreground = core.RGB(darkColors.page), core.RGB(darkColors.text)
-			view := reservedTerminalView{View: terminal.View{Terminal: t, Ref: ref, TestID: "conversation-terminal", Label: locales.For(cx).Terminal(), AutoFocus: true, RightClickAction: terminal.RightClickIgnore, Theme: light, DarkTheme: dark, Style: fill}, toggle: s.toggleTerminal}
+			view := reservedTerminalView{View: terminal.View{Terminal: t, Ref: ref, OnOpenLink: func(link terminal.Link) bool {
+				u, err := webpreview.Parse(link.URL)
+				if err != nil {
+					return false
+				}
+				s.openService(tab.route.target, u, "", locales.For(cx).Terminal())
+				return true
+			}, TestID: "conversation-terminal", Label: locales.For(cx).Terminal(), AutoFocus: true, RightClickAction: terminal.RightClickIgnore, Theme: light, DarkTheme: dark, Style: fill}, toggle: s.toggleTerminal}
+			noMarks := func() bool { return len(t.CommandMarks()) == 0 }
 			return ui.ContextMenu{TestID: "terminal-menu", Style: fill, Trigger: view, Children: []core.Node{
 				ui.MenuItem{Text: locales.For(cx).Copy(), Icon: lucide.Copy, Disabled: func() bool { return !ref.Selected() }, OnSelect: ref.Copy},
 				ui.MenuItem{Text: locales.For(cx).TerminalPaste(), Icon: lucide.ClipboardPaste, OnSelect: ref.Paste},
 				ui.MenuItem{Text: locales.For(cx).SelectAll(), OnSelect: ref.SelectAll},
+				ui.MenuSeparator{},
+				ui.MenuItem{TestID: "terminal-previous-command", Text: locales.For(cx).TerminalPreviousCommand(), Icon: lucide.ChevronUp, Disabled: noMarks, OnSelect: func() { ref.Perform(terminal.PreviousCommandMark, 0) }},
+				ui.MenuItem{TestID: "terminal-next-command", Text: locales.For(cx).TerminalNextCommand(), Icon: lucide.ChevronDown, Disabled: noMarks, OnSelect: func() { ref.Perform(terminal.NextCommandMark, 0) }},
 			}}
 		}),
 	}}
@@ -519,9 +564,7 @@ func retryTerminalConnection(err error) bool {
 	return true
 }
 
-// NSGo binds every Ctrl character in scoped Show branches on focus and
-// after IME composition. Register the workspace and Mac editing shortcuts
-// in the same focused, non-composing scope as the terminal's key encoder.
+// Pass only application shortcuts through the terminal's native key encoder.
 type reservedTerminalView struct {
 	terminal.View
 	toggle func()
@@ -529,13 +572,17 @@ type reservedTerminalView struct {
 
 func (v reservedTerminalView) Render(cx *core.Scope) core.Node {
 	view := v.View
+	view.Keybinds = append(view.Keybinds, terminal.Keybind{Key: "mod+shift+up", Action: terminal.PreviousCommandMark}, terminal.Keybind{Key: "mod+shift+down", Action: terminal.NextCommandMark})
+	view.PassKeys = []string{"ctrl+`"}
+	if cx.Env().Desktop() && cx.Env().AppleKeys() {
+		view.PassKeys = append(view.PassKeys, "alt+left", "alt+right")
+	}
 	if !cx.Env().Desktop() {
 		view = uiterminal.View(view).Render(cx).(terminal.View)
 	}
 	root := view.Render(cx).(core.View)
 	if !cx.Env().Desktop() {
-		// The conversation already sizes the panel above the IME. NSGo
-		// 0.4.0 measures overlap again from the terminal's last page
+		// The conversation already sizes the panel above the IME. The default terminal measures overlap again from the terminal's last page
 		// position, which can predate the split moving up. Let its grid
 		// and accessory keys fill the space the conversation allocated.
 		gridAndKeys := root.Children[0].(core.View)
@@ -543,23 +590,19 @@ func (v reservedTerminalView) Render(cx *core.Scope) core.Node {
 		gridAndKeys.Style = core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0)}
 		root.Children[0] = gridAndKeys
 	}
-	for i, node := range root.Children {
-		if show, ok := node.(core.Show); ok && show.Then != nil {
-			then := show.Then
-			show.Then = func(cx *core.Scope) core.Node {
-				n := then(cx)
-				cx.OnKeyWith("ctrl+`", core.KeyOptions{When: core.KeyAlways}, v.toggle)
-				if cx.Env().Desktop() && cx.Env().AppleKeys() {
-					// Terminal.app sends Meta-b/f for Option-arrows. The default
-					// modified cursor sequences are unbound in stock zsh.
-					opts := core.KeyOptions{When: core.KeyAlways, Repeat: true}
-					cx.OnKeyWith("alt+left", opts, func() { v.Terminal.Send([]byte("\x1bb")) })
-					cx.OnKeyWith("alt+right", opts, func() { v.Terminal.Send([]byte("\x1bf")) })
-				}
-				return n
-			}
-			root.Children[i] = show
-		}
+	if !cx.Env().Desktop() {
+		return root
 	}
-	return root
+	// Scope the two application actions to the mounted terminal. NSGo encodes
+	// the shell input in its live key mode, including after a new IME session.
+	focus := &core.Ref{}
+	opts := core.KeyOptions{When: core.KeyAlways, FocusWithin: focus}
+	cx.OnKeyWith("ctrl+`", opts, v.toggle)
+	if cx.Env().AppleKeys() {
+		// Match Terminal.app's word motion without changing other Option text.
+		opts.Repeat = true
+		cx.OnKeyWith("alt+left", opts, func() { v.Terminal.SendKey("alt+b") })
+		cx.OnKeyWith("alt+right", opts, func() { v.Terminal.SendKey("alt+f") })
+	}
+	return core.View{Ref: focus, Style: fill, Children: []core.Node{root}}
 }

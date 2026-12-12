@@ -81,3 +81,25 @@ func TestRemoteSessionForkWritesOnlyToNewThread(t *testing.T) {
 		t.Fatalf("forks %d sends %d receipts %d: %s", forks.Load(), sends.Load(), receipts, send.Error)
 	}
 }
+
+func TestRemoteSessionRenameCallsNativeThreadOnce(t *testing.T) {
+	p := New(config.Config{DataDir: t.TempDir()}, "", events.New())
+	var writes atomic.Int32
+	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
+		var args struct{ ThreadID, Name string }
+		if json.Unmarshal(m.Params, &args) != nil || m.Method != "thread/name/set" || args.ThreadID != "chosen" || args.Name != "新名称" {
+			t.Error("unexpected thread rename", m.Method, args)
+		}
+		writes.Add(1)
+		return map[string]any{}, nil
+	})
+	d := control.Dispatcher{Providers: map[string]provider.Provider{"codex-app": p}, Execute: func(_ control.Request, run func() control.Response) control.Response { return run() }}
+	req := control.Request{ID: "rename", Method: "session.rename", Provider: "codex-app", Session: "chosen", Text: "  新名称  "}
+	if r := d.HandleRemote(t.Context(), req); r.Error != "" {
+		t.Fatal(r.Error)
+	}
+	req.Text = "a\nb"
+	if r := d.HandleRemote(t.Context(), req); r.Error == "" || writes.Load() != 1 {
+		t.Fatal("invalid title reached native Agent", r)
+	}
+}

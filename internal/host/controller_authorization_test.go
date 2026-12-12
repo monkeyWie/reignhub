@@ -9,7 +9,6 @@ import (
 
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
-	"github.com/monkeyWie/reignhub/internal/deviceservice"
 	"github.com/monkeyWie/reignhub/pkg/appdb"
 )
 
@@ -32,10 +31,10 @@ func TestControllerApprovalOrderAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now()
-	request := deviceservice.Pair{ID: "new", Client: "c", Name: controller.Name, Public: controller.Public, Expires: at.Add(time.Minute).Unix()}
+	request := device.Pairing{ID: "new", Client: "c", Name: controller.Name, Public: controller.Public, Expires: at.Add(time.Minute).Unix()}
 	m := &Manager{
 		path:    appdb.Path(t.TempDir()),
-		pending: map[string]deviceservice.Pair{request.ID: request},
+		pending: map[string]device.Pairing{request.ID: request},
 		intents: map[string]Intent{request.ID: {}},
 		state: saved{Identity: identity, Grants: map[string]Grant{
 			"a": {Client: "a", Name: "Legacy grant"},

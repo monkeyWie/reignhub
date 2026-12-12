@@ -1,7 +1,6 @@
 package hubui
 
 import (
-	"fmt"
 	"slices"
 	"time"
 
@@ -26,18 +25,17 @@ func (s *State) downloadTarget(cx *core.Scope) *core.Ref {
 func (s *State) downloadButton(cx *core.Scope) core.Node {
 	ref := s.downloadTarget(cx)
 	title := locales.For(cx).Downloads()
-	content := row(core.Icon{SVG: lucide.Download(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: 0}}, core.Show{When: func() bool { return s.downloads.count.Get() > 0 }, Then: func(cx *core.Scope) core.Node {
-		return core.Text{ContentFunc: func() string { return fmt.Sprint(s.downloads.count.Get()) }, Style: core.Style{FontSize: 11, LineHeight: 16.5}}
-	}})
+	count := s.downloads.count.Get
+	content := countedToolbarIcon(cx, "downloads", core.Icon{SVG: lucide.Download(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}, count)
 	if ui.Touch(cx) {
 		v := button(cx, "downloads", "", nil, "ghost", func() { s.dialog.Set("downloads") }).(core.View)
-		v.Ref, v.Label, v.Children = ref, title, []core.Node{content}
+		v.Ref, v.LabelFunc, v.Children = ref, countedLabel(title, count), []core.Node{content}
 		v.Style.MinWidth, v.Style.MinHeight, v.Style.Padding = core.Pt(44), core.Pt(44), core.All(6)
 		return v
 	}
 	const inset core.Points = 13 // Popup padding and border on each side.
 	width := func() core.Points { return min(350, cx.Env().Window().Width-20) }
-	trigger := base.Popover{TestID: "downloads", Label: title, Placement: core.PlaceBottom, Align: core.AlignEnd, Offset: 6, Margin: 8,
+	trigger := base.Popover{TestID: "downloads", LabelFunc: countedLabel(title, count), Placement: core.PlaceBottom, Align: core.AlignEnd, Offset: 6, Margin: 8,
 		Style: core.Style{MinWidth: core.Pt(32), Height: core.Pt(32), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 7}, StyleFunc: func() core.Style { return contextualIconStyle(cx) },
 		Tooltip:    tooltipCard(cx, label(cx, title, 12, false)),
 		Trigger:    content,
@@ -48,7 +46,7 @@ func (s *State) downloadButton(cx *core.Scope) core.Node {
 		},
 		Children: []core.Node{label(cx, "下载", 14, false), s.downloadList(cx, func() core.Length { return core.Pt(width() - 2*inset) })},
 	}
-	return core.View{Ref: ref, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{FlexShrink: 0}, Children: []core.Node{trigger}}
+	return core.View{Ref: ref, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{FlexShrink: core.Shrink(0)}, Children: []core.Node{trigger}}
 }
 
 func (s *State) downloadSheet(cx *core.Scope, close func()) core.Node {
@@ -130,7 +128,7 @@ func (s *State) downloadRow(cx *core.Scope, task *attachmentDownload) core.Node 
 	remove.StyleFunc = func() core.Style { st := removeStyle(); st.Disabled = &core.Style{Opacity: core.Alpha(.35)}; return st }
 	return core.View{TestID: "download-row", Style: core.Style{Width: core.Pct(100), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(58), Padding: core.Symmetric(7, 0)},
 		Children: []core.Node{attachmentFileIcon(cx, task.name, 20), info,
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: 0}, Children: []core.Node{resume, open, remove}},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.Shrink(0)}, Children: []core.Node{resume, open, remove}},
 		}}
 }
 
@@ -181,7 +179,7 @@ func (s *State) downloadFlights(cx *core.Scope) core.Node {
 		anim := core.AnimatedStyle{TranslateX: interp(dx*.34, dx), TranslateY: interp(dy*.76, dy),
 			Scale:   core.Interpolate(value, core.Interpolation{Input: []float64{0, .45, 1}, Output: []float64{1, .86, .14}}),
 			Opacity: core.Interpolate(value, core.Interpolation{Input: []float64{0, .78, 1}, Output: []float64{1, 1, 0}})}
-		cx.StartAnimation(core.Timing(value, 1, core.TimingConfig{Duration: 460 * time.Millisecond, Easing: core.BezierEasing(core.EaseInOut)}), func(bool) {
+		cx.StartAnimation(core.Timing(value, 1, core.TimingConfig{Duration: 640 * time.Millisecond, Easing: core.BezierEasing(core.EaseInOut)}), func(bool) {
 			s.downloads.flights.Update(func(list []*downloadFlight) []*downloadFlight {
 				return slices.DeleteFunc(slices.Clone(list), func(it *downloadFlight) bool { return it == f })
 			})

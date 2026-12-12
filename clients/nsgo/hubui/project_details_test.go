@@ -28,7 +28,7 @@ func TestProjectDetailsCountsDirectoriesAndScope(t *testing.T) {
 			return directoryRow{}
 		}
 		preview := core.NewSignal(cx, false)
-		tip := tooltipCard(cx, s.groupInfo(cx, item, true))
+		tip := tooltipCard(cx, s.groupInfo(cx, item))
 		tip.Open = preview.Get
 		trigger := button(cx, "preview-project", "ReignHub", nil, "ghost", func() { preview.Set(true) }).(core.View)
 		trigger.Tooltip = tip

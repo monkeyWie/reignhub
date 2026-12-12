@@ -136,14 +136,15 @@ func (s *State) inlineVisualization(cx *core.Scope, get func() Message, path, ti
 						return actionSpinner(cx, "visualization-loading", msg.PreviewLoading(), false, 16)
 					}
 					open := func() { s.displayPreview(servicePreview{visual: v}) }
+					ref := &core.Ref{}
 					header := row(glyph(cx, lucide.PanelsTopLeft, 14), singleLine(cx, func() string { return title }, 12, true), spacer(),
-						v.layoutControl(cx, "switch-visualization-layout"), visualAction(cx, "expand-visualization", msg.ExpandVisualization(), lucide.Maximize2, open))
+						v.layoutControl(cx, "switch-visualization-layout"), s.previewSnapshotButton(cx, "snapshot-visualization", ref, true, nil), visualAction(cx, "expand-visualization", msg.ExpandVisualization(), lucide.Maximize2, open))
 					return core.View{Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0), AlignSelf: core.AlignCenter, Gap: 4}, StyleFunc: func() core.Style {
 						if !v.desktop.Get() {
 							return core.Style{MaxWidth: core.Pt(360)}
 						}
 						return core.Style{}
-					}, Children: []core.Node{header, v.webView(cx, false, func(error) { failed.Set(true) })}}
+					}, Children: []core.Node{header, v.webView(cx, ref, false, func(error) { failed.Set(true) })}}
 				})
 			})
 		}),
@@ -177,15 +178,14 @@ func (v *visualizationPreview) layoutControl(cx *core.Scope, id string) core.Nod
 	})
 }
 
-func (v *visualizationPreview) webView(cx *core.Scope, expanded bool, onError func(error)) core.Node {
+func (v *visualizationPreview) webView(cx *core.Scope, ref *core.Ref, expanded bool, onError func(error)) core.Node {
 	return core.Func(func(cx *core.Scope) core.Node {
 		cx.ProvideAccess(visualAccess{})
-		var ref core.Ref
-		v.views[&ref] = true
-		cx.Cleanup(func() { delete(v.views, &ref) })
+		v.views[ref] = true
+		cx.Cleanup(func() { delete(v.views, ref) })
 		syncLayout := func() { ref.PostMessage(choose(v.desktop.Get(), "viewport:desktop", "viewport:phone")) }
 		cx.Effect(syncLayout)
-		return core.WebView{Ref: &ref, TestID: choose(expanded, "expanded-visualization-webview", "visualization-webview"), Label: v.title, Incognito: true, Source: core.WebHTML(v.page, ""),
+		return core.WebView{Ref: ref, TestID: choose(expanded, "expanded-visualization-webview", "visualization-webview"), Label: v.title, Incognito: true, Source: core.WebHTML(v.page, ""),
 			StyleFunc: func() core.Style {
 				if expanded {
 					return fill
@@ -205,7 +205,7 @@ func (v *visualizationPreview) webView(cx *core.Scope, expanded bool, onError fu
 				}
 				v.widgetState = state
 				for other := range v.views {
-					if other != &ref {
+					if other != ref {
 						other.PostMessage("restore:" + state)
 					}
 				}

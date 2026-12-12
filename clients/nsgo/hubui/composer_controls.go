@@ -145,8 +145,8 @@ func (s *State) composerChoice(control, value string) (choice Object, selected s
 	return nil, ""
 }
 
-func isFullAccess(agent, control, value string, choice Object) bool {
-	return str(choice, "permissionMode") == "full" || flag(choice, "fullAccess") || agent == "codex-app" && control == "permission" && value == "full"
+func isFullAccess(choice Object) bool {
+	return str(choice, "permissionMode") == "full" || flag(choice, "fullAccess")
 }
 
 func (s *State) applyComposerChoice(control, value string) {
@@ -164,7 +164,7 @@ func (s *State) applyComposerChoice(control, value string) {
 		return
 	}
 	agent := str(s.selected, "providerId")
-	if !isFullAccess(agent, control, value, choice) {
+	if !isFullAccess(choice) {
 		s.writeComposerChoice(control, value)
 		return
 	}
@@ -187,11 +187,7 @@ func (s *State) applyComposerChoice(control, value string) {
 }
 
 func (s *State) composerControlDuringTurn(control Object) bool {
-	if str(control, "kind") != "" {
-		return flag(control, "duringTurn")
-	}
-	// Older Codex hosts supported live permission changes before reporting this flag.
-	return flag(control, "duringTurn") || str(control, "id") == "permission" && str(s.selected, "providerId") == "codex-app"
+	return flag(control, "duringTurn")
 }
 
 func (s *State) canEditComposerControl(id string) bool {
@@ -292,10 +288,9 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 					} else if (id == "permission" || str(control, "kind") == "permission") && selected == "" {
 						title = locales.For(cx).PermissionUnsynced()
 					}
-					agent := str(s.selected, "providerId")
 					mode := str(control, "selectedPermission")
 					title = permissionLabel(locales.For(cx), mode, title)
-					fullSelected := mode == "full" || isFullAccess(agent, id, selected, nil)
+					fullSelected := mode == "full"
 					var options []chat.Option
 					fullIDs := map[string]bool{}
 					modes := map[string]string{}
@@ -303,7 +298,7 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 						option := chat.Option{ID: str(v, "id"), Label: str(v, "label"), Description: str(v, "description"), Group: str(control, "label")}
 						modes[option.ID] = str(v, "permissionMode")
 						option.Label = permissionLabel(locales.For(cx), modes[option.ID], option.Label)
-						if isFullAccess(agent, id, option.ID, v) {
+						if isFullAccess(v) {
 							fullIDs[option.ID] = true
 							option.Label = locales.For(cx).FullAccessLabel()
 						}

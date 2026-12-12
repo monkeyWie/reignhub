@@ -16,9 +16,11 @@ import (
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type draftState struct {
+	History                *switchHistory
 	Text, Model, ModelBase string
 	Uploads                []*Upload
 }
@@ -33,6 +35,8 @@ type State struct {
 	webPreview               servicePreview
 	mobilePreview            *core.Signal[*servicePreview]
 	previewFraction          *core.Signal[float32]
+	switchSelection          *modelBrowse
+	sessionMenuTarget        Object
 	projectDrafts            map[string]*projectDraft
 	composerControls         []Object
 	composerControlsRevision uint64
@@ -52,6 +56,7 @@ type State struct {
 	restoreSession           Object
 	pinnedRefs               map[string]*core.Ref
 	pinDrag                  *pinnedDrag
+	sessionSwipes            ui.SwipeActionsGroup
 
 	submittedDraft, submittedDraftSession                   string
 	directoryGeneration                                     uint64
@@ -60,6 +65,7 @@ type State struct {
 	clientName                                              string
 	drafts                                                  map[string]draftState
 	expanded                                                map[string]bool
+	homeModels                                              *core.Signal[*modelBrowse]
 	createProject                                           *directoryRow
 	cx                                                      *core.Scope
 	api                                                     API
@@ -98,7 +104,7 @@ type State struct {
 	manualRefresh                                           bool
 	actions                                                 map[string]bool
 	questionDrafts                                          map[string]map[string]questionDraft
-	draft                                                   *core.Signal[string]
+	draft, homeDraft                                        *core.Signal[string]
 	sessionWidth                                            *core.Signal[core.Points]
 	sidebarHidden                                           *core.Signal[bool]
 	workingExpanded                                         *core.Signal[bool]
@@ -114,9 +120,11 @@ type State struct {
 	loadingImages                                           map[string]bool
 	imageOrder                                              []string
 	imageBytes                                              int
+	linkLookup                                              imageLinkLookup
 	imageContext                                            context.Context
 	imageCancel                                             context.CancelFunc
 	preview                                                 []Object
+	textPreview                                             textFilePreview
 	previewIndex                                            *core.Signal[int]
 	watchCancel                                             context.CancelFunc
 	prompted                                                map[string]bool
@@ -126,6 +134,7 @@ type State struct {
 	presencePolling                                         bool
 	presenceGeneration                                      uint64
 	devicePresence                                          map[string]Object
+	onlineWaits                                             map[string]context.CancelFunc
 	directoryChecking                                       bool
 	directoryChecked                                        time.Time
 	directoryDelay                                          time.Duration
@@ -134,7 +143,7 @@ type State struct {
 	timeline                                                *messageScrollAnchor
 	loadingMotion                                           *loadingMotion
 	pendingSends                                            map[string]string
-	firstCodexTurns                                         map[string]bool
+	firstCodexTurns                                         map[string]time.Time // Zero until the first turn starts or submission settles, then the history retry deadline.
 	outgoing                                                map[string][]*outgoingMessage
 	outgoingRemoved                                         map[string]map[string]bool
 	streamKey, streamEpoch                                  string
@@ -145,6 +154,12 @@ type State struct {
 	projectSort                                             projectSortOrder
 	grouping                                                string
 	sessionSearch                                           string
+	compactSessions                                         bool
+	modelRequest                                            uint64
+	promptSearch                                            promptSearchState
+	promptTarget                                            *persistence.PromptHit
+	beforeSessionSearch                                     *directorySearchPosition
+	devicePairingVersion                                    uint64
 	filters                                                 sessionFilters
 	removedSessions                                         map[string]bool
 	removalTarget                                           Object
@@ -165,6 +180,7 @@ type State struct {
 	landmarksVersion                                        uint64
 	readingPages                                            []persistence.HistoryPage
 	cacheLoading, transcriptLoading, localPolling           bool
+	localRuntimeRevision                                    uint64
 	localProviderGeneration                                 uint64
 	catalogueVersion, sessionGeneration                     uint64
 	transcriptSyncing, snapshotScheduled                    bool
@@ -190,7 +206,7 @@ func newState(cx *core.Scope, api API) *State {
 	identified.setInfo(info)
 	api = identified
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &State{clientName: platformDeviceName(), drafts: map[string]draftState{}, expanded: map[string]bool{}, cx: cx, api: api, ctx: ctx, cancel: cancel, revision: core.NewSignal(cx, 0), width: core.NewSignal(cx, core.Points(1320)), dialog: core.NewSignal(cx, ""), draft: core.NewSignal(cx, ""), sessionWidth: core.NewSignal(cx, core.Points(300)), collapsed: map[string]bool{}, images: map[string][]byte{}, loadingImages: map[string]bool{}, previewIndex: core.NewSignal(cx, 0), prompted: map[string]bool{}, retrying: map[string]time.Time{}}
+	s := &State{clientName: platformDeviceName(), drafts: map[string]draftState{}, expanded: map[string]bool{}, cx: cx, api: api, ctx: ctx, cancel: cancel, revision: core.NewSignal(cx, 0), width: core.NewSignal(cx, core.Points(1320)), dialog: core.NewSignal(cx, ""), draft: core.NewSignal(cx, ""), homeDraft: core.NewSignal(cx, ""), homeModels: core.NewSignal[*modelBrowse](cx, nil), sessionWidth: core.NewSignal(cx, core.Points(300)), collapsed: map[string]bool{}, images: map[string][]byte{}, loadingImages: map[string]bool{}, previewIndex: core.NewSignal(cx, 0), prompted: map[string]bool{}, retrying: map[string]time.Time{}}
 	s.mobilePreview = core.NewSignal[*servicePreview](cx, nil)
 	s.previewFraction = core.NewSignal(cx, float32(0))
 	s.mobileClient = isMobile(cx) || info.Kind == "browser" && (info.Platform == "android" || info.Platform == "ios")
@@ -427,8 +443,29 @@ func visibleProviders(in []Object) []Object {
 			out = append(out, p)
 		}
 	}
-	return out
+	return availableAgentsFirst(out, agentAvailable)
 }
+
+// Stable partition preserves the catalogue order inside each availability group.
+func availableAgentsFirst(rows []Object, available func(Object) bool) []Object {
+	slices.SortStableFunc(rows, func(a, b Object) int {
+		return availabilityOrder(available(a), available(b))
+	})
+	return rows
+}
+
+func availabilityOrder(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if a {
+		return -1
+	}
+	return 1
+}
+
+func agentAvailable(p Object) bool { return p["enabled"] != false && providerReady(p) }
+
 func providerReady(p Object) bool {
 	return str(p, "state") == "ready" || str(p, "state") == "connected"
 }
@@ -446,7 +483,7 @@ func (s *State) key() string {
 }
 func (s *State) rememberDraft() {
 	if s.selected != nil && s.draftReady() {
-		s.drafts[s.key()] = draftState{Text: s.draft.GetUntracked(), Model: s.model, ModelBase: s.modelBase, Uploads: s.uploads}
+		s.drafts[s.key()] = draftState{History: s.drafts[s.key()].History, Text: s.draft.GetUntracked(), Model: s.model, ModelBase: s.modelBase, Uploads: s.uploads}
 	}
 }
 func (s *State) selectDevice(id string) {
@@ -474,6 +511,7 @@ func (s *State) selectDevice(id string) {
 	s.poll()
 }
 func (s *State) selectSession(session Object) {
+	s.promptTarget = nil
 	if str(session, "providerId") == projectDraftProvider && s.projectDraft(session) == nil {
 		return
 	}
@@ -505,6 +543,9 @@ func (s *State) enterSession(session Object) {
 }
 
 func (s *State) openSession(session Object, target string, cached *sessionOpening) {
+	if s.dialog.GetUntracked() == "text-preview" {
+		s.closeDialog()
+	}
 	if target != s.target {
 		s.selectDevice(target)
 	}
@@ -546,7 +587,8 @@ func (s *State) openSession(session Object, target string, cached *sessionOpenin
 	s.closeMobileSidebar()
 	s.changed()
 	if d := s.projectDraft(session); d != nil {
-		s.transcript = Object{"session": session}
+		s.transcript = d.History.transcript(session)
+		s.rebuildMessages()
 		s.cacheLoading, s.transcriptLoading = false, false
 		s.model, s.modelBase = d.Model, ""
 		if d.Creating && s.pendingSend() == "" {
@@ -585,10 +627,12 @@ func (s *State) startSessionWatch() {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.watchCancel = cancel
+	s.modelRequest++
+	request := s.modelRequest
 	go func() {
 		v, err := rpc(ctx, s.api, target, p, id, "models", nil)
 		s.cx.Post(func() {
-			if ctx.Err() != nil || key != s.key() {
+			if ctx.Err() != nil || key != s.key() || request != s.modelRequest {
 				return
 			}
 			s.setConnectionIssue(target, "models", err)
@@ -734,6 +778,10 @@ func (s *State) canInterrupt() bool {
 	return s.canWriteSession() && s.draftReady() && s.pendingSend() == "" && activeTurn(s.transcript) != nil && s.agentCapability("interrupt")
 }
 func (s *State) send(method string) {
+	// A desktop popover passes an outside press through to the composer.
+	if s.switchSelection != nil && s.switchSelection.source == s.key() {
+		return
+	}
 	if method == "interrupt" {
 		if !s.canInterrupt() {
 			return
@@ -746,7 +794,8 @@ func (s *State) send(method string) {
 		return
 	}
 	draftText := s.draft.Get()
-	body := strings.TrimSpace(draftText)
+	history := s.drafts[s.key()].History
+	body := history.prompt(strings.TrimSpace(draftText))
 	sent := append([]*Upload{}, s.uploads...)
 	ids := []string{}
 	for _, u := range sent {
@@ -763,7 +812,7 @@ func (s *State) send(method string) {
 	}
 	var outgoing *outgoingMessage
 	if method != "interrupt" {
-		outgoing = s.queueOutgoing(body, sent)
+		outgoing = s.queueOutgoing(body, sent, "")
 	}
 	key := s.key()
 	restore := func() bool {
@@ -771,6 +820,9 @@ func (s *State) send(method string) {
 			return false
 		}
 		s.beginDraftEdit()
+		d := s.drafts[key]
+		d.History = history
+		s.drafts[key] = d
 		s.draft.Set(draftText)
 		s.uploads = sent
 		s.persistDraft()
@@ -848,6 +900,13 @@ func (s *State) submitToSession(session Object, target, method string, extra Obj
 					s.refreshAfterSend(key, target, p, id, control.OutcomeUnknown(err) || staleTurn)
 				}
 			}
+			if outgoing != nil && outgoing.PendingTitle != "" && (err == nil || confirmed) {
+				title := outgoing.PendingTitle
+				outgoing.PendingTitle = ""
+				s.runAction("rename:"+key, func(ctx context.Context) (any, error) {
+					return rpc(ctx, s.api, target, p, id, "session.rename", Object{"text": title})
+				}, func(any) { s.applyRenamedTitle(session, title) })
+			}
 			s.releaseFirstCodexHistory(key)
 			s.changed()
 		})
@@ -860,6 +919,7 @@ func (s *State) autoReconnect() {
 	if s.ctx.Err() != nil {
 		return
 	}
+	s.syncOnlineWaits()
 	for _, d := range s.devices {
 		id := str(d, "id")
 		h := s.connection(id)

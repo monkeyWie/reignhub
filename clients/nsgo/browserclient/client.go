@@ -20,6 +20,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/provider"
+	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/transport"
 )
 
@@ -32,15 +33,18 @@ type Pairing struct {
 	RelayOnly               bool
 	directOnly              bool
 	logical                 string
+	credentials             *relay.RouteCredentials
+	SaveRoutes              func(context.Context, relay.Routes) error `json:"-"`
 }
 type frame struct {
-	IdleSignal bool   `json:"idleSignal,omitempty"`
-	Protocol   int    `json:"protocol"`
-	Probe      bool   `json:"probe,omitempty"`
-	AllowRelay bool   `json:"allowRelay"`
-	Peer       string `json:"peer"`
-	Kind       string `json:"kind"`
-	Body       []byte `json:"body"`
+	RoutePlan  *relay.Routes `json:"routePlan,omitempty"`
+	IdleSignal bool          `json:"idleSignal,omitempty"`
+	Protocol   int           `json:"protocol"`
+	Probe      bool          `json:"probe,omitempty"`
+	AllowRelay bool          `json:"allowRelay"`
+	Peer       string        `json:"peer"`
+	Kind       string        `json:"kind"`
+	Body       []byte        `json:"body"`
 }
 type chunk = transport.Chunk
 type assembly struct {
@@ -132,6 +136,7 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 	connectivity.Note(ctx, "signal", "signal", "信令连接已建立", u.Host, "success")
 	// Connection lifetime outlives pairing and all ordinary business requests.
 	c, e := newClient(ctx, p, ws, welcome.Peer)
+	p.credentials.Push(welcome.RoutePlan)
 	if e != nil {
 		return nil, e
 	}
@@ -152,7 +157,19 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 			c.dataWS.Store(data)
 		}
 		// Optional relay setup follows the connection, not the pairing RPC.
-		go c.runRelay(u.String())
+		go func() {
+			if !p.RelayOnly {
+				select {
+				case <-c.ctx.Done():
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
+				if strings.HasPrefix(c.Path(), "P2P") {
+					return
+				}
+			}
+			c.runRelay(u.String())
+		}()
 	}
 	go c.readLoop()
 	go c.keepAlive(welcome.IdleSignal)
@@ -571,6 +588,10 @@ func (c *Client) readLoop() {
 	}
 }
 func (c *Client) handleFrame(f frame) {
+	if f.Kind == "lease" && c.node == nil {
+		c.p.credentials.Push(f.RoutePlan)
+		return
+	}
 	c.mu.Lock()
 	crypto := c.crypto
 	c.mu.Unlock()
@@ -1057,11 +1078,6 @@ func (c *Client) signal(v Object) error {
 	return c.relaySend("signal", b)
 }
 func STUN(policy Object) []string {
-	_, hasPublic := policy["publicStun"]
-	_, hasConfigured := policy["selfStun"]
-	if !hasPublic && !hasConfigured {
-		return connectivity.DefaultPolicy().PublicSTUN
-	}
 	values := []string{}
 	seen := map[string]bool{}
 	for _, key := range []string{"publicStun", "selfStun"} {

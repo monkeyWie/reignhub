@@ -2,4 +2,4 @@ package webapi
 
 import "testing"
 
-func TestBrowserIndexedDBPersistence(t *testing.T) { browserStorage(t) }
+func TestBrowserSQLitePersistence(t *testing.T) { browserStorage(t) }

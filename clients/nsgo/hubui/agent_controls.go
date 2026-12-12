@@ -1,6 +1,7 @@
 package hubui
 
 import (
+	"context"
 	"strings"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
@@ -53,25 +54,9 @@ func (s *State) agentLabel(cx *core.Scope, p func() Object) core.Node {
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			l := locales.For(cx)
 			var text string
-			if flag(p(), "installed") && flag(p(), "needsAuthorization") && p()["enabled"] != false {
-				id := str(p(), "id")
-				lead, tail, _ := strings.Cut(l.AgentAuthorizeHint(), l.AuthorizeAgent())
-				key := "authorize-agent-" + id
-				link := core.View{TestID: key, Role: core.RoleLink, Label: l.AuthorizeAgent(), Disabled: func() bool { return s.actionPending(key) }, Style: core.Style{JustifyContent: core.JustifyCenter, MinHeight: core.Pt(26)}, StyleFunc: func() core.Style { return pressStyle(cx) }, OnPress: func(core.PressEvent) {
-					s.call(key, "host.agent.authorize", Object{"provider": id}, func(v any) {
-						url, _ := v.(string)
-						if url == "" {
-							s.showNotice(l.AgentAuthorizationFailed())
-							return
-						}
-						s.cx.OpenURL(url, func(ok bool) {
-							if !ok {
-								s.showNotice(l.AgentAuthorizationFailed())
-							}
-						})
-					})
-				}, Children: []core.Node{core.Text{Content: l.AuthorizeAgent(), Style: core.Style{FontSize: 12}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).focus} }}}}
-				return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter}, Children: []core.Node{label(cx, lead, 12, true), link, label(cx, tail, 12, true), core.Show{When: func() bool { return s.actionPending(key) }, Then: func(cx *core.Scope) core.Node { return s.loadingRing(key+"-loading", l.AuthorizeAgent(), 12) }}}}
+			stage := str(p(), "authorizationState")
+			if flag(p(), "installed") && (flag(p(), "needsAuthorization") || stage != "") && p()["enabled"] != false {
+				return s.agentAuthorizationLink(cx, str(p(), "id"), stage)
 			}
 			switch setup.Get() {
 			case "unsupported":
@@ -84,6 +69,72 @@ func (s *State) agentLabel(cx *core.Scope, p func() Object) core.Node {
 			}
 			return label(cx, text, 12, true)
 		}),
+	}}
+}
+
+func (s *State) agentAuthorizationLink(cx *core.Scope, id, stage string) core.Node {
+	l := locales.For(cx)
+	title := l.AuthorizeAgent()
+	before, after, _ := strings.Cut(l.AgentAuthorizeHint(), title)
+	key := "authorize-agent-" + id
+	switch stage {
+	case "saving":
+		text := l.AgentAuthorizationSaving()
+		return row(s.loadingRing(key+"-progress", text, 12), label(cx, text, 12, true))
+	case "waiting":
+		before, title, after = l.AgentAuthorizationWaiting()+" ", l.AgentOpenLoginPage(), ""
+	case "expired":
+		before = l.AgentAuthorizationExpired()
+	case "storageFailed":
+		before = l.AgentAuthorizationStorageFailed()
+	case "planFailed":
+		before = l.AgentAuthorizationPlanFailed()
+	case "networkFailed":
+		before = l.AgentAuthorizationNetworkFailed()
+	case "loginFailed":
+		before = l.AgentAuthorizationIncomplete()
+	}
+	if stage != "" && stage != "waiting" {
+		title = l.RetryAuthorization()
+		before += " "
+		after = ""
+	}
+	pending := func() bool { return s.actionPending(key) }
+	link := base.Link{
+		TestID: key, Label: title, Disabled: pending,
+		Style: core.Style{
+			JustifyContent: core.JustifyCenter,
+			MinHeight:      core.Pt(choose(cx.Env().Desktop(), 26, core.Points(44))), CornerRadius: 4, Cursor: core.CursorPointer,
+		},
+		StyleFunc: func() core.Style {
+			c := palette(cx)
+			color := c.brand
+			if !cx.Dark() {
+				color = ui.Mix(color, c.foreground, .4)
+			}
+			return pressStyle(cx).Merge(core.Style{Color: color})
+		},
+		Children: []core.Node{core.Text{Content: title, Style: core.Style{FontSize: 12, LineHeight: 18, TextDecoration: core.TextDecorationUnderline}}},
+		OnPress: func(core.PressEvent) {
+			s.call(key, "host.agent.authorize", Object{"provider": id}, func(v any) {
+				url, _ := v.(string)
+				if url == "" {
+					s.showNotice(l.AgentAuthorizationFailed())
+					return
+				}
+				s.cx.OpenURL(url, func(ok bool) {
+					if !ok {
+						s.showNotice(l.AgentAuthorizationFailed())
+					}
+				})
+			})
+		},
+	}
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter}, Children: []core.Node{
+		label(cx, before, 12, true), link, label(cx, after, 12, true),
+		core.Show{When: pending, Then: func(cx *core.Scope) core.Node {
+			return s.loadingRing(key+"-loading", title, 12)
+		}},
 	}}
 }
 
@@ -102,7 +153,7 @@ func (s *State) agentControls(cx *core.Scope, prefix string, p func() Object, op
 	}
 	setup := core.NewMemo(cx, func() string { return agentSetup(p()) })
 	look := ui.NewSwitchLook(cx, checked, ui.SizeSmall)
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0}, Children: []core.Node{
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.Shrink(0)}, Children: []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			l := locales.For(cx)
 			switch setup.Get() {
@@ -142,6 +193,7 @@ func (s *State) agentControls(cx *core.Scope, prefix string, p func() Object, op
 							s.localProviders[i] = next
 						}
 					}
+					s.localProviders = availableAgentsFirst(s.localProviders, agentAvailable)
 					s.cancelTargetCatalogue(control.LocalTarget)
 				})
 			}},
@@ -169,4 +221,46 @@ func (s *State) agentHelp(cx *core.Scope, id string) core.Node {
 			button(cx, "agent-help-settings", locales.For(cx).ManageAgents(), lucide.Settings2, "ghost", func() { s.openSettings("agents") }),
 		}},
 	}, Footer: []core.Node{button(cx, "agent-help-close", "完成", nil, "ghost", s.closeDialog)}}, s.closeDialog)
+}
+
+func (s *State) restartAgentDialog(cx *core.Scope, id string) core.Node {
+	l := locales.For(cx)
+	title := l.RestartAgentBackend(s.providerName(control.LocalTarget, id))
+	key := "restart-backend-" + id
+	pending := func() bool { return s.actionPending(key) }
+	feedback := core.NewSignal(cx, "")
+	confirm := busyButton(cx, "confirm-agent-restart", l.RestartBackend(), nil, "primary", pending, func() {
+		feedback.Set("")
+		s.runActionResult(s.ctx, key, false, func(ctx context.Context) (any, error) {
+			return s.api.Call(ctx, "host.agent.restart", Object{"provider": id}, "", nil)
+		}, func(_ any, err error) {
+			current := s.dialog.GetUntracked() == "restart-agent:"+id
+			if err != nil {
+				if current {
+					feedback.Set(err.Error())
+				} else {
+					s.showNotice(err.Error())
+				}
+				return
+			}
+			if current {
+				s.closeDialog()
+			}
+			s.localProviderGeneration++
+			s.localRuntimeRevision++
+			if s.target == control.LocalTarget && s.sessionAgent(s.selected) == id {
+				s.composerControlsRevision++
+				s.startSessionWatch()
+			}
+			s.showNotice(l.AgentBackendRestarted(s.providerName(control.LocalTarget, id)))
+			s.pollLocal()
+		})
+	})
+	return modalDialog(cx, ui.Dialog{TestID: "dialog-agent-restart", Title: title, Description: l.RestartBackendImpact(), Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
+		if !open {
+			s.closeDialog()
+		}
+	}, Style: core.Style{Width: core.Pt(400), MaxWidth: core.Pct(96)},
+		Children: []core.Node{core.Show{When: func() bool { return feedback.Get() != "" }, Then: func(cx *core.Scope) core.Node { return dynamicText(cx, feedback.Get, 13, true) }}},
+		Footer:   []core.Node{button(cx, "cancel-agent-restart", l.CancelRemoval(), nil, "outline", s.closeDialog), confirm}}, s.closeDialog)
 }

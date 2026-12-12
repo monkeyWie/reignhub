@@ -9,13 +9,15 @@
     "build:worker": "pnpm build:web",
     "dev": "pnpm build:web && wrangler dev",
     "build": "pnpm build:web",
-    "deploy": "wrangler deploy && wrangler d1 migrations apply DB --remote",
+    "deploy": "wrangler deploy && wrangler d1 execute DB --remote --file=packages/worker-core/schema.sql --yes",
     "build:site": "pnpm --filter @reignhub/site build:worker",
     "dev:site": "pnpm --filter @reignhub/site dev"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261110.1",
+    "@journeyapps/wa-sqlite": "2.0.11",
     "@types/node": "^24.10.0",
+    "esbuild": "0.27.0",
     "prettier": "^3.10.1",
     "tsx": "4.21.0",
     "typescript": "5.9.3",

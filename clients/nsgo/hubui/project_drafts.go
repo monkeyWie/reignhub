@@ -1,6 +1,7 @@
 package hubui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,8 @@ import (
 const projectDraftProvider = "reignhub-draft"
 
 type projectDraft struct {
+	Title                                            string         `json:",omitempty"`
+	History                                          *switchHistory `json:",omitempty"`
 	ID, Target, Agent, Path, Model, Effort           string
 	ProjectKey, ProjectName, ProjectID, ProjectAgent string
 	ProjectRoots                                     []string
@@ -80,7 +83,12 @@ func (d *projectDraft) nativeProjectID() string {
 }
 
 func (s *State) draftSummary(d *projectDraft) Object {
-	row := Object{"deviceId": d.Target, "providerId": projectDraftProvider, "id": d.ID, "title": locales.For(s.cx).NewSession(), "cwd": d.Path, "createdAt": d.CreatedAt, "projectKey": d.ProjectKey, "project": Object{"name": d.ProjectName}}
+	row := Object{"deviceId": d.Target, "providerId": projectDraftProvider, "id": d.ID, "title": cmp.Or(d.Title, locales.For(s.cx).NewSession()), "cwd": d.Path, "createdAt": d.CreatedAt, "projectKey": d.ProjectKey, "project": Object{"name": d.ProjectName}}
+	if d.ProjectID != "" && d.ProjectAgent != "" {
+		row["projectAssigned"], row["draftAgent"] = true, d.ProjectAgent
+		row["project"] = Object{"id": d.ProjectID, "name": d.ProjectName, "root": d.Path, "roots": d.ProjectRoots, "origin": Object{"provider": d.ProjectAgent, "id": d.ProjectID}}
+		return row
+	}
 	if d.ProjectID != "" || len(d.NativeProjects) > 0 {
 		if id := d.nativeProjectID(); id != "" {
 			row["projectAssigned"], row["draftAgent"] = true, d.Agent
@@ -101,8 +109,9 @@ func (s *State) appendProjectDrafts(rows []Object) []Object {
 	return rows
 }
 func (s *State) newProjectDraft(loc projectLocation, roots ...string) Object {
-	d := &projectDraft{ID: device.Random(), Target: loc.Target, Agent: loc.Provider, Path: loc.Path, CreatedAt: time.Now().UnixMilli()}
-	d.ProjectName, d.ProjectKey = loc.Title, loc.RepositoryKey
+	d := &projectDraft{ID: device.Random(), Target: loc.Target, Agent: loc.Provider, Path: loc.Path, Model: loc.Model, Effort: loc.Effort, CreatedAt: time.Now().UnixMilli()}
+	d.ProjectName, d.ProjectKey, d.History = loc.Title, loc.RepositoryKey, loc.History
+	d.ProjectAgent, d.ProjectID = loc.Owner, loc.OwnerID
 	d.ProjectRoots = roots
 	d.NativeProjects = loc.NativeProjects
 	if d.ProjectKey == "" {
@@ -138,13 +147,17 @@ func (s *State) selectProjectAgent(d *projectDraft, agent string) {
 	s.publishWorkspaces()
 	s.catalogueVersion++
 	s.startSessionWatch()
+	s.warnUnsupportedDraftAttachment()
+	s.changed()
+}
+
+func (s *State) warnUnsupportedDraftAttachment() {
 	for _, u := range s.uploads {
 		if reason := attachmentLimitError(s.agentCapabilities(), u.MIME, u.Data); reason != "" {
 			s.showNotice(reason)
 			break
 		}
 	}
-	s.changed()
 }
 func (s *State) loadProjectModels(d *projectDraft) {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
@@ -209,11 +222,19 @@ func (s *State) bindProjectDraft(d *projectDraft) {
 	s.pendingSends[d.key()] = "prepare"
 	first := draftState{Text: s.draft.GetUntracked(), Model: s.model, Uploads: slices.Clone(s.uploads)}
 	target, agent := d.Target, d.Agent
+	owner, projectID := d.ProjectAgent, d.ProjectID
 	options := Object{"cwd": d.Path, "model": d.Model}
 	if id := d.nativeProjectID(); id != "" {
 		options["projectId"] = id
 	}
 	s.runActionResult(s.ctx, "bind:"+d.key(), true, func(ctx context.Context) (any, error) {
+		if owner != "" && projectID != "" {
+			project, err := syncProject(ctx, s.api, target, agent, owner, projectID)
+			if err != nil {
+				return nil, &projectSyncError{err}
+			}
+			options["cwd"], options["projectId"] = str(project, "root"), str(project, "id")
+		}
 		return rpc(ctx, s.api, target, agent, "", "create", Object{"options": options})
 	}, func(v any, err error) {
 		delete(s.pendingSends, d.key())
@@ -222,7 +243,8 @@ func (s *State) bindProjectDraft(d *projectDraft) {
 		}
 		session := copyObject(object(v))
 		if err != nil || str(session, "providerId") != agent || str(session, "id") == "" || str(options, "projectId") != "" && assignedProjectID(session) != str(options, "projectId") {
-			unknown := err == nil || control.OutcomeUnknown(err) || transportError(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+			var syncError *projectSyncError
+			unknown := !errors.As(err, &syncError) && (err == nil || control.OutcomeUnknown(err) || transportError(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
 			d.Creating = unknown
 			s.saveProjectDrafts()
 			if unknown {
@@ -251,6 +273,7 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 	for i, u := range first.Uploads {
 		first.Uploads[i] = &Upload{Name: u.Name, MIME: u.MIME, Data: u.Data, Target: target, Provider: agent, Session: id, Status: "queued"}
 	}
+	first.History = d.History
 	first.ModelBase = str(session, "model")
 	s.drafts[key] = first
 	if s.draftWriter != nil {
@@ -260,9 +283,13 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 	s.pendingSends[key] = "prepare"
 	if agent == "codex-app" {
 		if s.firstCodexTurns == nil {
-			s.firstCodexTurns = make(map[string]bool)
+			s.firstCodexTurns = make(map[string]time.Time)
 		}
-		s.firstCodexTurns[key] = true
+		now := time.Now()
+		maps.DeleteFunc(s.firstCodexTurns, func(_ string, deadline time.Time) bool {
+			return !deadline.IsZero() && !deadline.After(now)
+		})
+		s.firstCodexTurns[key] = time.Time{}
 	}
 	draft := s.draftSummary(d)
 	for i, route := range s.navigation.routes {
@@ -298,7 +325,7 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 			s.changed()
 			return
 		}
-		s.sendFirstMessage(session, first)
+		s.sendFirstMessage(session, first, d.Title)
 	}
 	upload := func() {
 		if s.pendingSends[key] != "prepare" {
@@ -351,18 +378,18 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 // The UI loop releases waiting history readers on the first live turn or when
 // the submission settles, including a failure during attachment preparation.
 func (s *State) releaseFirstCodexHistory(key string) {
-	if s.firstCodexTurns[key] {
-		delete(s.firstCodexTurns, key)
+	if deadline, ok := s.firstCodexTurns[key]; ok && deadline.IsZero() {
+		s.firstCodexTurns[key] = time.Now().Add(15 * time.Second)
 		if w := s.stream; w != nil && w.key == key && w.current() {
 			w.startSnapshot()
 		}
 	}
 }
 
-func (s *State) sendFirstMessage(session Object, first draftState) {
+func (s *State) sendFirstMessage(session Object, first draftState, title string) {
 	target, agent, id := str(session, "deviceId"), str(session, "providerId"), str(session, "id")
 	key := target + "|" + agent + "|" + id
-	body := strings.TrimSpace(first.Text)
+	body := first.History.prompt(strings.TrimSpace(first.Text))
 	ids := make([]string, 0, len(first.Uploads))
 	for _, u := range first.Uploads {
 		ids = append(ids, u.ID)
@@ -373,9 +400,10 @@ func (s *State) sendFirstMessage(session Object, first draftState) {
 	}
 	var m *outgoingMessage
 	if s.key() == key {
-		m = s.queueOutgoing(body, first.Uploads)
+		m = s.queueOutgoing(body, first.Uploads, title)
 	} else {
 		m = newOutgoingMessage(body, first.Model, first.Uploads)
+		m.PendingTitle = title
 		if s.outgoing == nil {
 			s.outgoing = map[string][]*outgoingMessage{}
 		}
@@ -387,4 +415,22 @@ func (s *State) sendFirstMessage(session Object, first draftState) {
 		s.writeSnapshot(target, agent, id, Object{"_deliveryOnly": true, "localMessages": s.outgoing[key]})
 	}
 	s.submitToSession(session, target, "send", extra, m, nil)
+}
+
+type projectSyncError struct{ error }
+
+func syncProject(ctx context.Context, api API, target, agent, owner, id string) (Object, error) {
+	method := "project.sync"
+	if agent == owner {
+		method = "project.read"
+	}
+	v, err := rpc(ctx, api, target, agent, "", method, Object{"params": Object{"provider": owner, "id": id}, "fresh": true})
+	if err != nil {
+		return nil, err
+	}
+	pr := object(v)
+	if str(pr, "id") == "" || str(pr, "root") == "" {
+		return nil, errors.New("Agent 未确认项目目录")
+	}
+	return pr, nil
 }

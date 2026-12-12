@@ -370,7 +370,7 @@ func TestPiNativeRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	models, err := p.Models(ctx)
-	if err != nil || len(models) != 2 || !models[0].ImageInput {
+	if err != nil || len(models) != 2 || !models[0].ImageInput || models[0].Name != "Model" {
 		t.Fatalf("models=%v err=%v", models, err)
 	}
 	epoch, cursor := p.log.Position()
@@ -639,5 +639,29 @@ func TestACPPermissionSemantics(t *testing.T) {
 		if c.ID != tc.id || c.PermissionMode != tc.want || c.FullAccess != (tc.want == provider.PermissionFull) {
 			t.Fatalf("incorrect mapping for %+v: %+v", tc, c)
 		}
+	}
+}
+
+func TestManagedRenameSurvivesNativeRefreshAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	p := fixtureProvider(t, "acp", dir, true)
+	page, err := p.Sessions(ctx, "")
+	if err != nil || len(page.Sessions) != 1 {
+		t.Fatal(page, err)
+	}
+	id := page.Sessions[0].ID
+	if err := p.RenameSession(ctx, id, "My branch"); err != nil {
+		t.Fatal(err)
+	}
+	native := "Native title"
+	p.metadata(id, &native, nil)
+	if err = p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored := fixtureProvider(t, "acp", dir, true)
+	page, err = restored.Sessions(ctx, "")
+	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].Title != "My branch" {
+		t.Fatal(page, err)
 	}
 }

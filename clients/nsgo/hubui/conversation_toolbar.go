@@ -1,6 +1,8 @@
 package hubui
 
 import (
+	"strconv"
+
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/base"
@@ -29,17 +31,52 @@ func (s *State) contentToolbarSlot(cx *core.Scope) core.Node {
 	}
 }
 
-func compactActionRow(cx *core.Scope, id, title string, icon func() *core.SVG, action func(), disabled func() bool) core.Node {
-	return base.MenuItem{TestID: id, Label: title, Disabled: disabled, OnSelect: action,
+type conversationMenuAction struct {
+	id, title    string
+	icon         func() *core.SVG
+	selectAction func()
+	disabled     func() bool
+	count        func() int
+}
+
+func countedLabel(title string, count func() int) func() string {
+	return func() string {
+		if n := count(); n > 0 {
+			return title + " (" + strconv.Itoa(n) + ")"
+		}
+		return title
+	}
+}
+
+func actionCountBadge(cx *core.Scope, id string, count func() int, corner bool) core.Node {
+	return core.Show{When: func() bool { return count() > 0 }, Then: func(cx *core.Scope) core.Node {
+		st := core.Style{MinWidth: core.Pt(15), MinHeight: core.Pt(15), Padding: core.Symmetric(0, 3), CornerRadius: 8, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}
+		if corner {
+			st.Position, st.Top, st.Right = core.Absolute, core.Pt(0), core.Pt(0)
+		}
+		number := core.Text{ContentFunc: func() string { return strconv.Itoa(count()) }, MaxLines: 1, Style: core.Style{FontSize: 10, FontWeight: core.FontWeightSemibold, LineHeight: 13}}
+		return core.View{TestID: id + "-count", PointerEvents: core.PointerEventsNone, Style: st, StyleFunc: func() core.Style {
+			c := palette(cx)
+			return core.Style{Background: c.foreground, Color: c.background}
+		}, Children: []core.Node{number}}
+	}}
+}
+
+func countedToolbarIcon(cx *core.Scope, id string, icon core.Node, count func() int) core.Node {
+	return core.View{Style: core.Style{Width: core.Pt(32), Height: core.Pt(32), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: []core.Node{icon, actionCountBadge(cx, id, count, true)}}
+}
+
+func (a conversationMenuAction) row(cx *core.Scope) core.Node {
+	return base.MenuItem{TestID: a.id, LabelFunc: countedLabel(a.title, a.count), Disabled: a.disabled, OnSelect: a.selectAction,
 		Style: core.Style{MinHeight: core.Pt(48), Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(6, 14), Gap: 15, CornerRadius: 10},
 		StyleFunc: func() core.Style {
 			st := pressStyle(cx)
-			if disabled != nil && disabled() {
+			if a.disabled != nil && a.disabled() {
 				st.Opacity = core.Alpha(.46)
 			}
 			return st
 		},
-		Children: []core.Node{glyph(cx, icon, 19), singleLine(cx, func() string { return title }, 15, false)},
+		Children: []core.Node{glyph(cx, a.icon, 19), singleLine(cx, func() string { return a.title }, 15, false), spacer(), actionCountBadge(cx, a.id, a.count, false)},
 	}
 }
 
@@ -57,23 +94,34 @@ func (s *State) compactConversationActions(cx *core.Scope, open *core.Signal[boo
 	}, 13, true)
 	title.TestID = "conversation-actions-title"
 	title.Style.Margin = core.Edges{Left: 14, Right: 14, Top: 8, Bottom: 6}
-	items := []core.Node{title}
+	var actions []conversationMenuAction
 	if terminal := s.terminalMenuItem(cx); terminal != nil {
-		items = append(items, terminal)
+		actions = append(actions, *terminal)
 	}
 	if !isWeb() {
-		items = append(items, compactActionRow(cx, "ports", l.Ports(), lucide.Cable, func() { s.dialog.Set("ports") }, nil))
+		actions = append(actions, conversationMenuAction{id: "ports", title: l.Ports(), icon: lucide.Cable, selectAction: func() { s.dialog.Set("ports") }, count: s.forwardedPortCount})
 	}
-	items = append(items, compactActionRow(cx, "downloads", l.Downloads(), lucide.Download, func() { s.dialog.Set("downloads") }, nil))
+	actions = append(actions, conversationMenuAction{id: "downloads", title: l.Downloads(), icon: lucide.Download, selectAction: func() { s.dialog.Set("downloads") }, count: s.downloads.count.Get})
+	items := []core.Node{title}
+	for _, action := range actions {
+		items = append(items, action.row(cx))
+	}
+	total := core.NewMemo(cx, func() int {
+		n := 0
+		for _, action := range actions {
+			n += action.count()
+		}
+		return n
+	})
 	return core.View{Ref: s.downloadTarget(cx), Children: []core.Node{base.Menu{
-		TestID: "conversation-more", Label: l.MoreConversationActions(), Open: open.Get,
+		TestID: "conversation-more", LabelFunc: countedLabel(l.MoreConversationActions(), total.Get), Open: open.Get,
 		OnOpenChange: func(value bool, _ base.Reason) { open.Set(value) },
 		Placement:    core.PlaceBottom, Align: core.AlignEnd, Margin: 8,
 		// Bottom placement starts at the bottom of the centered trigger.
 		// Move the panel up to the top of the surrounding capsule.
 		Offset:    -(compactHeaderPillHeight + compactMoreButtonSize) / 2,
 		Style:     core.Style{Width: core.Pt(compactMoreButtonSize), Height: core.Pt(compactMoreButtonSize), CornerRadius: 22, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-		StyleFunc: func() core.Style { return pressStyle(cx) }, Trigger: glyph(cx, lucide.Ellipsis, 20),
+		StyleFunc: func() core.Style { return pressStyle(cx) }, Trigger: countedToolbarIcon(cx, "conversation-more", glyph(cx, lucide.Ellipsis, 20), total.Get),
 		PopupStyle: core.Style{Padding: core.All(8), CornerRadius: 22},
 		PopupStyleFunc: func() core.Style {
 			c := palette(cx)
@@ -87,9 +135,9 @@ func (s *State) compactConversationActions(cx *core.Scope, open *core.Signal[boo
 func (s *State) conversationToolbar(cx *core.Scope) core.Node {
 	return core.View{TestID: "conversation-header", Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Height: core.Pct(100)}),
 		Children: []core.Node{
-			core.View{TestID: "conversation-title-control", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{MaxWidth: core.Pt(360), MinWidth: core.Pt(0), FlexShrink: 1}, Children: []core.Node{s.conversationDetails(cx)}},
+			core.View{TestID: "conversation-title-control", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{MaxWidth: core.Pt(360), MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}, Children: []core.Node{s.conversationDetails(cx)}},
 			spacer(),
-			core.View{TestID: "conversation-toolbar-actions", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: 0}, Children: []core.Node{s.conversationConnectionIndicator(cx), s.terminalButton(cx)}},
+			core.View{TestID: "conversation-toolbar-actions", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(0)}, Children: []core.Node{s.conversationConnectionIndicator(cx), s.terminalButton(cx)}},
 		},
 	}
 }
@@ -118,7 +166,7 @@ func (s *State) conversationDetails(cx *core.Scope) core.Node {
 	heading.Selectable, heading.MaxLines = core.SelectableOn, 4
 	return base.Popover{TestID: "conversation-details", Label: locales.For(cx).SessionInformation(), Open: open.Get,
 		OnOpenChange: func(value bool, _ base.Reason) { open.Set(value) }, Placement: core.PlaceBottom, Align: core.AlignStart, Offset: 7, Margin: 8,
-		Style:      core.Style{MinWidth: core.Pt(0), FlexShrink: 1, Height: core.Pt(30), CornerRadius: 7, Padding: core.Symmetric(5, 8), JustifyContent: core.JustifyCenter},
+		Style:      core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), Height: core.Pt(30), CornerRadius: 7, Padding: core.Symmetric(5, 8), JustifyContent: core.JustifyCenter},
 		StyleFunc:  func() core.Style { return pressStyle(cx) },
 		Trigger:    row(glyph(cx, lucide.FolderClosed, 14), singleLine(cx, title, 13, false), glyph(cx, lucide.ChevronDown, 12)),
 		PopupStyle: core.Style{Padding: core.All(16), Gap: 14, CornerRadius: 12, BorderWidth: 1},

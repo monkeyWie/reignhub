@@ -24,7 +24,6 @@ import (
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
-	"github.com/monkeyWie/reignhub/internal/deviceservice"
 	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
@@ -67,7 +66,7 @@ type Manager struct {
 	configMu        sync.Mutex
 	cfg             config.Config
 	state           saved
-	pending         map[string]deviceservice.Pair
+	pending         map[string]device.Pairing
 	intents         map[string]Intent
 	status          string
 	network         *remote.HostStatus
@@ -80,7 +79,7 @@ type Manager struct {
 }
 
 func New(c config.Config, d *control.Dispatcher, ice func(config.Config) remote.Options) *Manager {
-	m := &Manager{cfg: c, d: d, ice: ice, pending: map[string]deviceservice.Pair{}, intents: map[string]Intent{}, attempts: map[string][]time.Time{}, agentAttempts: map[string]context.CancelFunc{}, agentWake: map[string]chan struct{}{}, status: "尚未配置设备服务"}
+	m := &Manager{cfg: c, d: d, ice: ice, pending: map[string]device.Pairing{}, intents: map[string]Intent{}, attempts: map[string][]time.Time{}, agentAttempts: map[string]context.CancelFunc{}, agentWake: map[string]chan struct{}{}, status: "尚未配置设备服务"}
 	d.ProviderEnabled = m.agentEnabled
 	d.RemotePreviewAllowed = func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cfg.AllowsRemotePreview() }
 	d.RemoteTerminalAllowed = func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cfg.RemoteTerminalEnabled }
@@ -274,6 +273,34 @@ func (m *Manager) Run(ctx context.Context) {
 				opts.ServiceID = policy.ServiceID
 				opts.ICEServers = policy.Servers()
 				opts.TCPSTUN = policy.TCPSTUN
+				opts.Discovery = func() connectivity.Policy {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					return m.state.Policy
+				}
+				background.Go(func() {
+					ticker := time.NewTicker(6 * time.Hour)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-life.Done():
+							return
+						case <-ticker.C:
+						}
+						next, err := device.HostNetwork(life, i.Service)
+						if err != nil || next.ServiceID != policy.ServiceID || next.GrantPublicKey != policy.GrantPublicKey {
+							continue
+						}
+						m.mu.Lock()
+						if life.Err() == nil && m.state.Identity.ID == i.ID && next.Version != m.state.Policy.Version {
+							m.state.Policy = next
+							if err = m.save(); err != nil {
+								n.ReportError(err)
+							}
+						}
+						m.mu.Unlock()
+					}
+				})
 				opts.DirectAddresses = func() []nativepath.Endpoint { return m.directAddresses(i) }
 				opts.ResolveKey = m.key
 				directory := newHostDirectory()
@@ -375,7 +402,7 @@ func (m *Manager) register(ctx context.Context, c config.Config) error {
 	m.state = s
 	m.accountKeys = nil
 	m.path = path
-	m.pending = map[string]deviceservice.Pair{}
+	m.pending = map[string]device.Pairing{}
 	m.intents = map[string]Intent{}
 	m.mu.Unlock()
 	return nil
@@ -413,7 +440,7 @@ func (m *Manager) syncDirectory(ctx context.Context) error {
 	m.mu.Unlock()
 	var snapshot struct {
 		AccountPeers []accountPeer
-		Pending      []deviceservice.Pair
+		Pending      []device.Pairing
 	}
 	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v3/host/directory", map[string]string{"name": i.Name}, &snapshot); err != nil {
 		return err
@@ -563,6 +590,12 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 			m.d.Preview.CloseStreams()
 		}
 		return nil, nil
+	case "host.agent.restart":
+		restart, ok := m.d.Providers[in.Provider].(interface{ RestartRuntime(context.Context) error })
+		if !ok || !m.agentEnabled(in.Provider) {
+			return nil, errors.New("此 Agent 当前无法重启后台")
+		}
+		return nil, restart.RestartRuntime(ctx)
 	case "host.agent.authorize":
 		a, ok := m.d.Providers[in.Provider].(interface {
 			Authorize(context.Context) (string, error)
@@ -603,7 +636,16 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 	case "host.account.start", "host.account.poll", "host.account.password", "host.account.send", "host.account.verify", "host.account.status", "host.account.watch", "host.account.logout":
 		m.mu.Lock()
 		i := m.state.Identity
+		deployment := m.state.Policy.Deployment
 		m.mu.Unlock()
+		if r.Method == "host.account.status" {
+			switch deployment {
+			case "self-hosted":
+				return map[string]any{"linked": false, "devices": []any{}, "service": i.Service, "self": i.ID}, nil
+			case "":
+				return nil, fmt.Errorf("正在获取服务配置")
+			}
+		}
 		var params device.AccountRequest
 		if len(r.Params) > 0 {
 			if err := json.Unmarshal(r.Params, &params); err != nil {
@@ -877,6 +919,13 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 		var err error
 		retry := 5 * time.Second
 		pushed := false
+		select {
+		case <-ctx.Done():
+			return
+		case routes = <-plans:
+			pushed = true
+		case <-time.After(2 * time.Second):
+		}
 		for ctx.Err() == nil {
 			if !pushed {
 				routes = relay.Routes{}

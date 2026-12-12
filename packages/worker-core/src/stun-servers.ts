@@ -25,7 +25,9 @@ const builtInPublicStun = [
 ];
 
 export function stunServers(env: CoreEnv) {
-  const publicStun = new Set(builtInPublicStun);
+  const publicStun = new Set(
+    String(env.DISABLE_PUBLIC_STUN) === "true" ? [] : builtInPublicStun,
+  );
   const { selfStun, tcpStun } = discoveryList(env.EXTERNAL_STUN ?? []);
   return {
     publicStun: [...publicStun],

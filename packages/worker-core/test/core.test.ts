@@ -1,18 +1,17 @@
-import {
-  env,
-  SELF,
-  applyD1Migrations,
-  runInDurableObject,
-} from "cloudflare:test";
+import { env, SELF, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, it, expect } from "vitest";
 import { externalRelays } from "../src/external-relay";
 import { routes } from "@reignhub/protocol";
 import { handleCore, room, type CoreEnv } from "../src";
 const bindings = env as unknown as CoreEnv & {
   TEST_RELAY_SIGNER: JsonWebKey;
-  TEST_MIGRATIONS: Parameters<typeof applyD1Migrations>[1];
+  TEST_SCHEMA: string[];
 };
-beforeAll(() => applyD1Migrations(bindings.DB, bindings.TEST_MIGRATIONS));
+beforeAll(async () => {
+  await bindings.DB.batch(
+    bindings.TEST_SCHEMA.map((sql) => bindings.DB.prepare(sql)),
+  );
+});
 async function post(path: string, body: unknown, token?: string) {
   return SELF.fetch("https://reignhub.test" + path, {
     method: "POST",

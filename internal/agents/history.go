@@ -17,7 +17,7 @@ func (p *Provider) restoreDirectory(ctx context.Context) error {
 		return err
 	}
 	defer db.Close()
-	rows, err := db.QueryContext(ctx, `SELECT h.session,h.revision,h.metadata,r.session IS NOT NULL FROM history_heads h LEFT JOIN removed_sessions r ON r.provider=h.provider AND r.session=h.session WHERE h.env='@managed' AND h.provider=?`, p.id)
+	rows, err := db.QueryContext(ctx, `SELECT h.session,h.revision,h.metadata,r.session IS NOT NULL, p.definition FROM history_heads h LEFT JOIN agent_projects p ON p.provider=h.provider AND p.id=json_extract(h.metadata,'$.session.project.id') LEFT JOIN removed_sessions r ON r.provider=h.provider AND r.session=h.session WHERE h.env='@managed' AND h.provider=?`, p.id)
 	if err != nil {
 		return err
 	}
@@ -25,9 +25,9 @@ func (p *Provider) restoreDirectory(ctx context.Context) error {
 	p.removed = map[string]bool{}
 	for rows.Next() {
 		var id, revision string
-		var raw []byte
+		var raw, project []byte
 		var removed bool
-		if err := rows.Scan(&id, &revision, &raw, &removed); err != nil {
+		if err := rows.Scan(&id, &revision, &raw, &removed, &project); err != nil {
 			return err
 		}
 		if removed {
@@ -43,8 +43,13 @@ func (p *Provider) restoreDirectory(ctx context.Context) error {
 		if err = json.Unmarshal(raw, &ref); err != nil {
 			return err
 		}
-		s := &session{NativeID: ref.NativeID, Imported: ref.Imported, persisted: true, revision: revision, start: ref.NextTurn}
+		s := &session{Named: ref.Named, NativeID: ref.NativeID, Imported: ref.Imported, persisted: true, revision: revision, start: ref.NextTurn}
 		s.Session = ref.Session
+		if len(project) > 0 {
+			if err := json.Unmarshal(project, &s.Session.Project); err != nil {
+				return err
+			}
+		}
 		if s.Session.ActiveTurnID != "" {
 			s.Session.Status = "interrupted"
 			s.Session.ActiveTurnID = ""
@@ -74,7 +79,7 @@ func fields(v any) (persistence.Object, error) {
 
 // Called with p.mu held. Only dirty item bodies cross the encoding boundary.
 func (p *Provider) historyPatch(s *session) (persistence.HistoryPatch, error) {
-	meta, err := fields(sessionRef{s.Session, s.NativeID, s.Imported})
+	meta, err := fields(sessionRef{Named: s.Named, Session: s.Session, NativeID: s.NativeID, Imported: s.Imported})
 	if err != nil {
 		return persistence.HistoryPatch{}, err
 	}
@@ -109,6 +114,10 @@ func (p *Provider) historyPatch(s *session) (persistence.HistoryPatch, error) {
 func (p *Provider) persist(id string) error {
 	p.persistMu.Lock()
 	defer p.persistMu.Unlock()
+	return p.persistLocked(id)
+}
+
+func (p *Provider) persistLocked(id string) error {
 	p.mu.Lock()
 	s := p.sessions[id]
 	if s == nil || s.Turns == nil || p.removed[id] {

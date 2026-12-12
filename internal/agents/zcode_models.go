@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,10 +35,10 @@ type zcodeSelection struct {
 type zcodeModelSettings struct {
 	sessionMode string // set only for an existing session
 	Available   []struct {
-		Ref                  zcodeModelRef
-		Label, ProviderLabel string
-		DisabledReason       string
-		Reasoning            struct{ DefaultLevel string }
+		Ref            zcodeModelRef
+		Label          string
+		DisabledReason string
+		Reasoning      struct{ DefaultLevel string }
 	}
 	Current, LastUsed zcodeSelection
 }
@@ -65,14 +66,7 @@ func (s zcodeModelSettings) models() []provider.Model {
 		if id == "" || m.DisabledReason != "" {
 			continue
 		}
-		label := m.Label
-		if label == "" {
-			label = m.Ref.ModelID
-		}
-		if m.ProviderLabel != "" {
-			label += " · " + m.ProviderLabel
-		}
-		out = append(out, provider.Model{ID: id, Name: label, Default: s.Current.zcodeModelRef == m.Ref})
+		out = append(out, provider.Model{ID: id, Name: cmp.Or(m.Label, m.Ref.ModelID), Default: s.Current.zcodeModelRef == m.Ref})
 	}
 	return out
 }

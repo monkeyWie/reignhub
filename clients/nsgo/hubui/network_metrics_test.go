@@ -41,7 +41,10 @@ func testConnectionPanel(t *testing.T, dark bool) {
 		return s.connectionPanel(cx, "fixture", nil, false)
 	}, nsgotest.Size(320, 640), nsgotest.Environment(core.Environment{Locale: "zh-CN", Dark: dark, OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	app.WaitFor("id:network-state-P2P-UDP", time.Second)
-	for key, want := range map[string]string{"device": "在线", "P2P-UDP": "使用中", "Relay-WebSocket|service|hub.example.test:443": "备用", "P2P-TCP": "未连通", "P2P-WebRTC": "连接中"} {
+	if app.Exists("id:network-state-P2P-TCP") {
+		t.Fatal("failed path was initially expanded")
+	}
+	for key, want := range map[string]string{"device": "在线", "P2P-UDP": "使用中", "Relay-WebSocket|service|hub.example.test:443": "备用", "P2P-WebRTC": "连接中"} {
 		if got := app.Find("id:network-state-" + key).Text; got != want {
 			t.Fatalf("%s: %q, want %q", key, got, want)
 		}
@@ -86,13 +89,27 @@ func testConnectionPanel(t *testing.T, dark bool) {
 	app.Find("text:hub.example.test:443")
 	app.Find("text:中继 · WSS")
 	app.Find("text:中继 · WebSocket")
+	app.ScrollIntoView("id:failed-routes")
+	app.Press("id:failed-routes")
+	if app.Find("id:network-state-P2P-TCP").Text != "未连通" {
+		t.Fatal("failed path missing")
+	}
+	app.Press("id:failed-routes")
 	app.ScrollIntoView("id:candidate-addresses")
 	app.Press("id:candidate-addresses")
-	if globalBounds(app.Find("id:candidate-column-local")).Origin.X >= globalBounds(app.Find("id:candidate-column-peer")).Origin.X {
-		t.Fatal("candidate roles reversed")
+	app.Find("id:candidate-column-local")
+	if app.Exists("id:candidate-column-peer") {
+		t.Fatal("narrow window should show one address group")
 	}
-	for _, address := range []string{"198.51.100.4:52138", "203.0.113.27:45216", "192.0.2.5:4242", "192.168.1.4:51001"} {
-		app.Find("text:" + address)
+	app.Find("text:198.51.100.4:52138")
+	app.Find("text:192.168.1.4:51001")
+	app.ScrollIntoView("id:address-tab-peer")
+	app.Press("id:address-tab-peer")
+	app.Find("id:candidate-column-peer")
+	app.Find("text:203.0.113.27:45216")
+	app.Find("text:192.0.2.5:4242")
+	if app.Exists("id:candidate-column-local") {
+		t.Fatal("local addresses still mounted")
 	}
 	if app.Exists("text:control.test") {
 		t.Fatal("signaling endpoint shown as a device address")
@@ -172,6 +189,8 @@ func testConnectionScroll(t *testing.T, env core.Environment, width, height core
 		return s.connectionPanel(cx, "remote", nil, false)
 	}, nsgotest.Size(width, height), nsgotest.Environment(env))
 	last := "id:candidate-addresses"
+	app.Press("id:failed-routes")
+	app.Settle()
 	head := app.Find("id:connection-device-header").Bounds()
 	metrics := app.Find("id:active-channel-metrics").Bounds()
 	footer := app.Find("id:connection-retry").Bounds()
@@ -187,7 +206,7 @@ func testConnectionScroll(t *testing.T, env core.Environment, width, height core
 	if app.Find("id:active-channel-metrics").Bounds() != metrics || app.Find("id:connection-device-header").Bounds() != head || app.Find("id:connection-retry").Bounds() != footer {
 		t.Fatal("header or footer moved with the list")
 	}
-	app.Screenshot("connection-scroll-bottom")
+	app.Screenshot(fmt.Sprintf("connection-scroll-bottom-%d", int(width)))
 	app.ScrollIntoView("text:中控服务器")
 	app.Settle()
 	if app.Find("id:active-channel-metrics").Bounds() != metrics || app.Find(last).Bounds().Origin.Y < footer.Origin.Y {

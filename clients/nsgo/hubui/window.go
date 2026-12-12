@@ -30,7 +30,7 @@ func windowTitleBar(cx *core.Scope, id string, children ...core.Node) core.View 
 		StyleFunc: func() core.Style {
 			insets := desktop.TitleBar(cx)
 			return core.Style{
-				Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: 0,
+				Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.Shrink(0),
 				Height:     core.Pt(max(windowBarHeight, insets.Top)),
 				Padding:    core.Edges{Left: insets.Left, Right: insets.Right},
 				Background: palette(cx).background,
@@ -51,7 +51,7 @@ func (s *State) windowFrame(cx *core.Scope, content core.Node) core.Node {
 
 	bar := windowTitleBar(cx, "window-toolbar", s.sidebarTitlebarSurface(cx), core.View{
 		TestID:  "window-drag-region",
-		Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Height: core.Pct(100), Direction: core.Row, AlignItems: core.AlignCenter},
+		Style:   core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pct(100), Direction: core.Row, AlignItems: core.AlignCenter},
 		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 		Children: []core.Node{core.Show{When: func() bool { return !s.narrowLayout() }, Then: func(cx *core.Scope) core.Node {
 			return core.Group{s.sidebarToolbarSlot(cx, func() core.Points { return desktop.TitleBar(cx).Left }), s.contentToolbarSlot(cx)}
@@ -87,7 +87,7 @@ func (s *State) sidebarToggle(cx *core.Scope) core.Node {
 	v.Expanded = func() bool { return !s.sidebarCollapsed() }
 	v.Tooltip = tooltipCard(cx, dynamicText(cx, title, 12, false))
 	v.Desktop.WindowDrag = core.WindowDragOff
-	v.Style.Width, v.Style.Height, v.Style.MinHeight, v.Style.Padding = core.Pt(40), core.Pt(30), core.Pt(30), core.All(7)
+	v.Style.Width, v.Style.Height, v.Style.MinHeight, v.Style.Padding = core.Pt(sidebarActionWidth), core.Pt(30), core.Pt(30), core.All(7)
 	if !cx.Env().Desktop() {
 		v.Style.Width, v.Style.Height, v.Style.MinHeight = core.Pt(44), core.Pt(44), core.Pt(44)
 	}
@@ -117,7 +117,7 @@ func (s *State) navigationButton(cx *core.Scope, step int) core.View {
 		if disabled() {
 			return core.Style{Color: palette(cx).mutedText, Opacity: core.Alpha(.38)}
 		}
-		return contextualIconStyle(cx)
+		return pressStyle(cx).Merge(core.Style{Color: palette(cx).foreground})
 	}
 	if s.mobileClient {
 		v.Style.Width, v.Style.Height, v.Style.MinHeight = core.Pt(44), core.Pt(44), core.Pt(44)
@@ -142,29 +142,32 @@ func (s *State) historyButtons(cx *core.Scope) core.Node {
 // The same control stays reachable after collapse, including in Web/full screen.
 // Native title-bar insets reserve space for platform-owned window controls.
 func (s *State) sidebarToolbarSlot(cx *core.Scope, leading func() core.Points) core.Node {
-	return core.View{TestID: "sidebar-toolbar-slot", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pct(100), Padding: core.Edges{Left: 4, Right: 4}, FlexShrink: 0}, StyleFunc: func() core.Style {
+	const toolbarActionsWidth = 3*sidebarActionWidth + 2*sidebarActionGap
+	var actions core.Node
+	if s.mobileClient {
+		actions = s.historyButtons(cx)
+	} else {
+		back, forward := s.navigationButton(cx, -1), s.navigationButton(cx, 1)
+		back.Style.Width, forward.Style.Width = core.Pt(sidebarActionWidth), core.Pt(sidebarActionWidth)
+		actions = core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: sidebarActionGap, FlexShrink: core.Shrink(0)},
+			Children: []core.Node{s.sidebarToggle(cx), back, forward}}
+	}
+	return core.View{TestID: "sidebar-toolbar-slot", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn}, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pct(100), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style {
 		width := s.sidebarWidth() - leading()
 		if s.sidebarCollapsed() {
-			width = 108
+			return core.Style{Width: core.Pt(toolbarActionsWidth + 8), Padding: core.Edges{Left: 4, Right: 4}}
 		}
-		return core.Style{Width: core.Pt(max(108, width))}
+		// Let the leading inset give way to the native traffic lights at minimum width.
+		left := max(0, min(sidebarActionInset, width-toolbarActionsWidth-sidebarActionInset-32))
+		return core.Style{Width: core.Pt(width), Padding: core.Edges{Left: left, Right: sidebarActionInset}}
 	}, Children: []core.Node{
-		core.Show{When: func() bool { return s.inlineSidebarHeading(cx) && !s.sidebarCollapsed() }, Then: func(cx *core.Scope) core.Node {
+		core.Show{When: func() bool { return !s.sidebarCollapsed() }, Then: func(cx *core.Scope) core.Node {
 			useSidebarTheme(cx)
-			return core.Group{
-				core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{Margin: core.Edges{Left: 12}}, Children: []core.Node{s.brand(cx, 16, true)}},
-				spacer(),
-			}
+			return s.sidebarBrand(cx)
 		}},
-		s.sidebarToggle(cx), s.historyButtons(cx),
+		spacer(),
+		actions,
 	}}
-}
-
-// Only a native macOS window reserves a separate row for traffic lights.
-// Browsers (including on macOS) and full screen keep one sidebar header.
-func (s *State) inlineSidebarHeading(cx *core.Scope) bool {
-	trafficLights := customWindow(cx) && cx.Env().OS() == core.OSMacOS && !desktop.FullScreen(cx)
-	return !s.narrowLayout() && !trafficLights
 }
 
 // Continue the sidebar surface behind the native controls without affecting
@@ -177,7 +180,7 @@ func (s *State) sidebarTitlebarSurface(cx *core.Scope) core.Node {
 
 func (s *State) workspaceToolbar(cx *core.Scope) core.Node {
 	return core.Show{When: func() bool { return !customWindow(cx) || desktop.FullScreen(cx) }, Then: func(cx *core.Scope) core.Node {
-		return core.View{TestID: "workspace-toolbar", Style: core.Style{Height: core.Pt(choose(cx.Env().Desktop(), windowBarHeight, core.Points(44))), FlexShrink: 0, Direction: core.Row}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{s.sidebarTitlebarSurface(cx), s.sidebarToolbarSlot(cx, func() core.Points { return 0 }), s.contentToolbarSlot(cx)}}
+		return core.View{TestID: "workspace-toolbar", Style: core.Style{Height: core.Pt(choose(cx.Env().Desktop(), windowBarHeight, core.Points(44))), FlexShrink: core.Shrink(0), Direction: core.Row}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{s.sidebarTitlebarSurface(cx), s.sidebarToolbarSlot(cx, func() core.Points { return 0 }), s.contentToolbarSlot(cx)}}
 	}}
 }
 
@@ -190,7 +193,7 @@ func linuxWindowControls(cx *core.Scope) []core.Node {
 			Tooltip: tooltipCard(cx, label(cx, title, 12, false)),
 			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 			OnPress: func(core.PressEvent) { action() },
-			Style:   core.Style{Width: core.Pt(28), Height: core.Pt(28), Margin: core.Edges{Right: 6}, CornerRadius: 14, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: 0},
+			Style:   core.Style{Width: core.Pt(28), Height: core.Pt(28), Margin: core.Edges{Right: 6}, CornerRadius: 14, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: core.Shrink(0)},
 			StyleFunc: func() core.Style {
 				c := palette(cx)
 				return core.Style{Color: c.foreground, Background: c.selected, Hover: &core.Style{Background: c.border}, Active: &core.Style{Opacity: core.Alpha(.65)}, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: c.focus}}

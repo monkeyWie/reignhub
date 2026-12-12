@@ -106,7 +106,7 @@ func TestComposerDraftRestartRestoresTextFilesAndLastSession(t *testing.T) {
 		t.Fatal("attachments did not survive app state replacement")
 	}
 	// A send consumes this draft; completion must not erase a newer edit.
-	app.Post(func() { s.uploads = nil; s.queueOutgoing("saved draft", nil); s.changeDraft("next draft") })
+	app.Post(func() { s.uploads = nil; s.queueOutgoing("saved draft", nil, ""); s.changeDraft("next draft") })
 	app.Settle()
 	if e := s.draftWriter.flush(ctx); e != nil {
 		t.Fatal(e)

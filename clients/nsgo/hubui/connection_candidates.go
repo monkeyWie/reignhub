@@ -124,7 +124,25 @@ func candidateColumns(cx *core.Scope, overview func() networkOverview, host bool
 	if host {
 		left, right = right, left
 	}
-	return core.View{Style: core.Style{Direction: core.Row, Gap: 14, Padding: core.All(10), CornerRadius: 8}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{
+	wide := core.View{Style: core.Style{Direction: core.Row, Gap: 14, Padding: core.All(10), CornerRadius: 8}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{
 		column(left, m.NetworkController()), column(right, m.NetworkControlled()),
+	}}
+	selected := core.NewSignal(cx, left)
+	return core.Show{When: func() bool { return cx.Env().Window().Width < 560 }, Else: func(*core.Scope) core.Node { return wide }, Then: func(cx *core.Scope) core.Node {
+		tab := func(id, title string) core.Node {
+			return core.View{TestID: "address-tab-" + id, Role: core.RoleButton, Label: title, Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Height: core.Pt(44), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 6}, StyleFunc: func() core.Style {
+				st := pressStyle(cx)
+				if selected.Get() == id {
+					st.Background = palette(cx).selected
+				}
+				return st
+			}, OnPress: func(core.PressEvent) { selected.Set(id) }, Children: []core.Node{label(cx, title, 13, false)}}
+		}
+		return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{row(tab(left, m.NetworkController()), tab(right, m.NetworkControlled())), core.Dynamic(func(cx *core.Scope) core.Node {
+			v := column(selected.Get(), "").(core.View)
+			v.Style.FlexBasis = core.Length{}
+			v.Children = v.Children[1:]
+			return v
+		})}}
 	}}
 }

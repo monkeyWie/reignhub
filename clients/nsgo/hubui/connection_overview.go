@@ -188,6 +188,7 @@ func (s *State) connectionOverview(cx *core.Scope, id string, a *connectAttempt)
 	m := locales.For(cx)
 	host := (id == "" || id == "local") && a == nil && s.api.CanHost()
 	expanded := core.NewSignal(cx, false)
+	failures := core.NewSignal(cx, false)
 	overview := core.NewMemoFunc(cx, func() networkOverview { s.read(); return s.networkOverview(id, a) }, nil)
 	rows := func() []networkRow {
 		n := overview.Get()
@@ -198,7 +199,21 @@ func (s *State) connectionOverview(cx *core.Scope, id string, a *connectAttempt)
 		}
 		out := []networkRow{server, {key: "routes", title: m.NetworkRoutes()}}
 		paths, attempted := n.transportRows(m, host)
-		out = append(out, paths...)
+		var failed []networkRow
+		for _, r := range paths {
+			switch r.state {
+			case "unavailable", "failed", "error", "denied", "offline", "unreachable", "expired", "disconnected":
+				failed = append(failed, r)
+			default:
+				out = append(out, r)
+			}
+		}
+		if len(failed) > 0 {
+			out = append(out, networkRow{key: "failures", title: fmt.Sprintf("%s · %d", m.FailedRoutes(), len(failed))})
+			if failures.Get() {
+				out = append(out, failed...)
+			}
+		}
 		if attempted == 0 {
 			out = append(out, networkRow{key: "empty", title: choose(host, m.NetworkNoPeers(), m.NetworkEmpty())})
 		}
@@ -217,6 +232,20 @@ func (s *State) connectionOverview(cx *core.Scope, id string, a *connectAttempt)
 	}
 	return core.View{TestID: "connection-network", Children: []core.Node{core.Each(rows, func(r networkRow) string { return r.key }, func(cx *core.Scope, item func() networkRow, _ func() int) core.Node {
 		r := item()
+		if r.key == "failures" {
+			v := button(cx, "failed-routes", "", nil, "ghost", func() { failures.Set(!failures.GetUntracked()) }).(core.View)
+			v.LabelFunc = func() string { return item().title }
+			v.Expanded, v.ShowsExpanded = failures.Get, true
+			v.Style.Padding = core.Symmetric(6, 0)
+			v.Style.MinHeight = core.Pt(42)
+			v.Children = []core.Node{dynamicText(cx, v.LabelFunc, 13, true), spacer(), core.Icon{SVGFunc: func() *core.SVG {
+				if failures.Get() {
+					return lucide.ChevronDown()
+				}
+				return lucide.ChevronRight()
+			}, Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}}}
+			return v
+		}
 		if r.key == "candidates" {
 			return candidateDisclosure(cx, expanded, m)
 		}
@@ -260,7 +289,7 @@ func (s *State) connectionOverview(cx *core.Scope, id string, a *connectAttempt)
 			return networkStateText(m, item().state)
 		}, 12, true)
 		state.TestID = "network-state-" + strings.ReplaceAll(r.key, " · ", "-")
-		state.Style.FlexShrink = 0
+		state.Style.FlexShrink = core.Shrink(0)
 		state.StyleFunc = func() core.Style {
 			color := palette(cx).mutedText
 			switch item().state {
@@ -467,10 +496,10 @@ func (s *State) connectionHeader(cx *core.Scope, id string, a *connectAttempt, p
 	if local {
 		iconTarget = "local"
 	}
-	icon := core.View{Style: core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Width: core.Pt(36), Height: core.Pt(36), CornerRadius: 10, FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{s.hostGlyph(cx, iconTarget, 19)}}
+	icon := core.View{Style: core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Width: core.Pt(36), Height: core.Pt(36), CornerRadius: 10, FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{s.hostGlyph(cx, iconTarget, 19)}}
 	actions := []core.Node{icon, identity, s.copyButton(cx, "copy-connection-log", m.NetworkCopy(), "ghost", func() string { return s.connectionLog(id, a) })}
 	if !ui.Touch(cx) {
 		actions = append(actions, dialogCloseButton(cx, panelID+"-close", close))
 	}
-	return core.View{TestID: "connection-device-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexShrink: 0}, Children: actions}
+	return core.View{TestID: "connection-device-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexShrink: core.Shrink(0)}, Children: actions}
 }

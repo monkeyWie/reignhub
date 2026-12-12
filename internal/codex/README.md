@@ -14,6 +14,9 @@ The retired ID remains reserved against custom Provider collisions.
 
 The host connects to its private socket under the Hub data directory using the official `codex app-server proxy --sock` transport. When there is no usable listener it launches an independent `codex app-server --listen unix://PATH` using the installed CLI or the executable bundled with the desktop App. Codex manages socket ownership and stale rendezvous files. Versions without the socket and proxy commands use a process-bound stdio backend. This connection provides history, models, new sessions and execution for unlocked threads. The Provider also connects to the local IPC service when available. Desktop Unix and Windows support local execution. Mobile and browser clients use the paired host.
 
+The local Agent settings can explicitly restart the private executor after a Codex update. A confirmed restart stops the verified private listener (or closes the owned stdio process), reconnects with the installed CLI and refreshes the active local model picker. Normal host shutdown detaches from the persistent listener. The restart action is advertised only for a connected backend whose platform supports stopping that executor.
+
+
 ## Runtime paths
 
 - New threads inherit the controlled host's local desktop permission selection at creation. The host reads the active account's persisted selection from the desktop state store and supplies it to `thread/start`. With server defaults or custom configured permissions, Codex resolves the workspace configuration. Subsequent sends use the thread's effective policy. For unloaded threads without a live permission snapshot, the selected thread's read-only state index can identify full access or restricted access with on-request approval. Restricted policies without reviewer metadata have no preselected preset. On writable Codex sessions, permission changes are available during an active turn with the same confirmation for full access. An IPC follower prefers the current owner's permission snapshot over older thread settings.
@@ -416,15 +419,32 @@ The scoped attachment store exports Markdown file references from the session
 workspace and Hub attachment directory. For an assistant link to an artifact in
 another Git checkout, the same turn must already contain a successful execution
 whose owner-reported working directory contains the file and whose output
-identifies its full path. This evidence stays on the host, including when the UI
-pages the tool row separately. Files are opened within the validated directory. References with source lines or line anchors remain in the message text. The
-provider skips attachment export for them. For downloadable links, preserve the
-original destination as `Attachment.Source`.
-The controller reveals local files through NSGo's file-manager API and downloads
-remote files through their exported attachment IDs. It never turns a remote path
+identifies its full path, or a completed Codex file change for the linked file
+before the reply. Adds and updates identify the resulting file, moves identify
+the destination, and deletes withdraw the earlier edit. Historical pages use the
+same evidence even when the edit is on a different page. This evidence stays on the host, including when the UI
+pages the tool row separately. Files are opened within the validated directory. Markdown documents with source lines or line anchors carry an inline attachment for preview. Other line references stay in the message text. Preserve each exported link’s original destination as `Attachment.Source`.
+The controller previews Markdown links directly and opens exported remote image links in the gallery. For other file links it reveals local files through NSGo's file-manager API and downloads remote files through their exported attachment IDs. It never turns a remote path
 into an arbitrary filesystem read or opens it on the controller. This changes no
 Go/Worker service endpoints or encrypted relay behavior. Isolated attachment and
 controller link tests cover path decoding, location suffixes, remote routing,
 missing files and actual downloaded bytes.
 
 Assistant messages can reference interactive HTML with a standalone Codex `visualize` marker. Export the artifact through the existing session-scoped attachment service from the working directory or the dated visualization directory owned by the same native thread. Preserve quoted examples as text. Assistant Markdown image references can also export raster images from this thread’s dated visualization directory, including nested illustration folders. Preserve the original Markdown destination so the controller can display the image at its position in the reply and open it in the gallery.
+
+The host also recognizes `~/Pictures/ReignHub/` as a picture output directory.
+An image or image link in a Codex assistant message can reference a nested raster file
+there even when the session runs in another workspace. The host opens the file
+within that directory and validates its image header before publishing a
+session-scoped attachment. This applies when reading existing messages as well
+as new replies. The output directory and its parents must resolve under their
+original names within the host user's home.
+
+An assistant reply can also include a temporary screenshot that Codex opened
+with a native `imageView` earlier in the same turn. Match the full path and
+snapshot the raster image in the session attachment store on the first history
+read that finds it. Subsequent reads can serve the original and its thumbnail
+after the OS cleans up the temporary directory. A Markdown link alone gives
+no access to temporary files.
+
+For pictures in `$CODEX_HOME/artifacts/`, an assistant link must match the full path in a preceding successful command’s output or a native image view in the same turn. Archive the validated raster for the session, including when reading a historical page that contains only the reply. An ordinary link retains its text and exposes a gallery thumbnail. Markdown image syntax displays the picture inline.

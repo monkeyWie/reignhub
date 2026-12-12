@@ -3,9 +3,11 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 
 type codexProject struct {
 	ID, Name string
+	Metadata map[string]string
 	Roots    []struct{ Path string }
 }
 type projectIndex struct {
@@ -58,15 +61,7 @@ func (p *Provider) refreshProjects(ctx context.Context) {
 func newProjectIndex(projects []codexProject) *projectIndex {
 	index := &projectIndex{byID: map[string]provider.Project{}}
 	for _, project := range projects {
-		info := provider.Project{ID: project.ID, Name: project.Name}
-		for _, root := range project.Roots {
-			if root.Path != "" {
-				info.Roots = append(info.Roots, root.Path)
-			}
-		}
-		if len(info.Roots) > 0 {
-			info.Root = info.Roots[0]
-		}
+		info := project.info()
 		index.byID[project.ID] = info
 	}
 	return index
@@ -165,4 +160,66 @@ func (p *Provider) Projects(ctx context.Context) ([]provider.Project, error) {
 	}
 	sort.Slice(projects, func(i, j int) bool { return projects[i].ID < projects[j].ID })
 	return projects, nil
+}
+
+func (project codexProject) info() provider.Project {
+	info := provider.Project{ID: project.ID, Name: project.Name}
+	for _, root := range project.Roots {
+		if root.Path != "" {
+			info.Roots = append(info.Roots, root.Path)
+		}
+	}
+	if len(info.Roots) > 0 {
+		info.Root = info.Roots[0]
+	}
+
+	if id, owner := project.Metadata["reignhub.originId"], project.Metadata["reignhub.originProvider"]; id != "" && owner != "" {
+		info.Origin = &provider.ProjectRef{ID: id, Provider: owner}
+	}
+	return info
+}
+
+func (p *Provider) ReadProject(ctx context.Context, id string) (provider.Project, error) {
+	var out struct{ Project codexProject }
+	err := p.call(ctx, "project/read", map[string]string{"projectId": id}, &out)
+	if err == nil && out.Project.ID != id {
+		err = fmt.Errorf("Codex 未确认所选项目")
+	}
+	return out.Project.info(), err
+}
+
+func (p *Provider) SaveProject(ctx context.Context, project provider.Project, key string) (provider.Project, error) {
+	roots := make([]map[string]string, len(project.Roots))
+	for i, path := range project.Roots {
+		roots[i] = map[string]string{"path": path}
+	}
+	params := map[string]any{"name": project.Name, "roots": roots}
+	method := "project/create"
+	if project.ID == "" {
+		params["idempotencyKey"] = key
+		if ref := project.Origin; ref != nil {
+			params["metadata"] = map[string]string{"reignhub.originProvider": ref.Provider, "reignhub.originId": ref.ID}
+		}
+	} else {
+		method = "project/update"
+		params["projectId"] = project.ID
+	}
+	p.mu.Lock()
+	client := p.client
+	p.mu.Unlock()
+	if client == nil || !client.Alive() {
+		return provider.Project{}, provider.ErrUnavailable
+	}
+	var out struct{ Project codexProject }
+	if err := p.threadWrite(ctx, client, method, params, &out); err != nil {
+		return provider.Project{}, err
+	}
+	saved := out.Project.info()
+	if saved.ID == "" || project.ID != "" && saved.ID != project.ID || saved.Name != project.Name || !slices.Equal(saved.Roots, project.Roots) {
+		return provider.Project{}, serverWriteError(method, fmt.Errorf("Codex 未确认项目目录"))
+	}
+	p.projectMu.Lock()
+	p.projectsAt = time.Time{}
+	p.projectMu.Unlock()
+	return saved, nil
 }

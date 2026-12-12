@@ -48,8 +48,10 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 		Close: func(c *Client) { c.Close() },
 	})
 	life := pool.Context()
+	group := &signalGroup{life: life}
 	race, stop := context.WithTimeout(life, connectivity.StageTimeout)
-	source := &relay.RouteCredentials{}
+	source := &relay.RouteCredentials{Initial: make(chan *relay.Routes, 1)}
+	group.credentials = source
 	source.Store(&cached)
 	opts.Credentials = source
 	opts.logicalID = relay.ID()
@@ -72,6 +74,30 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 		mu.Unlock()
 		finish := pool.BeginDial(id, path, via, address)
 		wg.Go(func() {
+			var delay time.Duration
+			switch {
+			case via == "direct":
+			case via == "node" && !mode.RelayOnly:
+				delay = 250 * time.Millisecond
+			case via == "node" && !opts.RelayOnly:
+				delay = 350 * time.Millisecond
+			case id == "signal/relay" && !opts.RelayOnly:
+				delay = 550 * time.Millisecond
+			case len(direct) > 0 && !opts.RelayOnly:
+				delay = 120 * time.Millisecond
+			}
+			if delay > 0 {
+				select {
+				case <-race.Done():
+					finish(race.Err())
+					return
+				case <-time.After(delay):
+				}
+				if active := pool.Active(); active != nil && pathIsDirect(active.Path()) && (cached.Grant != "" || via == "node" || mode.RelayOnly) {
+					finish(context.Canceled)
+					return
+				}
+			}
 			started := time.Now()
 			mode.Progress = pool.ObserveDial(id, opts.Progress)
 			c, err := dial(connectivity.WithProgress(race, mode.Progress), mode)
@@ -89,7 +115,9 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 	}
 	relayOpts := opts
 	relayOpts.RelayOnly = true
-	start("signal/relay", "Relay · WebSocket", "service", p.Relay, relayOpts, func(ctx context.Context, mode Options) (*Client, error) { return Connect(ctx, p, mode) })
+	if !connectivity.SkipService(ctx) {
+		start("signal/relay", "Relay · WebSocket", "service", p.Relay, relayOpts, func(ctx context.Context, mode Options) (*Client, error) { return group.connect(ctx, p, mode) })
+	}
 	directModes := map[string]Options{}
 	if !opts.RelayOnly {
 		for _, name := range []string{"QUIC", "TCP", "WebRTC"} {
@@ -102,7 +130,11 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 			mode.DisableTCP = name != "TCP"
 			mode.DisableWebRTC = name != "WebRTC"
 			directModes[name] = mode
-			start("signal/"+name, "P2P · "+name, "service", p.Relay, mode, func(ctx context.Context, mode Options) (*Client, error) { return Connect(ctx, p, mode) })
+			if connectivity.SkipService(ctx) {
+				continue
+			}
+			mode.channel = name
+			start("signal/"+name, "P2P · "+name, "service", p.Relay, mode, func(ctx context.Context, mode Options) (*Client, error) { return group.connect(ctx, p, mode) })
 		}
 	}
 	addRoutes := func(routes relay.Routes) {
@@ -160,17 +192,28 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 		}
 	}
 	addRoutes(cached)
-	if opts.FetchRoutes != nil {
+	if opts.FetchRoutes != nil && !connectivity.SkipService(ctx) {
 		wg.Go(func() {
-			fresh, err := opts.FetchRoutes(race)
-			if err == nil && race.Err() == nil {
-				source.Store(&fresh)
-				addRoutes(fresh)
+			if len(direct) > 0 && cached.Grant != "" {
+				select {
+				case <-race.Done():
+					return
+				case <-time.After(125 * time.Millisecond):
+				}
+				if c := pool.Active(); c != nil && pathIsDirect(c.Path()) {
+					return
+				}
+			}
+			if fresh := source.Bootstrap(race, opts.FetchRoutes); fresh != nil && race.Err() == nil {
+				if opts.SaveRoutes != nil {
+					_ = opts.SaveRoutes(race, *fresh)
+				}
+				addRoutes(*fresh)
 			}
 		})
 	}
 	finished := make(chan struct{})
-	go func() { wg.Wait(); pool.Seal(); stop(); close(finished) }()
+	go func() { wg.Wait(); group.release("*"); pool.Seal(); stop(); close(finished) }()
 	select {
 	case <-ctx.Done():
 		pool.Close()
@@ -209,3 +252,5 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 	}
 	return &Client{routes: pool}, nil
 }
+
+func pathIsDirect(path string) bool { return len(path) >= 3 && path[:3] == "P2P" }

@@ -161,7 +161,7 @@ func TestChangesFloatAndClearOnNextTurn(t *testing.T) {
 	if pill.Origin.Y < list.Origin.Y || pill.Origin.Y+pill.Size.Height > list.Origin.Y+list.Size.Height {
 		t.Fatal("review outside the list", pill, list)
 	}
-	app.Post(func() { s.queueOutgoing("next question", nil); s.changed() })
+	app.Post(func() { s.queueOutgoing("next question", nil, ""); s.changed() })
 	app.WaitUntil(time.Second, func() bool { return !app.Exists(chip) })
 	if globalBounds(app.Find("id:timeline")) != list || globalBounds(app.Find("id:composer-card")) != composer {
 		t.Fatal("hiding the floating review moved the list or composer")

@@ -1,12 +1,66 @@
 package hubui
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestSidebarPositionDuringDeviceSync(t *testing.T) {
+	const list = "id:session-list"
+	page := func(start, count int) []Object {
+		rows := make([]Object, count)
+		for i := range rows {
+			id := fmt.Sprintf("task-%02d", start+i)
+			rows[i] = Object{"id": id, "providerId": "pi", "title": id, "recencyAt": start + i + 1, "cwd": "/repo"}
+		}
+		return rows
+	}
+	pair := &pairingFixture{demoAPI: newDemoAPI(), finish: make(chan error, 1)}
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, &staticWorkspaceAPI{pair})
+		s.deviceListReady = true
+		s.savedDevices = []Object{{"id": "local", "local": true}, {"id": "remote"}}
+		s.mergeDevices()
+		s.applyEnvironmentPage("local", "pi", page(0, 40), true)
+		return s.directory(cx)
+	}, nsgotest.Size(390, 620), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	update := func(rows []Object, complete bool) {
+		app.Post(func() { s.cx.Post(func() { s.applyEnvironmentPage("remote", "pi", rows, complete) }) })
+		app.Settle()
+	}
+	listTop := func() core.Points { return globalBounds(app.Find(list)).Origin.Y }
+	firstY := globalBounds(app.Find(sessionSelector("local", "pi", "task-39"))).Origin.Y - listTop()
+	for _, n := range []int{3, 10} {
+		update(page(40, n), n == 10)
+		if offset := app.Find(list).Offset.Y; offset != 0 {
+			t.Fatalf("new device delivered %d rows, top moved by %v", n, offset)
+		}
+		row := sessionSelector("remote", "pi", fmt.Sprintf("task-%02d", 39+n))
+		if y := globalBounds(app.Find(row)).Origin.Y - listTop(); y != firstY {
+			t.Fatalf("new first row starts %v points from the viewport top", y)
+		}
+	}
+	app.Scroll(list, 330)
+	app.Settle()
+	anchor := sessionSelector("remote", "pi", "task-44")
+	before := globalBounds(app.Find(anchor)).Origin.Y
+	update(page(40, 12), true)
+	if y := globalBounds(app.Find(anchor)).Origin.Y; y < before-1 || y > before+1 || app.Find(list).Offset.Y <= 0 {
+		t.Fatalf("sync moved the reading position from %v to %v", before, y)
+	}
+	app.Post(func() { s.cx.Post(func() { s.connect(Object{"code": "123456", "service": DefaultService}) }) })
+	app.WaitUntil(time.Second, func() bool { return pair.calls.Load() == 1 })
+	if app.Find(list).Offset.Y <= 0 {
+		t.Fatal("pending pairing reset the directory")
+	}
+	pair.finish <- nil
+	app.WaitUntil(time.Second, func() bool { return s.target == "demo-device" && app.Find(list).Offset.Y == 0 })
+}
 
 func TestSessionRowSurvivesCatalogueRefresh(t *testing.T) {
 	var s *State

@@ -75,9 +75,10 @@ export interface Grant {
   iat: number;
   exp: number;
   jti: string;
-  relayUsageUrl?: string;
+  relayControlUrl?: string;
 }
 export interface Frame {
+  channel?: "QUIC" | "TCP" | "WebRTC";
   idleSignal?: boolean;
   routePlan?: {
     grant: string;
@@ -113,10 +114,20 @@ export interface Provider {
   detail: string;
   installed: boolean;
   needsAuthorization?: boolean;
+  authorizationState?:
+    | "waiting"
+    | "saving"
+    | "expired"
+    | "storageFailed"
+    | "planFailed"
+    | "networkFailed"
+    | "loginFailed";
   enabled: boolean;
   running: boolean;
   controllable: boolean;
   capabilities: {
+    sessionRename?: boolean;
+    sessionFork?: boolean;
     sessionRemoval?: "archive" | "detach" | "delete";
     [name: string]: boolean | number | string | undefined;
   };
@@ -132,7 +143,12 @@ export interface Session {
   cwd: string;
   project?: { id?: string; name?: string; root?: string; roots?: string[] };
   /** Host-resolved execution checkout; repository excludes credentials and URL parameters. */
-  gitInfo?: { repository?: string; branch?: string; commit?: string };
+  gitInfo?: {
+    repository?: string;
+    remoteUrl?: string;
+    branch?: string;
+    commit?: string;
+  };
   projectAssigned?: boolean;
   projectDir?: string;
   projectKey?: string;

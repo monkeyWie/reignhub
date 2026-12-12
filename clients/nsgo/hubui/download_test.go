@@ -175,16 +175,21 @@ func TestAttachmentDownloadChoosesDirectoryBeforeReading(t *testing.T) {
 	if s.downloads.tasks.GetUntracked()[0].status.GetUntracked().phase != "queued" {
 		t.Fatal("third download did not queue")
 	}
+	app.Find("id:downloads-count >> text:3")
 	app.Press("id:downloads")
 	app.WaitFor("text:等待下载", time.Second)
 	// The oldest two downloads share a filename and destination. Cancel the queued one.
 	app.Press("id:remove-download >> nth=0")
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("text:等待下载") })
+	app.Find("id:downloads-count >> text:2")
 	if err := os.WriteFile(filepath.Join(dir, "ReignHub.apk"), []byte("existing"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	close(f.gate)
 	app.WaitUntil(time.Second, func() bool { return s.downloads.count.GetUntracked() == 0 })
+	if app.Exists("id:downloads-count") {
+		t.Fatal("completed downloads kept their badge")
+	}
 	got, _ := os.ReadFile(filepath.Join(dir, "ReignHub.apk"))
 	if string(got) != "existing" {
 		t.Fatal("existing file overwritten")
@@ -385,7 +390,12 @@ func TestDownloadFromCardAnimatesOnlyAfterDirectoryChoice(t *testing.T) {
 	}
 	if nsgotest.Target() == "" {
 		app.Find("id:download-flight")
-		app.Advance(time.Second)
+		app.Advance(520 * time.Millisecond)
+		app.Find("id:download-flight")
+		app.Advance(180 * time.Millisecond)
+		if app.Exists("id:download-flight") {
+			t.Fatal("download flight did not settle")
+		}
 	} else {
 		app.WaitUntil(2*time.Second, func() bool { return !app.Exists("id:download-flight") })
 	}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/pkg/messagecontent"
+	"math"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -325,7 +326,7 @@ func (s *State) uploadPreviews(cx *core.Scope) core.Node {
 				)}
 		}
 		state := core.NewMemo(cx, func() string { s.read(); return u.Status })
-		status := core.View{TestID: "upload-status-" + u.Name, Style: core.Style{Height: core.Pt(30), Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: 0}, Children: []core.Node{
+		status := core.View{TestID: "upload-status-" + u.Name, Style: core.Style{Height: core.Pt(30), Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: core.Shrink(0)}, Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				status := state.Get()
 				if status == "ready" {
@@ -344,7 +345,7 @@ func (s *State) uploadPreviews(cx *core.Scope) core.Node {
 					Tooltip: tooltipCard(cx, label(cx, choose(status == "queued", messages.UploadQueued(), messages.Upload()), 12, false)), Children: []core.Node{progress}}
 			}),
 		}}
-		return core.View{TestID: "upload-" + u.Name, Style: core.Style{FlexShrink: 0, MaxWidth: core.Pct(100)}, Children: []core.Node{tile, status}}
+		return core.View{TestID: "upload-" + u.Name, Style: core.Style{FlexShrink: core.Shrink(0), MaxWidth: core.Pct(100)}, Children: []core.Node{tile, status}}
 	})
 	return attachmentStrip(cx, "upload-previews", rows, false)
 }
@@ -626,22 +627,42 @@ func messageAttachmentCard(cx *core.Scope, id string, content core.Node) core.Vi
 }
 
 func (s *State) fileTile(cx *core.Scope, get func() Object) core.Node {
+	const iconSize, gap, inset, fontSize = 18, 8, 10, 12
+	const rowInsets = 2 + iconSize + gap + 2*inset // Includes the two card borders.
+	const maxWidth = 260
 	a := core.Untracked(cx, get)
-	name := str(a, "name")
-	if name == "" {
-		name = "附件"
-	}
-	caption := singleLine(cx, func() string { return name }, 12, false)
-	captionView := core.View{TestID: "attachment-name-" + str(a, "id"), Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{caption}}
-	row := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, MinWidth: core.Pt(0), MinHeight: core.Pt(44), Gap: 8}, StyleFunc: func() core.Style {
-		right := choose(cx.Env().Desktop() && !s.mobileClient, core.Points(42), 10)
-		if s.canRevealAttachment(cx, get()) {
-			right += 32
+	name := core.NewMemo(cx, func() string {
+		if n := str(get(), "name"); n != "" {
+			return n
 		}
-		return core.Style{Padding: core.Edges{Top: 6, Bottom: 6, Left: 10, Right: right}}
-	}, Children: []core.Node{attachmentFileIcon(cx, name, 18), captionView}}
+		return "附件"
+	})
+	caption := singleLine(cx, name.Get, fontSize, false)
+	captionView := core.View{TestID: "attachment-name-" + str(a, "id"), Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{caption}}
+	actionSpace := func() core.Points { return choose(s.canRevealAttachment(cx, get()), core.Points(64), 32) }
+	if cx.Env().Desktop() && !s.mobileClient {
+		captionView.StyleFunc = func() core.Style {
+			space := actionSpace()
+			shown := &core.Style{Margin: core.Edges{Right: space}}
+			return core.Style{GroupStyle: &core.GroupStyle{Name: "attachment", Hover: shown, FocusWithin: shown}}
+		}
+	}
+	row := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, MinWidth: core.Pt(0), MinHeight: core.Pt(44), Gap: gap, Padding: core.Symmetric(6, inset)}, Children: []core.Node{attachmentFileIcon(cx, name.GetUntracked(), iconSize), captionView}}
 	card := messageAttachmentCard(cx, str(a, "id"), row)
-	return s.attachmentActions(cx, get, card, nil, false)
+	return core.View{Style: core.Style{AlignSelf: core.AlignStart, MaxWidth: core.Pct(100), MinWidth: core.Pt(0)}, StyleFunc: func() core.Style {
+		font := core.Font{Size: core.Points(fontSize * cx.Env().FontScale())}
+		advance := cx.MeasureText(name.Get(), font).Width
+		textWidth := core.Points(math.Ceil(float64(advance)))
+		width := min(maxWidth, rowInsets+textWidth)
+		st := core.Style{Width: core.Pt(width)}
+		if cx.Env().Desktop() && !s.mobileClient {
+			// A one-character name can be narrower than the action buttons.
+			activeWidth := max(width, rowInsets+actionSpace()+min(16, textWidth))
+			active := &core.Style{Width: core.Pt(activeWidth)}
+			st.Hover, st.FocusWithin = active, active
+		}
+		return st
+	}, Children: []core.Node{s.attachmentActions(cx, get, card, nil, false)}}
 }
 
 func (s *State) attachmentActions(cx *core.Scope, get func() Object, card core.View, preview func(), thumbnail bool) core.Node {
@@ -659,17 +680,21 @@ func (s *State) attachmentActions(cx *core.Scope, get func() Object, card core.V
 	fullName.TestID = "attachment-full-name"
 	fullName.Style.WhiteSpace = core.WhiteSpaceNormal
 	var openText func()
-	if preview == nil && previewableText(core.Untracked(cx, get)) {
-		openText = func() {
-			s.preview = []Object{get()}
-			s.dialog.Set("text-preview")
-		}
+	file := core.Untracked(cx, get)
+	markdown := markdownAttachment(file)
+	if preview == nil && (markdown || previewableText(file)) {
+		openText = func() { s.openTextPreview(get(), "") }
 	}
 	if s.mobileClient || !cx.Env().Desktop() {
 		if preview != nil {
 			card.Role = core.RoleButton
 			card.LabelFunc = func() string { return "预览图片 " + name() }
 			card.OnPress = func(core.PressEvent) { preview() }
+			return card
+		}
+		if markdown {
+			card.Role, card.LabelFunc = core.RoleButton, name
+			card.OnPress = func(core.PressEvent) { openText() }
 			return card
 		}
 		return attachmentFileSheet(cx, card, name, get, download, openText)
@@ -774,7 +799,7 @@ func (s *State) previewAttachment(message Message, a Object) {
 	s.dialog.Set("preview")
 }
 
-func (s *State) attachmentGallery(cx *core.Scope, get func() Message) core.Node {
+func (s *State) attachmentGallery(cx *core.Scope, get func() Message, sent bool) core.Node {
 	type groups struct{ images, files []Object }
 	attachments := core.NewMemoFunc(cx, func() groups {
 		m := get()
@@ -785,7 +810,7 @@ func (s *State) attachmentGallery(cx *core.Scope, get func() Message) core.Node 
 				continue
 			}
 			if str(a, "kind") == "image" {
-				if !inline && m.Role != "user" {
+				if !inline && !sent {
 					out.images = append(out.images, a)
 				}
 			} else {
@@ -798,6 +823,17 @@ func (s *State) attachmentGallery(cx *core.Scope, get func() Message) core.Node 
 	files := func() []Object { return attachments.Get().files }
 	key := func(a Object) string { return str(a, "id") }
 	return core.Show{When: func() bool { return len(images())+len(files()) > 0 }, Then: func(cx *core.Scope) core.Node {
+		fileRow := core.View{TestID: "attachment-files-" + get().ID, Style: core.Style{
+			Direction: core.Row, Wrap: core.Wrap, JustifyContent: choose(sent, core.JustifyEnd, core.JustifyStart),
+			Width: core.Pct(100), MinWidth: core.Pt(0), Gap: 8,
+		}, Children: []core.Node{core.Each(files, key, func(cx *core.Scope, a func() Object, _ func() int) core.Node {
+			return s.fileTile(cx, a)
+		})}}
+		if sent {
+			fileRow.TestID = "attachments-" + get().ID
+			fileRow.Style.Padding.Bottom = 8
+			return fileRow
+		}
 		return core.View{TestID: "attachments-" + get().ID, Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0), Gap: 8, Padding: core.Edges{Top: 10}}, Children: []core.Node{
 			core.Show{When: func() bool { return len(images()) > 0 }, Then: func(cx *core.Scope) core.Node {
 				return core.View{TestID: "attachment-photos-" + get().ID, Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: []core.Node{
@@ -805,9 +841,7 @@ func (s *State) attachmentGallery(cx *core.Scope, get func() Message) core.Node 
 				}}
 			}},
 			core.Show{When: func() bool { return len(files()) > 0 }, Then: func(cx *core.Scope) core.Node {
-				return cardGrid(cx, "attachment-files-"+get().ID, 260, 8,
-					core.Each(files, key, func(cx *core.Scope, a func() Object, _ func() int) core.Node { return s.fileTile(cx, a) }),
-				)
+				return fileRow
 			}},
 		}}
 	}}
@@ -924,6 +958,8 @@ func (s *State) cacheImage(key string, data []byte) {
 	}
 }
 func (s *State) resetImages() {
+	s.clearLinkLookup()
+	s.linkLookup.files = nil
 	if s.imageCancel != nil {
 		s.imageCancel()
 	}

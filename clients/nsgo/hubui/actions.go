@@ -73,7 +73,7 @@ func busyButton(cx *core.Scope, id, title string, icon func() *core.SVG, variant
 	// leading icon slot would offset text-only labels from the button's center.
 	v.Children = []core.Node{core.View{
 		TestID:    id + "-content",
-		Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 8, MinWidth: core.Pt(16), MinHeight: core.Pt(18), FlexShrink: 1},
+		Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 8, MinWidth: core.Pt(16), MinHeight: core.Pt(18), FlexShrink: core.Shrink(1)},
 		StyleFunc: func() core.Style { return core.Style{Opacity: core.Alpha(choose(busy.Get(), float32(0), float32(1)))} },
 		Children:  v.Children,
 	}, core.View{

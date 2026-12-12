@@ -18,10 +18,18 @@ import (
 	"github.com/monkeyWie/reignhub/internal/system"
 )
 
+func privateSocketPath(dir string) (string, error) {
+	return filepath.Abs(filepath.Join(dir, "codex-runtime", "host.sock"))
+}
+
+func privateServerArgs(path string) []string {
+	return []string{"-c", "features.code_mode_host=true", "app-server", "--listen", "unix://" + path}
+}
+
 // Codex owns the socket rendezvous, validates local peers and refuses to bind
 // over a live server. The stable location scopes it to a single Hub data directory.
 func privateRuntime(ctx context.Context, cli, dir string, observe rpc.Observer) (*rpc.Client, string, error) {
-	path, err := filepath.Abs(filepath.Join(dir, "codex-runtime", "host.sock"))
+	path, err := privateSocketPath(dir)
 	if err != nil {
 		return nil, "", err
 	}
@@ -53,7 +61,7 @@ func privateRuntime(ctx context.Context, cli, dir string, observe rpc.Observer) 
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	cmd := exec.Command(cli, "-c", "features.code_mode_host=true", "app-server", "--listen", "unix://"+path)
+	cmd := exec.Command(cli, privateServerArgs(path)...)
 	if err := startDetachedRuntime(cmd); err != nil {
 		return nil, "", err
 	}

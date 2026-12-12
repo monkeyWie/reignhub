@@ -98,6 +98,7 @@ func (r *Resolver) gitInfo(checkout checkout) *provider.GitInfo {
 	info := provider.GitInfo{}
 	r.repositoryKey(checkout.gitDir)
 	info.Repository = r.origins[checkout.gitDir]
+	info.RemoteURL = r.remoteURLs[checkout.gitDir]
 	if raw, err := readGitFile(filepath.Join(checkout.headDir, "HEAD"), 4096); err == nil {
 		head := strings.TrimSpace(string(raw))
 		if branch, ok := strings.CutPrefix(head, "ref: refs/heads/"); ok {

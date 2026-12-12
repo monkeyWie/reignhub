@@ -26,7 +26,7 @@ func (s *State) accountDialog(cx *core.Scope) core.Node {
 		if linked.Get() {
 			title = msg.AccountTitle()
 			content = core.View{Style: core.Style{Gap: 16}, Children: []core.Node{
-				row(s.accountAvatar(cx, 40), core.View{Style: core.Style{FlexShrink: 1}, Children: []core.Node{
+				row(s.accountAvatar(cx, 40), core.View{Style: core.Style{FlexShrink: core.Shrink(1)}, Children: []core.Node{
 					singleLine(cx, s.accountName, 16, false),
 					singleLine(cx, func() string { s.read(); return str(s.accountStatus, "plan") }, 12, true),
 				}}),

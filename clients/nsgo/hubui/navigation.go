@@ -6,34 +6,46 @@ import (
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/mobile"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
-func (s *State) brand(cx *core.Scope, size core.Points, icon bool) core.Node {
-	title := label(cx, "ReignHub", size, false)
-	title.Style.FontWeight = core.FontWeightBold
-	children := []core.Node{title}
-	if icon {
-		children = append([]core.Node{glyph(cx, lucide.Command, 22)}, children...)
+func (s *State) brand(cx *core.Scope, size core.Points, iconOnly bool) core.Node {
+	var content core.Node
+	if iconOnly {
+		content = core.Image{
+			SourceFunc: func() core.ImageSource {
+				return core.ImageSource{Data: sidebarBrandMark(cx)}
+			},
+			ResizeMode: core.Contain,
+			Style:      core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+		}
+	} else {
+		title := label(cx, "ReignHub", size, false)
+		title.Style.FontWeight = core.FontWeightBold
+		content = title
 	}
-	brand := core.View{TestID: "brand-home", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: children}
-	if isWeb() && !s.api.CanHost() {
-		brand.Role = core.RoleButton
-		brand.Label = "ReignHub 官网"
-		brand.OnPress = func(core.PressEvent) { openWebsite() }
-		brand.StyleFunc = func() core.Style {
-			return core.Style{FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: palette(cx).focus}}
-		}
-	} else if s.api.CanHost() {
-		brand.Role, brand.Label = core.RoleButton, "ReignHub · "+locales.For(cx).WorkspaceHome()
-		brand.Tooltip = tooltipCard(cx, label(cx, locales.For(cx).WorkspaceHome(), 12, false))
-		brand.OnPress = func(core.PressEvent) { s.navigation.record(nil); s.showHome() }
-		brand.StyleFunc = func() core.Style {
-			return core.Style{Hover: &core.Style{Opacity: core.Alpha(.8)}, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: palette(cx).focus}}
-		}
+	brand := core.View{TestID: "brand-home", Label: "ReignHub", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: []core.Node{content}}
+	if iconOnly {
+		target := choose(ui.Touch(cx), core.Points(44), core.Points(32))
+		brand.Style.Width, brand.Style.Height = core.Pt(target), core.Pt(target)
+		brand.Tooltip = tooltipCard(cx, label(cx, "ReignHub", 12, false))
+	}
+	brand.Role, brand.Label = core.RoleButton, "ReignHub · "+locales.For(cx).WorkspaceHome()
+	brand.OnPress = func(core.PressEvent) { s.navigation.record(nil); s.showHome() }
+	brand.StyleFunc = func() core.Style {
+		return core.Style{Hover: &core.Style{Opacity: core.Alpha(.8)}, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: palette(cx).focus}}
 	}
 	return brand
+}
+
+func (s *State) sidebarBrand(cx *core.Scope) core.Node {
+	if s.mobileClient {
+		v := s.brand(cx, 18, false).(core.View)
+		v.Style.MinHeight = core.Pt(44)
+		return v
+	}
+	return s.brand(cx, 28, true)
 }
 
 func (s *State) workspaceBack() bool {

@@ -109,9 +109,9 @@ try {
       assert.equal((await fetch(origin + path)).status, 404, path);
     }
     const shell = await (await fetch(origin + "/chat/")).text();
-    assert.match(shell, /assets\/chat\/icon.svg/);
+    assert.match(shell, /assets\/chat\/icon\.png/);
     assert.doesNotMatch(shell, /_next\//);
-    assert.equal((await fetch(origin + "/assets/chat/icon.svg")).status, 200);
+    assert.equal((await fetch(origin + "/assets/chat/icon.png")).status, 200);
     const manifest = (await (
       await fetch(origin + "/assets/chat/nsgo.json")
     ).json()) as {

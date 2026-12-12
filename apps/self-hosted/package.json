@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "node ../../scripts/platform/build-console.mjs --self-hosted && wrangler dev --port 18787",
-    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy": "wrangler d1 execute DB --remote --file=../../packages/worker-core/schema.sql --yes && wrangler deploy",
     "build": "node ../../scripts/platform/build-console.mjs --self-hosted && wrangler deploy --dry-run --outdir ../../build/worker",
     "check": "tsc --noEmit"
   }

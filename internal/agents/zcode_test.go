@@ -497,7 +497,7 @@ func TestZCodeAccountOverlay(t *testing.T) {
 		}
 	}
 	models, err := f.models()
-	if err != nil || len(models) != 2 || models[0].ID != `{"providerId":"personal","modelId":"p1"}` || models[1].Name != "GLM-X · Z.AI" {
+	if err != nil || len(models) != 2 || models[0].ID != `{"providerId":"personal","modelId":"p1"}` || models[1].Name != "GLM-X" {
 		t.Fatalf("workspace models after the overlay: %v %v", models, err)
 	}
 	// Each app-server process owns its overlay: the reader and the catalogue.
@@ -527,7 +527,7 @@ func TestZCodeAccountOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { return f.count("account-pushes") == 5 })
-	if models, err = f.models(); err != nil || len(models) != 2 || models[1].Name != "GLM-X · Z.AI" {
+	if models, err = f.models(); err != nil || len(models) != 2 || models[1].Name != "GLM-X" {
 		t.Fatalf("workspace models with a manual plan key: %v %v", models, err)
 	}
 }

@@ -6,8 +6,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"hash/fnv"
 	"net"
-	"strconv"
+	"net/netip"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -19,6 +22,7 @@ import (
 // Enrollment is returned only to the authenticated owner of this role.
 // The node checks a fresh proof of possession on every transport connection.
 type Enrollment struct {
+	Region string `json:"region,omitempty"`
 	nativepath.Endpoint
 	Namespace string `json:"namespace"`
 	Issuer    string `json:"issuer,omitempty"`
@@ -43,7 +47,10 @@ func signingMAC(key []byte, parts ...string) []byte {
 func memberKey(secret []byte, namespace, issuer, host, device, role string) []byte {
 	return signingMAC(secret, "reign-member-v2", namespace, issuer, host, device, role)
 }
-func (s *Server) Enroll(namespace, host, device, role, authority string, key ed25519.PrivateKey) *Enrollment {
+
+var regionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{0,32}$`)
+
+func (s *Server) Enroll(namespace, host, device, role, authority string, key ed25519.PrivateKey) []*Enrollment {
 	if !idPattern.MatchString(host) || !idPattern.MatchString(device) {
 		return nil
 	}
@@ -54,12 +61,14 @@ func (s *Server) Enroll(namespace, host, device, role, authority string, key ed2
 	if count == 0 {
 		return nil
 	}
-	n, _ := strconv.ParseUint(host[:8], 16, 32)
-	idx := int(n % uint64(count))
-	var node RelayNode
-	if idx < len(s.ExternalRelays) {
-		node = s.ExternalRelays[idx]
-	} else {
+	s.mu.Lock()
+	preferred := ""
+	if room := s.rooms[host]; room != nil {
+		preferred = room.preferred
+	}
+	s.mu.Unlock()
+	nodes := append([]RelayNode(nil), s.ExternalRelays...)
+	if s.nativePort != "" {
 		address := s.nativePublic
 		if address == "" {
 			name, _, err := net.SplitHostPort(authority)
@@ -68,9 +77,44 @@ func (s *Server) Enroll(namespace, host, device, role, authority string, key ed2
 			}
 			address = net.JoinHostPort(name, s.nativePort)
 		}
-		node = RelayNode{nativepath.Endpoint{Address: address, Pin: s.nativePin}, authorizationKey(key)}
+		nodes = append(nodes, RelayNode{nativepath.Endpoint{Address: address, Pin: s.nativePin}, authorizationKey(key), ""})
 	}
-	return &Enrollment{Namespace: namespace, Endpoint: node.Endpoint, Host: host, Device: device, Role: role, Key: hex.EncodeToString(memberKey(node.secret, namespace, "", host, device, role))}
+	slices.SortFunc(nodes, func(a, b RelayNode) int {
+		if a.Pin == b.Pin {
+			return 0
+		}
+		if a.Pin == preferred {
+			return -1
+		}
+		if b.Pin == preferred {
+			return 1
+		}
+		if x, y := relayWeight(host, a.Pin), relayWeight(host, b.Pin); x != y {
+			if x > y {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Pin, b.Pin)
+	})
+	seen := map[string]bool{}
+	var ordered, other []RelayNode
+	for _, node := range nodes {
+		if node.Region != "" && seen[node.Region] {
+			other = append(other, node)
+		} else {
+			ordered = append(ordered, node)
+		}
+		seen[node.Region] = true
+	}
+	var result []*Enrollment
+	for _, node := range append(ordered, other...) {
+		result = append(result, &Enrollment{Region: node.Region, Namespace: namespace, Endpoint: node.Endpoint, Host: host, Device: device, Role: role, Key: hex.EncodeToString(memberKey(node.secret, namespace, "", host, device, role))})
+		if len(result) == 3 {
+			break
+		}
+	}
+	return result
 }
 
 // Hosts maintain assigned managed registrations even when no controller is online.
@@ -84,6 +128,44 @@ func (r *Routes) HostRefreshAfter(now time.Time) time.Duration {
 type RouteCredentials struct {
 	atomic.Pointer[Routes]
 	consumers atomic.Int32
+	Initial   chan *Routes
+	published atomic.Bool
+}
+
+// Push updates live node consumers immediately. Only the first plan may
+// schedule new candidates; a lease refresh cannot reopen a settled race.
+func (s *RouteCredentials) Push(plan *Routes) {
+	if plan == nil || s == nil {
+		return
+	}
+	s.Store(plan)
+	if s.Initial != nil && s.published.CompareAndSwap(false, true) {
+		s.Initial <- plan
+	}
+}
+
+func (s *RouteCredentials) Bootstrap(ctx context.Context, fetch func(context.Context) (Routes, error)) *Routes {
+	select {
+	case <-ctx.Done():
+		return nil
+	case p := <-s.Initial:
+		return p
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if fetch == nil {
+		return nil
+	}
+	r, err := fetch(ctx)
+	if err != nil {
+		return nil
+	}
+	select {
+	case p := <-s.Initial:
+		return p
+	default:
+	}
+	s.Store(&r)
+	return &r
 }
 
 // After the initial race only live managed node links consume new tickets.
@@ -136,7 +218,7 @@ func (r *Routes) DiagnosticNodes(registered func(*Enrollment) bool) []map[string
 		} else if r.Expires > 0 && r.Expires <= time.Now().Unix() {
 			state = "expired"
 		}
-		out = append(out, map[string]any{"udp": udp, "tcp": tcp, "wss": wss, "state": state})
+		out = append(out, map[string]any{"udp": udp, "tcp": tcp, "wss": wss, "state": state, "region": n.Region})
 	}
 	return out
 }
@@ -188,4 +270,35 @@ func (s *RouteCredentials) Renew(ctx context.Context, l *nativepath.Link, e *Enr
 			}
 		}
 	}()
+}
+
+func relayWeight(host, pin string) uint32 {
+	h := fnv.New32a()
+	h.Write([]byte(host + ":" + pin))
+	return h.Sum32()
+}
+
+// A Go control has no geolocation service. Prefer only a known nearby network,
+// without resolving any hostnames or retaining the source address.
+func (s *Server) preferredRelay(host, remote string) string {
+	addr, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return ""
+	}
+	ip := addr.Addr().Unmap()
+	bits := 48
+	if ip.Is4() {
+		bits = 24
+	}
+	prefix := netip.PrefixFrom(ip, bits)
+	var best string
+	for _, n := range s.ExternalRelays {
+		for _, address := range []string{n.Address, n.UDPAddress, n.TCPAddress} {
+			dst, err := netip.ParseAddrPort(address)
+			if err == nil && prefix.Contains(dst.Addr().Unmap()) && (best == "" || relayWeight(host, n.Pin) > relayWeight(host, best)) {
+				best = n.Pin
+			}
+		}
+	}
+	return best
 }

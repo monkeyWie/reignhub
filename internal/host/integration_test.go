@@ -82,6 +82,10 @@ func TestDevicePairingControlAndRevocation(t *testing.T) {
 	})
 	code := info["connectionId"].(string)
 	hostID := info["deviceId"].(string)
+	status := invoke(t, manager, "host.account.status", nil).(map[string]any)
+	if status["linked"] != false || status["service"] != server.URL || status["self"] != hostID {
+		t.Fatal("self-hosted status should come from local service discovery")
+	}
 	// A valid service identity cannot read any host data before approval.
 	intruder, _ := device.NewIdentity("not paired")
 	intruder, e = device.Register(ctx, server.URL, intruder, false)

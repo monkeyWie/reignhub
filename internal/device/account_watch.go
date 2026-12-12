@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,6 +21,30 @@ func WithAccountChange(ctx context.Context, changed func(string)) context.Contex
 }
 
 func watchAccount(ctx context.Context, service, token string) error {
+	return watchEvents(ctx, service, token, "/api/account/device-watch")
+}
+
+func WaitOnline(ctx context.Context, target PresenceTarget) error {
+	if target.Host == "" || target.Token == "" {
+		return errors.New("missing pairing")
+	}
+	online, cancel := context.WithCancel(ctx)
+	defer cancel()
+	found := false
+	watch := WithAccountChange(online, func(event string) {
+		if event == "online:"+target.Host {
+			found = true
+			cancel()
+		}
+	})
+	err := watchEvents(watch, target.Service, target.Token, "/p2p/v3/signal?role=client&watch=1&id="+url.QueryEscape(target.Host))
+	if found {
+		return ctx.Err()
+	}
+	return err
+}
+
+func watchEvents(ctx context.Context, service, token, path string) error {
 	changed, _ := ctx.Value(accountObserverKey{}).(func(string))
 	if changed == nil {
 		return errors.New("account watch requires an observer")
@@ -29,7 +54,7 @@ func watchAccount(ctx context.Context, service, token string) error {
 		return err
 	}
 	setup, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
-	ws, _, err := websocket.Dial(setup, "ws"+strings.TrimPrefix(base, "http")+"/api/account/device-watch", accountWatchOptions("auth."+base64.RawURLEncoding.EncodeToString([]byte(token))))
+	ws, _, err := websocket.Dial(setup, "ws"+strings.TrimPrefix(base, "http")+path, accountWatchOptions("auth."+base64.RawURLEncoding.EncodeToString([]byte(token))))
 	stop()
 	if err != nil {
 		return err

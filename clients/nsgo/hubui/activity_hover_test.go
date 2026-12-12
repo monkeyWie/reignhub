@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -11,6 +12,22 @@ import (
 
 func TestActivityHoverLight(t *testing.T) { testActivityHover(t, false) }
 func TestActivityHoverDark(t *testing.T)  { testActivityHover(t, true) }
+
+func TestActivitySummaryFollowsRunningTool(t *testing.T) {
+	command := Object{"status": "inProgress", "activities": []Object{{"kind": "command"}}}
+	m := Message{Live: true, Tools: []Object{{"status": "completed", "activities": []Object{{"kind": "read"}}}, command}}
+	if got := summarizeActivity(m); got != (activitySummary{"正在运行命令", "command", true}) {
+		t.Fatal(got)
+	}
+	command["status"] = "completed"
+	if got := summarizeActivity(m); got != (activitySummary{"读取文件 1 · 运行命令 1", "group", false}) {
+		t.Fatal(got)
+	}
+	m.Tools = m.Tools[:1]
+	if got := summarizeActivity(m); got != (activitySummary{"读取文件 1", "read", false}) {
+		t.Fatal(got)
+	}
+}
 
 func TestCommandContentOnlyAppearsInsideExpandedActivity(t *testing.T) {
 	script := "python3 - <<'PY'\n" + strings.Repeat("print('fixture')\n", 20) + "PY"
@@ -34,6 +51,19 @@ func TestCommandContentOnlyAppearsInsideExpandedActivity(t *testing.T) {
 	if !app.Exists("text:正在运行命令") {
 		t.Fatal("missing compact running label")
 	}
+	app.WaitFor("id:activity-sweep", time.Second)
+	if nsgotest.Target() == "" {
+		start := app.Find("id:activity-sweep").Animated.TranslateX
+		app.Advance(500 * time.Millisecond)
+		if app.Find("id:activity-sweep").Animated.TranslateX <= start {
+			t.Fatal("running highlight did not move across the label")
+		}
+		app.SetEnvironment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, ReduceMotion: true})
+		app.WaitUntil(time.Second, func() bool { return !app.Exists("id:activity-sweep") })
+		app.Find("text:正在运行命令")
+		app.SetEnvironment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+		app.WaitFor("id:activity-sweep", time.Second)
+	}
 	if app.Exists("text:"+script) || app.Exists("text:正在运行 "+script) {
 		t.Fatal("collapsed command exposed its script")
 	}
@@ -43,7 +73,7 @@ func TestCommandContentOnlyAppearsInsideExpandedActivity(t *testing.T) {
 	app.Post(appendCommentary)
 	app.Settle()
 	app.Find("text:运行命令 1")
-	if app.Exists("text:"+script) || app.Exists("text:正在运行命令") {
+	if app.Exists("text:"+script) || app.Exists("text:正在运行命令") || app.Exists("id:activity-sweep") {
 		t.Fatal("historical command retained details or active status")
 	}
 }

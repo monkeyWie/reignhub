@@ -56,7 +56,7 @@ func TestGitMetadataUsesExecutionCheckoutAndRefreshes(t *testing.T) {
 	if main.GitInfo.Branch != "main" || linked.GitInfo.Branch != "feature/sidebar" || linked.ProjectDir != main.ProjectDir || linked.ProjectKey != main.ProjectKey {
 		t.Fatal("worktree lost its own branch or shared project identity", main, linked)
 	}
-	if linked.GitInfo.Repository != "example.com/team/repo" {
+	if linked.GitInfo.Repository != "example.com/team/repo" || linked.GitInfo.RemoteURL != "https://example.com/team/repo.git" {
 		t.Fatal("unsafe or missing repository name", linked.GitInfo)
 	}
 	write(filepath.Join(workGit, "HEAD"), strings.Repeat("a", 40)+"\n")
@@ -110,5 +110,18 @@ func TestGitMetadataOptionalAndBounded(t *testing.T) {
 	}
 	if repositoryAddress("file:///private/repo") != "" || repositoryAddress("/private/repo") != "" {
 		t.Fatal("local remote path exposed")
+	}
+}
+
+func TestCopyableGitOrigin(t *testing.T) {
+	for remote, want := range map[string]string{
+		"git@example.org:org/repo.git":                                "git@example.org:org/repo.git",
+		"ssh://alice:secret@example.org:2222/a.git?key=secret#anchor": "ssh://example.org:2222/a.git",
+		"https://token@example.org/a.git?sig=secret#part":             "https://example.org/a.git",
+		"file:///a/repo.git":                                          "", "/local/clone": "", `C:\\work\\repo`: "", "D:repo": "",
+	} {
+		if got := repositoryURL(remote); got != want {
+			t.Errorf("copy address %q, want %q", got, want)
+		}
 	}
 }

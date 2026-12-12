@@ -1,4 +1,6 @@
-// Package appdb owns the native application's private SQLite connection pool.
+//go:build !js
+
+// Package appdb owns the application's private SQLite connection pool.
 package appdb
 
 import (
@@ -69,7 +71,7 @@ func Open(path string) (*Handle, error) {
 			return nil, err
 		}
 		db.SetMaxOpenConns(4)
-		if _, err = db.Exec(schema); err != nil {
+		if _, err = db.Exec("PRAGMA journal_mode=WAL;" + schema); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("initialize application database: %w", err)
 		}

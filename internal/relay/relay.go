@@ -17,6 +17,7 @@ import (
 )
 
 type Frame struct {
+	Channel    string  `json:"channel,omitempty"`
 	IdleSignal bool    `json:"idleSignal,omitempty"`
 	RoutePlan  *Routes `json:"routePlan,omitempty"`
 	Probe      bool    `json:"probe,omitempty"`
@@ -45,8 +46,9 @@ func (c *connection) send(f Frame) error {
 }
 
 type relayRoom struct {
-	host    *connection
-	clients map[string]*connection
+	preferred string
+	host      *connection
+	clients   map[string]*connection
 }
 type Server struct {
 	nodeSockets                         int
@@ -56,9 +58,11 @@ type Server struct {
 	token                               string
 	mu                                  sync.Mutex
 	rooms                               map[string]*relayRoom
+	waiting                             map[string]map[chan struct{}]bool
 	Authorize                           func(credential, host, role string) (string, bool)
 	AuthorizeContext                    func(context.Context, string, string, string) (string, bool)
 	Grant                               func(host, device, role string) string
+	Plan                                func(host, device, role, authority string) *Routes
 	DisableWebSocket                    bool
 	RelayAllowed                        func(host, device, role string) bool
 	Origins                             []string
@@ -162,6 +166,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stopClose := context.AfterFunc(s.ctx, func() { _ = ws.CloseNow() })
 	defer stopClose()
 	ws.SetReadLimit(2 << 20)
+	if role == "client" && r.URL.Path == "/p2p/v3/signal" && r.URL.Query().Get("watch") == "1" {
+		s.watchOnline(r.Context(), ws, id, credential, deviceID)
+		return
+	}
 	if r.URL.Path == "/p2p/v3/relay" {
 		peer := r.URL.Query().Get("peer")
 		s.mu.Lock()
@@ -259,8 +267,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		room = &relayRoom{host: c, clients: make(map[string]*connection)}
+		room = &relayRoom{host: c, preferred: s.preferredRelay(id, r.RemoteAddr), clients: make(map[string]*connection)}
 		s.rooms[id] = room
+		for wake := range s.waiting[id] {
+			close(wake)
+		}
+		delete(s.waiting, id)
 		if old != nil {
 			sockets := []*websocket.Conn{old.host.ws}
 			for _, c := range old.clients {
@@ -309,7 +321,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = room.host.send(Frame{Peer: peer, Kind: "bye"})
 		}
 	}()
-	err = c.send(Frame{Peer: peer, Kind: "welcome", Protocol: 3, AllowRelay: allowWebSocket})
+	plan := func() *Routes {
+		if s.Plan == nil || !allowedRelay {
+			return &Routes{}
+		}
+		return s.Plan(id, deviceID, role, r.Host)
+	}
+	err = c.send(Frame{Peer: peer, Kind: "welcome", Protocol: 3, AllowRelay: allowWebSocket, RoutePlan: plan()})
 	close(c.welcomed)
 	if err != nil {
 		return
@@ -364,7 +382,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if s.Grant != nil {
 				ticket = s.Grant(id, deviceID, role)
 			}
-			if c.send(Frame{Kind: "lease", Peer: peer, Grant: ticket, AllowRelay: allowWebSocket}) != nil {
+			if c.send(Frame{Kind: "lease", Peer: peer, Grant: ticket, AllowRelay: allowWebSocket, RoutePlan: plan()}) != nil {
 				return
 			}
 			if role == "client" {
@@ -372,9 +390,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if f.Kind != "signal" && f.Kind != "hello" {
+		if f.Kind != "signal" && f.Kind != "hello" || !ValidChannel(f.Channel) {
 			return
 		}
+		f = Frame{Kind: f.Kind, Peer: f.Peer, Body: f.Body, Channel: f.Channel}
 		s.mu.Lock()
 		target := room.host
 		if role == "host" {
@@ -395,6 +414,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func ValidChannel(name string) bool {
+	return name == "" || name == "QUIC" || name == "TCP" || name == "WebRTC"
 }
 
 func replyPing(ctx context.Context, ws *websocket.Conn) bool {

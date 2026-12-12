@@ -53,7 +53,7 @@ curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/p2p/v3/config
 ## 本地验证
 
 ```sh
-pnpm exec wrangler d1 migrations apply DB --local
+pnpm exec wrangler d1 execute DB --local --file=packages/worker-core/schema.sql --yes
 pnpm exec wrangler dev --port 8787
 ```
 

@@ -1,4 +1,5 @@
 "use client";
+import { BrandMark } from "@reignhub/account-ui";
 import { useT, useLocale } from "./locale";
 import { LocalizedLink as Link } from "./locale";
 import { localizeHref, switchLocale } from "../lib/i18n";
@@ -20,7 +21,7 @@ export function SiteHeader() {
     <header className="site-header">
       <div className="site-header-inner">
         <Link href="/" className="brand" aria-label={t("ReignHub 首页")}>
-          <span className="brand-symbol">♜</span> ReignHub
+          <BrandMark size={28} /> ReignHub
         </Link>
         <nav className="site-nav" aria-label={t("主导航")}>
           {links.map(([href, title]) => (

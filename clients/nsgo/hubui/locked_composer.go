@@ -140,12 +140,12 @@ func (s *State) lockedComposer(cx *core.Scope) core.Node {
 	retryButton.Disabled = busy
 	title := label(cx, l.LockedChat(), 14, false)
 	title.Style.FontWeight = core.FontWeightSemibold
-	info := core.View{Style: core.Style{Direction: core.Row, Gap: 12, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+	info := core.View{Style: core.Style{Direction: core.Row, Gap: 12, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
 		glyph(cx, lucide.LockKeyhole, 17),
-		core.View{Style: core.Style{Gap: 4, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{title, label(cx, l.LockedChatHint(), 13, true)}},
+		core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{title, label(cx, l.LockedChatHint(), 13, true)}},
 	}}
 	compact := core.NewSignal(cx, cx.Env().Window().Width < compactBreakpoint)
-	actions := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: 0}, Children: []core.Node{
+	actions := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(0)}, Children: []core.Node{
 		core.Show{When: func() bool { return !compact.Get() }, Then: func(cx *core.Scope) core.Node {
 			return core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(24), Margin: core.Edges{Right: 8}}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }}
 		}}, retryButton, fork,

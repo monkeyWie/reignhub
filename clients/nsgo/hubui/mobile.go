@@ -21,20 +21,16 @@ func (s *State) compactWorkspace(cx *core.Scope) core.Node {
 		}
 		return s.key()
 	})
-	accountHome := core.NewMemo(cx, func() bool { s.read(); return !s.api.CanHost() && s.selected == nil && len(s.accountDevices) > 0 })
 	cx.Cleanup(func() { s.mobileSidebarOpen.Set(false) })
 	return core.View{TestID: "compact-workspace", Style: fill, Children: []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			selection.Get()
-			if accountHome.Get() {
-				return s.directory(cx)
-			}
 			return core.Untracked(cx, func() core.Node {
 				if s.selected != nil {
 					return s.conversation(cx, true)
 				}
 				return core.View{Style: fill, Children: []core.Node{
-					core.View{TestID: "compact-home-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(8, 12), FlexShrink: 0}, Children: []core.Node{s.mobileMenuButton(cx), s.compactHistoryButtons(cx), s.brand(cx, 16, false), spacer(), s.restorePreviewButton(cx), s.downloadButton(cx)}},
+					core.View{TestID: "compact-home-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(8, 12), FlexShrink: core.Shrink(0)}, Children: []core.Node{s.mobileMenuButton(cx), s.compactHistoryButtons(cx), s.brand(cx, 16, false), spacer(), s.restorePreviewButton(cx), s.downloadButton(cx)}},
 					s.home(cx),
 				}}
 			})

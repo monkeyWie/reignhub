@@ -67,14 +67,21 @@ func TestSidebarTogglePreservesWorkspace(t *testing.T) {
 		t.Helper()
 		back := globalBounds(app.Find("id:navigate-back"))
 		forward := globalBounds(app.Find("id:navigate-forward"))
+		for id, arrow := range map[string]core.Bounds{"new-session": back, "session-filters": forward} {
+			button := globalBounds(app.Find("id:" + id))
+			if math.Abs(float64((arrow.Origin.X+arrow.Size.Width/2)-(button.Origin.X+button.Size.Width/2))) > 1 {
+				t.Fatalf("%s and its navigation arrow have different center lines: %v, %v", id, button, arrow)
+			}
+		}
 		if toggle.Origin.X+toggle.Size.Width > back.Origin.X+1 || back.Origin.X+back.Size.Width > forward.Origin.X+1 || forward.Origin.X+forward.Size.Width > globalBounds(app.Find("id:sidebar-container")).Size.Width {
 			t.Fatal("sidebar and navigation controls overlap or extend outside the sidebar", toggle, back, forward)
 		}
-		if isWeb() {
-			brand := globalBounds(app.Find("id:brand-home"))
-			if math.Abs(float64(toggle.Origin.Y+toggle.Size.Height/2-brand.Origin.Y-brand.Size.Height/2)) > 1 || brand.Origin.X+brand.Size.Width > toggle.Origin.X {
-				t.Fatal("Web sidebar heading must share one row", brand, toggle)
-			}
+		if gap := directory.Origin.X + globalBounds(app.Find("id:sidebar-container")).Size.Width - forward.Origin.X - forward.Size.Width; math.Abs(float64(gap-sidebarActionInset)) > 1 {
+			t.Fatal("navigation is not aligned with the sidebar trailing inset", gap)
+		}
+		brand := globalBounds(app.Find("id:brand-home"))
+		if math.Abs(float64(toggle.Origin.Y+toggle.Size.Height/2-brand.Origin.Y-brand.Size.Height/2)) > 1 || brand.Origin.X+brand.Size.Width > toggle.Origin.X {
+			t.Fatal("sidebar heading must share one row", brand, toggle)
 		}
 	}
 	checkHeading(toggle)
@@ -93,6 +100,9 @@ func TestSidebarTogglePreservesWorkspace(t *testing.T) {
 	app.Settle()
 	resizedToggle := globalBounds(app.Find("id:toggle-sidebar"))
 	checkHeading(resizedToggle)
+	app.Post(func() { s.sessionWidth.Set(260) })
+	app.Settle()
+	checkHeading(globalBounds(app.Find("id:toggle-sidebar")))
 	app.Post(func() { s.cx.Post(func() { s.sessionWidth.Set(300) }) })
 	app.Settle()
 	app.Screenshot("sidebar-toggle-expanded-light")

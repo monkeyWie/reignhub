@@ -14,7 +14,7 @@ func (s *State) workSummary(cx *core.Scope, get func() Message) core.Node {
 	title := func() string { return workSummaryTitle(locales.For(cx), get().DurationMS) }
 	toggle := button(cx, "work-toggle-"+id, "", nil, "ghost", func() { open.Set(!open.Get()) }).(core.View)
 	toggle.LabelFunc = title
-	toggle.Children = []core.Node{core.Text{ContentFunc: title, MaxLines: 1, Style: core.Style{FontSize: 13, LineHeight: 18, FlexShrink: 1, MinWidth: core.Pt(0)}}}
+	toggle.Children = []core.Node{core.Text{ContentFunc: title, MaxLines: 1, Style: core.Style{FontSize: 13, LineHeight: 18, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}}}
 	toggle.Expanded = open.Get
 	toggle.Style.Padding, toggle.Style.AlignSelf = core.Symmetric(8, 0), core.AlignStart
 	toggle.StyleFunc = func() core.Style {

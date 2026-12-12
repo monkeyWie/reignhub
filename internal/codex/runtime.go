@@ -39,6 +39,11 @@ func (p *Provider) notifyReadyWaitersLocked() {
 func (p *Provider) startAppServer(ctx context.Context) error {
 	p.connectMu.Lock()
 	defer p.connectMu.Unlock()
+	return p.connectAppServer(ctx)
+}
+
+// The caller holds connectMu across backend replacement and reconnection.
+func (p *Provider) connectAppServer(ctx context.Context) error {
 	p.mu.Lock()
 	b, c := p.ipc, p.client
 	p.mu.Unlock()

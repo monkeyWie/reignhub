@@ -37,6 +37,7 @@ func (s *State) refreshAfterSend(key, target, provider, session string, reconcil
 // Local messages are an overlay, never synthetic Agent turns. Only a fresh
 // complete snapshot may clear a definitively failed submission without an echo.
 type outgoingMessage struct {
+	PendingTitle string          `json:"pendingTitle,omitempty"`
 	ID           string          `json:"id"`
 	Text         string          `json:"text"`
 	Model        string          `json:"model,omitempty"`
@@ -114,12 +115,13 @@ func newOutgoingMessage(body, model string, uploads []*Upload) *outgoingMessage 
 	return m
 }
 
-func (s *State) queueOutgoing(body string, uploads []*Upload) *outgoingMessage {
+func (s *State) queueOutgoing(body string, uploads []*Upload, title string) *outgoingMessage {
 	if s.reading != nil {
 		s.latestPage()
 	}
 	s.restoreOutgoing(s.transcript)
 	m := newOutgoingMessage(body, s.model, uploads)
+	m.PendingTitle = title
 	if turns := objects(s.transcript["turns"]); len(turns) > 0 && activeTurn(s.transcript) == nil {
 		m.PreviousTurn = str(turns[len(turns)-1], "id")
 	}
@@ -138,6 +140,9 @@ func (s *State) queueOutgoing(body string, uploads []*Upload) *outgoingMessage {
 		}
 	}
 	s.outgoing[s.key()] = append(s.outgoing[s.key()], m)
+	d := s.drafts[s.key()]
+	d.History = nil
+	s.drafts[s.key()] = d
 	s.submittedDraft, s.submittedDraftSession = s.draft.GetUntracked(), s.key()
 	s.draft.Set("")
 	s.uploads = nil

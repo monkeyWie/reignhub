@@ -25,11 +25,11 @@ pnpm install --frozen-lockfile
 pnpm check
 pnpm test
 pnpm build:web
-pnpm exec wrangler d1 migrations apply DB --local
+pnpm exec wrangler d1 execute DB --local --file=packages/worker-core/schema.sql --yes
 pnpm exec wrangler dev --port 8787
 ```
 
-打开 `http://localhost:8787/chat`。此 Worker 只包含控制台与服务。官网或文档开发使用 `pnpm dev:site`。需要验证官网完整路由及浏览器语言选择时，运行 `pnpm build:site`，应用本地 D1 迁移并启动 Wrangler，两步均添加 `--config apps/site/wrangler.jsonc`。英文页面不带语言前缀，中文使用 `/zh-CN`；官网 SEO 检查可设置 `SITE_URL`。
+打开 `http://localhost:8787/chat`。此 Worker 只包含控制台与服务。官网或文档开发使用 `pnpm dev:site`。需要验证官网完整路由及浏览器语言选择时，运行 `pnpm build:site`，初始化本地 D1并启动 Wrangler，两步均添加 `--config apps/site/wrangler.jsonc`。英文页面不带语言前缀，中文使用 `/zh-CN`；官网 SEO 检查可设置 `SITE_URL`。
 
 ## 原生 UI
 

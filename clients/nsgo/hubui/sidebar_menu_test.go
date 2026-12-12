@@ -113,20 +113,7 @@ func TestSidebarFooterAccountAndActions(t *testing.T) {
 	if newChat.Size != filter.Size || newChat.Origin.Y != filter.Origin.Y || newChat.Origin.X+newChat.Size.Width > filter.Origin.X || filter.Origin.X != devices.Origin.X || filter.Size.Width != devices.Size.Width {
 		t.Fatal("sidebar actions are off axis", newChat, filter, devices)
 	}
-	buttonInk := func(id string) core.Color {
-		node := app.Find("id:" + id)
-		for len(node.Children) > 0 {
-			node = node.Children[0]
-		}
-		for _, op := range node.Ops {
-			if op.Color != 0 {
-				return op.Color
-			}
-		}
-		t.Fatalf("missing icon color for %s", id)
-		return 0
-	}
-	if buttonInk("new-session") != buttonInk("session-filters") {
+	if buttonInk(t, app, "new-session") != buttonInk(t, app, "session-filters") {
 		t.Fatal("persistent toolbar icons differ in color")
 	}
 	if newChat.Origin.Y >= footer.Origin.Y || search.Origin.X+search.Size.Width > newChat.Origin.X {
@@ -153,4 +140,19 @@ func TestSidebarFooterAccountAndActions(t *testing.T) {
 	app.Find("id:server-settings")
 	app.Find("id:account-menu")
 	app.Screenshot("sidebar-account-menu")
+}
+
+func buttonInk(t *testing.T, app *nsgotest.App, id string) core.Color {
+	t.Helper()
+	node := app.Find("id:" + id)
+	for len(node.Children) > 0 {
+		node = node.Children[0]
+	}
+	for _, op := range node.Ops {
+		if op.Color != 0 {
+			return op.Color
+		}
+	}
+	t.Fatalf("missing icon color for %s", id)
+	return 0
 }

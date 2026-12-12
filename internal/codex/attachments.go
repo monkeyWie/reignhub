@@ -30,9 +30,13 @@ func (p *Provider) providerID() string {
 func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *provider.Turn, raw json.RawMessage) {
 	var native struct {
 		Items []struct {
-			ID, Type, SavedPath, Cwd, Status, AggregatedOutput string
-			ExitCode                                           *int
-			Content, Input                                     json.RawMessage
+			ID, Type, SavedPath, Path, Cwd, Status, AggregatedOutput string
+			ExitCode                                                 *int
+			Content, Input                                           json.RawMessage
+			Changes                                                  []struct {
+				Path string
+				Kind nativeChangeKind
+			}
 		}
 	}
 	if json.Unmarshal(raw, &native) != nil {
@@ -43,11 +47,36 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 		byID[turn.Items[i].ID] = i
 	}
 	scope := assets.Scope(p.providerID(), session)
+	home, _ := os.UserHomeDir()
+	codexHome := codexProjectHome()
 	// Successful commands can run in another project during this turn. Keep
 	// their owner-reported cwd and output local, even when paging hides the tool row.
 	type execution struct{ dir, output string }
 	var executions []execution
+	edited := map[string]bool{}
+	viewed := map[string]bool{}
 	for _, n := range native.Items {
+		// Native tool evidence may be outside the controller's visible page.
+		if n.Type == "fileChange" && n.Status == "completed" {
+			for _, change := range n.Changes {
+				path := editPath(cwd, change.Path)
+				switch change.Kind.Type {
+				case "update", "add":
+					if change.Kind.Move != "" {
+						delete(edited, path)
+						path = editPath(cwd, change.Kind.Move)
+					}
+					if path != "" {
+						edited[path] = true
+					}
+				case "delete":
+					delete(edited, path)
+				}
+			}
+		}
+		if n.Type == "imageView" && (n.Status == "" || n.Status == "completed") && filepath.IsAbs(n.Path) {
+			viewed[filepath.Clean(n.Path)] = true
+		}
 		if n.Type == "commandExecution" && n.Status == "completed" && (n.ExitCode == nil || *n.ExitCode == 0) && n.AggregatedOutput != "" {
 			dir, _ := filelink.Path(n.Cwd)
 			if filepath.IsAbs(dir) {
@@ -159,8 +188,11 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 				source, inline = string(link.Destination), true
 			case *ast.Link:
 				source = string(link.Destination)
-				if _, location := filelink.Path(source); location {
-					return ast.WalkContinue, nil
+				if path, location := filelink.Path(source); location {
+					if !filelink.IsMarkdown(path) {
+						return ast.WalkContinue, nil
+					}
+					inline = true
 				}
 			default:
 				return ast.WalkContinue, nil
@@ -170,17 +202,23 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 				return ast.WalkContinue, nil
 			}
 			rootDir := cwd
+			pictureExport, snapshot := false, false
+			assistantImage := n.Type == "agentMessage" && filelink.IsRasterImage(path)
 			threadRoot, artifact := visualizationThreadRoot(session, path)
 			switch {
 			case artifact && threadRoot == "":
 				return ast.WalkContinue, nil
-			case artifact && n.Type == "agentMessage" && inline && isRasterImagePath(path):
+			case artifact && assistantImage:
 				rootDir = threadRoot
 			case !beneath(cwd, path):
 				rootDir = p.assets.Root
 				if !beneath(rootDir, path) {
 					rootDir = ""
-					if n.Type == "agentMessage" {
+					if assistantImage {
+						rootDir = pictureOutputRoot(home, path)
+						pictureExport = rootDir != ""
+					}
+					if rootDir == "" && n.Type == "agentMessage" {
 						for _, run := range executions {
 							if reportedArtifact(run.output, filepath.ToSlash(path)) && beneath(run.dir, path) && workspace.GitCommonDir(run.dir) != "" {
 								rootDir = run.dir
@@ -190,6 +228,32 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 					}
 				}
 			}
+			// Codex artifact albums can be shared by multiple threads. Bind each
+			// referenced picture to an earlier tool result in this turn.
+			if rootDir == "" && assistantImage && filepath.IsAbs(codexHome) {
+				rel, err := filepath.Rel(filepath.Join(codexHome, "artifacts"), path)
+				if err == nil && rel != "." && filepath.IsLocal(rel) {
+					snapshot = viewed[path]
+					for _, run := range executions {
+						if reportedArtifact(run.output, filepath.ToSlash(path)) {
+							snapshot = true
+							break
+						}
+					}
+					if snapshot {
+						rootDir = codexHome
+					}
+				}
+			}
+			changedFile := false
+			if rootDir == "" && n.Type == "agentMessage" && edited[path] {
+				rootDir = workspace.GitCheckoutRoot(filepath.Dir(path))
+				changedFile = rootDir != ""
+			}
+			if rootDir == "" && assistantImage && viewed[path] {
+				rootDir = viewedTempRoot(path)
+				snapshot = rootDir != ""
+			}
 			if rootDir == "" {
 				return ast.WalkContinue, nil
 			}
@@ -198,7 +262,17 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 					return ast.WalkContinue, nil
 				}
 			}
-			a := p.assets.ImportFile(ctx, scope, turn.ID+"/"+n.ID+"/link/"+source, path, rootDir, inline)
+			ref := messageLinkRef(turn.ID, n.ID, source)
+			var a provider.Attachment
+			if changedFile {
+				a = p.assets.ImportChangedFile(ctx, scope, ref, path, rootDir, inline)
+			} else if snapshot {
+				a = p.assets.SnapshotRasterFile(ctx, scope, ref, path, rootDir, inline)
+			} else if pictureExport {
+				a = p.assets.ImportRasterFile(ctx, scope, ref, path, rootDir, inline)
+			} else {
+				a = p.assets.ImportFile(ctx, scope, ref, path, rootDir, inline)
+			}
 			a.Source = source
 			item.Attachments = append(item.Attachments, a)
 			if len(item.Attachments) >= 32 {
@@ -207,6 +281,61 @@ func (p *Provider) attachments(ctx context.Context, session, cwd string, turn *p
 			return ast.WalkContinue, nil
 		})
 	}
+}
+
+// Native change paths are filenames, so literal percent and fragment characters survive.
+func editPath(cwd, name string) string {
+	if filepath.IsAbs(name) {
+		return filepath.Clean(name)
+	}
+	if filepath.IsAbs(cwd) && filepath.IsLocal(name) {
+		return filepath.Join(cwd, name)
+	}
+	return ""
+}
+
+// A native imageView authorizes only its named temporary image. Accept the
+// host's per-user temp directory and the system /tmp where it is absolute.
+func viewedTempRoot(path string) string {
+	for _, dir := range []string{os.TempDir(), "/tmp"} {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil || filepath.Dir(resolved) == resolved {
+			continue
+		}
+		for _, root := range []string{dir, resolved} {
+			rel, err := filepath.Rel(root, path)
+			if err == nil && rel != "." && filepath.IsLocal(rel) {
+				return root
+			}
+		}
+	}
+	return ""
+}
+
+// Only the application's picture output directory is shared for inline images.
+// Anchor it to the host user's home so a redirected album cannot widen access.
+func pictureOutputRoot(home, path string) string {
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	album := filepath.Join("Pictures", "ReignHub")
+	root := filepath.Join(home, album)
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return ""
+	}
+	resolvedHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return ""
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil || resolvedRoot != filepath.Join(resolvedHome, album) || !beneath(root, path) {
+		return ""
+	}
+	return root
 }
 
 // A reference may name a workspace artifact or Codex's dated directory for
@@ -249,14 +378,6 @@ func visualizationThreadRoot(session, path string) (string, bool) {
 		return "", true
 	}
 	return root, true
-}
-
-func isRasterImagePath(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
-		return true
-	}
-	return false
 }
 
 // Match the whole reported owner path, including its extension. A similarly

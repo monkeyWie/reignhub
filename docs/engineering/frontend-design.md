@@ -6,6 +6,8 @@ These are required interaction and review criteria, not a claim that every platf
 
 The composer groups searchable models and model-specific thinking effort in one picker. Phones use a bottom sheet above the keyboard with a fixed search field and effort control around a scrollable model list. Search, selection, scrolling and slider gestures keep the sheet open. A backdrop press or a back action dismisses it. The Agent rail and the model choices put available entries first and retain catalogue order within each group. Model rows keep a trailing selection check and show a vision badge when the model advertises image input. The trigger reads “Choose model” throughout the open popover. When closed, it shows the model name and its confirmed effort level separated by a space, including during an active turn. Render the effort in secondary text. Models without a reported level show their name alone. While a phone waits for the selected model’s settings, reserve the effort row with a disabled track and no selected level. Enable it in place when choices arrive. Reclaim the space when the model reports no effort control. The current effort sits above a full-width stepped slider with a translucent brand-colored fill and a white thumb. A hovered stop gently pulses while its hit area stays fixed. Reduced motion uses a static enlargement. Dragging previews the level and releasing applies one change. Desktop users can also use arrow keys on the slider or cycle levels with Control + T while the picker is open. Keep permission controls separate and preserve the message draft when searching or changing either setting.
 
+Model labels in the picker and session details show the model name, or the model ID when a name is unavailable. Selection uses the complete Agent-provided identity, including the channel for Pi and ZCode.
+
 On session entry, show the last synchronized permission for that device, Agent and session from local storage while refreshing it from the owner. A failed refresh keeps the last synchronized value.
 
 Align permission option icons in a leading column and keep the selection check on the trailing edge. The permission trigger uses an upright outlined triangle with an exclamation mark. Wide layouts place the selected mode name beside it. Use the theme warning color for the full-access triangle and label in the composer and for its menu title, description and selection check. Apply this distinction even when the current permission is read-only in the controller.
@@ -37,7 +39,10 @@ with that shell. Discovery runs for the visible panel independently of add.
 The close button on each tab ends that shell. The two right-hand actions end
 the selected shell and collapse the panel. Closing the last tab returns focus
 to the composer. Show connecting, error, reconnect and exited states within
-the selected tab. Reconnect attaches to the existing shell. Reopening an
+the selected tab. Center the status and its available recovery action together
+horizontally and vertically in the empty terminal area below the tab bar. Allow
+long messages to wrap on phones. If a shell screen is still available, center
+the status row above its output. Reconnect attaches to the existing shell. Reopening an
 exited or missing shell requires an explicit action.
 Never silently replace a remote terminal with a local one. Web, iOS and Android arm64 (API 29 or later) provide the same terminal panel for paired desktops through the compact More menu. Remote permission belongs to the owning desktop's
 Connection settings and must explain that paired devices can run commands.
@@ -45,10 +50,12 @@ On phones the terminal grid and its shortcut row fill the panel above the
 keyboard. The conversation accounts for the keyboard inset once, including
 when opening the terminal moves the panel without changing its height.
 
-The pinned NSGo terminal binds Ctrl characters again on focus/IME changes. The
-desktop adapter decorates its public Render Show branches to register the
-application shortcut in the same lifetime; retain native focus/IME regressions
-when upgrading NSGo. Ordinary shell control keys must continue reaching the PTY.
+NSGo owns terminal key encoding. Reserve the application shortcut with
+`PassKeys` and scope overrides to the focused terminal. Ordinary shell control
+keys must continue reaching the PTY. Use the terminal context menu or
+Command+Shift+Up/Down (Control+Shift+Up/Down on other keyboards) to jump
+between OSC 133 command prompts. Shells supply these marks. Keep navigation
+unavailable in the menu when there are no marks.
 With a Mac desktop keyboard, Option–Left and Option–Right send Meta-b and Meta-f
 to the focused terminal for word navigation in local and paired shells.
 See [terminal ownership and verification](../../internal/terminal/README.md).
@@ -264,6 +271,7 @@ and disposing the workspace cancels its pending timer.
 - Define a deterministic order with a stable resource ID as the final tie-breaker. Preserve relative order across equivalent snapshots. Reorder a surviving row only when the selected sort or a field that participates in it changes. Normalize unordered responses before binding them to a list.
 - Key rows and their actions by resource identity. Treat equivalent snapshots as a no-op for rendering. Keep row and control instances mounted while changing their labels, icons and availability in place. Bind dynamic branches to the specific values that change their structure.
 - Preserve hover, keyboard focus, scroll position and pending feedback during background refresh. Verify those behaviors with repeated equivalent snapshots in different orders and a metadata change, then verify that real membership or action changes still appear.
+- Open the session list at the top after a user pairs a device. While the list is at the top, show new leading rows as device catalogues arrive. Once the user scrolls down, keep the visible session in place through subsequent pages and background reconnections.
 
 ## Dialogs and notification layers
 
@@ -282,8 +290,7 @@ corners, centered grabber and safe-area spacing. Size each sheet to its contents
 Use a downward drag, backdrop tap or system Back to dismiss it. On Android,
 reserve the drag-to-dismiss gesture for the grabber so the body can scroll
 in both directions. Keep explicit
-cancellation available for an active pairing attempt. Put scan and add actions
-beside the remote device title on controller-only phones.
+cancellation available for an active pairing attempt.
 
 Touch form sheets keep their header and decision buttons outside the scrollable
 body, with at least 44-point action targets. Bound the sheet by the current safe
@@ -337,7 +344,7 @@ browser Back and Forward work alongside the toolbar. Keep session identifiers an
 titles out of browser URLs and history state.
 
 Wide mobile layouts keep the sidebar visible. Desktop layouts group the sidebar
-control, Back and Forward at the upper left. Keep unavailable directions dimmed
+control, Back and Forward at the trailing edge of the sidebar toolbar. Keep unavailable directions dimmed
 and disabled. In native desktop windows these controls share the title-bar row
 with the platform window controls. Continue sidebar/content surface colors through their
 respective title-bar areas. Adjacent workspace panes share top and bottom edges;
@@ -348,9 +355,17 @@ full-screen windows provide the equivalent toolbar. Remember the wide-layout
 preference without hiding the compact navigation menu. Toggling must preserve
 the conversation/editor identity, draft, sidebar filters and reading position.
 
-Only a native macOS window reserves a separate row for its traffic lights. Web
-(including browsers on macOS), Windows, Linux and full-screen windows place the
-sidebar brand and sidebar toggle together in the top toolbar.
+Desktop layouts show the app icon at the leading edge of the sidebar toolbar. On
+macOS the native traffic lights precede the icon. A mobile sidebar displays the ReignHub name in its heading, including at tablet widths. Both themes use the same cat silhouette, padding and
+image size. On Windows, both themes use one silver image with a dark outline
+and a tighter crop for 1× displays. Other clients darken the silver tones in
+the light theme. The icon
+retains the workspace home action.
+Windows taskbar icons, Linux launcher icons and website favicons carry their
+rounded silhouette in the image's alpha channel. macOS uses the padded icon
+in its app bundle. iOS masks the full-bleed artwork. The Android host packages
+an adaptive launcher icon with the cat inside the central 72 dp of its 108 dp
+layer so the user's launcher can apply its own shape.
 Browser layouts must not inherit their host OS's native title-bar spacing.
 Native toolbar stacking must keep
 caption hit testing reachable above transformed/animated workspace content;
@@ -371,15 +386,15 @@ host's service connectivity in the device overview instead.
 
 Use shared breakpoints; do not introduce per-page alternatives without updating affected layouts and tests. Check just below, at and above each threshold, resizing and orientation changes. Preserve selected device/session, drafts, focus and reading position when switching layouts. Avoid horizontal page overflow, clipped actions and dialogs wider than the viewport. Content may shrink or wrap; primary actions and back navigation remain reachable.
 
-Card collections such as network metrics use container-driven grids: a preferred minimum card width, automatic column repetition and equal flexible tracks, equivalent to `repeat(auto-fill, minmax(minimum, 1fr))`. Column count follows the collection's available width rather than OS or page breakpoints. Choose the minimum and gap for the content using shared spacing; example dimensions are not universal tokens. Clamp the minimum to the container width on very narrow surfaces, set card/text minimum widths to zero and truncate long labels without hiding actions. Preserve source order and stable resource keys as columns change; resizing must not remount cards, restart images or reset pending actions. Use `auto-fill` to retain empty column slots; choose `auto-fit` only when sparse collections should stretch into them. The controller's [cardGrid](../../clients/nsgo/hubui/responsive.go) shares this policy. Verify column transitions, sparse and dense lists, long labels and containers narrower than the preferred minimum. Compact inline chips do not need to become full card grids.
+Card collections such as network metrics use container-driven grids: a preferred minimum card width, automatic column repetition and equal flexible tracks, equivalent to `repeat(auto-fill, minmax(minimum, 1fr))`. Column count follows the collection's available width rather than OS or page breakpoints. Choose the minimum and gap for the content using shared spacing; example dimensions are not universal tokens. Clamp the minimum to the container width on very narrow surfaces, set card/text minimum widths to zero and truncate long labels without hiding actions. Preserve source order and stable resource keys as columns change; resizing must not remount cards, restart images or reset pending actions. Use `auto-fill` to retain empty column slots; choose `auto-fit` only when sparse collections should stretch into them. Verify column transitions, sparse and dense lists, long labels and containers narrower than the preferred minimum. Compact inline chips do not need to become full card grids.
 
-Respect safe areas, text scaling and the soft keyboard. Touch targets need enough hit area even when their icon is small. Check keyboard navigation, contrast, accessible names and non-color status cues. Platform window controls keep their platform style inside the custom title bar. Desktop close hides to tray; explicit quit exits. At the mobile root, back requires the existing second-action confirmation.
+Respect safe areas, text scaling and the soft keyboard. Touch targets need enough hit area even when their icon is small. Check keyboard navigation, contrast, accessible names and non-color status cues. Platform window controls keep their platform style inside the custom title bar. Desktop close hides to tray and explicit quit exits. On macOS, opening a minimized workspace from the application icon or menu bar uses the native Dock restore animation and returns keyboard focus to the workspace. At the mobile root, back requires the existing second-action confirmation.
 
 Keep the mobile display awake while a conversation is visible, including offline cached history. Release the display hold while the navigation drawer covers it, on returning home, inactivity, backgrounding or disposal; restore it when the conversation is visible again. This is separate from background connection lifetime. Mobile browsers use Screen Wake Lock where supported in a secure context; denial must not block navigation or start an automatic retry loop.
 
 ## Scrollbars and scroll behavior
 
-Fenced Mermaid blocks in conversation messages render inline with the native diagram renderer. While a reply streams, show its diagram source and lay it out when the message completes. Invalid or unsupported syntax keeps its source visible. Fit diagrams to the message column and allow horizontal scrolling for larger diagrams. Copying the message retains the original Markdown. Diagram rendering uses local data and the current theme.
+Conversation messages and Markdown file previews render fenced Mermaid blocks inline using the native diagram renderer, local data and the current theme. Fit diagrams to their column and allow horizontal scrolling for larger diagrams. The file reader keeps each diagram intact when paginating large documents. Its source pane displays the original Markdown. While a reply streams, show its diagram source and lay it out when the message completes. Invalid or unsupported syntax keeps its source visible. Copying a message retains the original Markdown.
 
 Scrollable lists and panels show their scrollbar while scrolling and fade it at rest. Within message bodies, horizontally overflowing Markdown tables and code blocks keep their draggable thumb visible so readers can discover clipped content before a first swipe. Content that fits has no visible thumb. Use one shared thin overlay style without reserving layout width; do not expose a second native indicator. Apply it to device/session/message lists, settings, dialogs and other scrollable regions. Hover alone does not reveal a persistent bar. Preserve keyboard scrolling and accessible navigation.
 
@@ -408,11 +423,15 @@ Render the native list in conversation order with end alignment. Let it anchor r
 
 ## Unified session directory
 
+The controller stores the desktop sidebar width and compact density alongside grouping preferences. Compact rows retain device and project context. On desktop and Web, Mod+K opens the command and session picker. Up and Down move its selection, Enter invokes it and Escape closes it. Mod+Alt+Up and Mod+Alt+Down navigate visible conversations. The connection panel folds unavailable routes and uses separate address tabs on narrow screens.
+
 The session search sits below the sidebar heading. Its icon shares the left edge of the project folder icons in flat view and the top-level icons in grouped views. New session and Filters share their icon size, color, interaction states and target dimensions. The rightmost filter aligns with the Remote access button at the far right of the footer.
+
+Clearing a session search restores the previously visible row and its offset in both the session list and the Working section, including after a search with no results. If the row has disappeared, return to its previous place in the list.
 
 Each scrollable session list fades into the sidebar background only at edges with more content beyond the viewport. The fade grows with the hidden distance up to 12 points and allows pointer and touch input to reach the rows beneath it.
 
-Remote access opens a panel with the host name, copyable connection code and inline pairing QR above the remote control list. The QR follows the current host registration. Controller-only clients open directly to the list. Its heading offers Add device and, on mobile, Scan. Selecting a device opens management. Each remote row provides access to connection status.
+Remote access opens a panel with the host name, copyable connection code and inline pairing QR above the remote control list. The QR follows the current host registration. Controller-only clients open directly to the list. The plus icon opens the pairing code form directly. Native phones place a scan icon beside it to open the QR scanner. When signed out, show an account icon for sign-in at the far right of the row. The phone sheet reserves space for a short list. When empty, center a single hint pointing to the plus icon. Selecting a device opens management. Each remote row provides access to connection status.
 For a paired remote device, show its name, connection state and active route together.
 Offer the connection action appropriate to its state, diagnostics and a separately labeled removal action with confirmation.
 Use the shared platform logos for the local host and identified remote hosts,
@@ -423,16 +442,31 @@ and mobile aggregate remote environments. Cached sessions remain readable while
 connections and live directories load independently. New conversation explicitly
 chooses an execution device, a ready create-capable Agent and its working path.
 
-Before a conversation is selected, the native desktop's right content pane shows
-the local device name, remote connection status, device ID, QR/copy actions and
-local Agent availability/enablement. Keep the aggregate sidebar mounted alongside
-this overview. Its brand/home action returns to the overview while preserving
-session drafts. Device management exposes the same overview in compact layouts.
-Authorized controller identities and revocation live one level deeper in access
-management; do not fill the landing page with the controller list. Agent activation
-uses the same pending, confirmation and recovery flow as detailed settings. Missing
-registration or Agent discovery must not imply readiness. Controllers without a
-local host show the connect-device welcome instead.
+Wide desktop layouts center the workspace home composer. Mobile and narrow layouts
+anchor both home and new project composers above the bottom safe area or keyboard.
+Center the heading in the remaining space and hide it while the keyboard is open.
+Fit whole lines between the header and actions, allowing up to five lines at home
+and seven in a compact conversation. Scroll longer drafts inside the editor.
+The sidebar brand opens
+home on every platform. Home text and each conversation’s draft are independent.
+With a connected device and a create-capable Agent, show the execution device
+beside the folder action. Prefer a ready Agent on the local host, then the first
+available remote device in sidebar order. Select that device’s first create-capable
+Agent and display the model and reasoning effort reported for its default workspace.
+The home picker edits the selection in place. First send uses the chosen settings
+in the host’s `~/.reignhub/workspace` directory. The folder action lets the user
+choose another device and project before sending. Fresh sidebar project drafts
+use the same placement rules, with the project name in the
+heading. A conversation with messages uses the transcript and bottom composer.
+Dismissing project selection preserves the text. With no available Agent, the
+model action offers device setup on controller-only clients and Agent settings on
+local hosts. Permission controls require choices from the owning Agent.
+
+An empty session directory centers “No sessions yet” between the search row and
+footer. Initial loading, a failed directory read and an empty filtered result
+each retain their own feedback. Remote access provides local device management,
+connection codes, QR sharing and Agent enablement. Authorized controllers and
+revocation are under access management.
 
 The left side of the sidebar footer opens account, settings and help. Show the authenticated account’s first grapheme in a circular avatar. Hover reveals the full display name, which also labels the account control for assistive technology. Its menu includes sign-out for the current device. Theme and manual refresh controls belong inside that panel/settings,
 not in the resting footer. Account lookup must be bounded and optional: an
@@ -510,8 +544,7 @@ sessions on connected devices; offline cached activity is not counted. Project
 panels also list distinct host-supplied repositories and associated directories,
 including native project roots without a current session. Deduplicate paths per
 device and add device names when a group spans devices. Apply the same filters
-and membership as the tree. Hover previews show at most seven metadata rows and
-an overflow hint; the context menu exposes the full bounded, scrollable list.
+and membership as the tree. On desktop, hover or keyboard focus opens the complete directory list in a bounded card. The pointer can move into the card to scroll. Session cards show the working directory and each distinct root of their multi-root project.
 Project rows expose a trailing New session action on pointer hover or keyboard focus,
 using the same SquarePen icon as the sidebar search row and context menu. Keep the same
 action's icon consistent across entry points. Use a transparent background,
@@ -528,22 +561,34 @@ roots even when they have no sessions. Follow the sidebar Projects tree order,
 including collapsed branches and the current grouping. Append choices outside
 that tree in project-name order. Searching or filtering the picker preserves
 the relative order of its remaining rows. Below the project name, place the
-device icon beside a wrapping “device name · full host path” caption. Secondary click or touch hold opens project details.
-Hover and keyboard focus highlight the choice and leave its path visible.
-A filter icon beside the search field opens the same device and Agent multi-select menu as the sidebar. Its selections apply only to the creation dialog. Choosing a row opens a local draft using the first available Agent on that device that matches the active filters. A native project choice carries its project ID for creation with the owning Agent. Switching to another Agent creates an ordinary session in the chosen directory.
-New project opens the device list. Choosing a device opens its home directory.
-Confirming a directory opens the first draft with the first available Agent.
+device icon beside a wrapping “device name · full host path” caption. Hover or keyboard focus opens project details on desktop. Touch and hold opens the same details on phones.
+A filter icon beside the search field opens the same device and Agent multi-select menu as the sidebar. Its selections apply only to the creation dialog. Choosing a row opens a local draft using the first available Agent on that device that matches the active filters. A registered project carries its owning device, Provider and ID into the draft. The pencil beside the project opens its definition for editing.
+The project editor stacks the optional name, device and source folders under persistent labels. Give the name and device fields the same width and height (40 points on desktop, 44 on touch). An empty folder list has a single centered chooser. Selected folders share a bordered list with primary and removal controls. Selecting a folder name reveals its full path. The project form keeps a separate name and ordered folder selection per device until submission. The first selected folder is primary. Promoting a folder moves it to the front and removing the primary promotes the next. An empty name uses the final primary folder's basename. The device is fixed during an edit. The folder picker opens at the device’s home. A single row aligns Back, the editable path and Add folder. Typing the last path component immediately filters the parent’s children by a case-insensitive substring. Selecting a row enters that directory and appends the separator. On desktop and Web, Up and Down highlight a result while focus stays in the path field. Return enters the highlighted folder. With no highlight, Return and Add folder accept the current path only after the host has listed it and it ends in a separator. Filtering reaches later pages, and scrolling loads further matches. Creating a folder is a separate action below the results. A confirmed creation opens the first draft. Confirming a change of Agent synchronizes the project on that same host and keeps the first prompt pending until submission.
 The model picker shows the device's enabled Agents in a leading icon column for
 both drafts and existing sessions. Existing sessions highlight their bound Agent
-even while the device catalogue is unavailable. Other Agents are dimmed and
-explain the binding on hover. In drafts, unavailable Agents are disabled and explain why on hover. Changing
-Agents preserves text and attachments and loads that Agent's project defaults.
-The first submission creates the native session on its host and fixes its Agent.
+even while the device catalogue is unavailable. Browsing another Agent previews its
+models and effort levels. Closing the picker with a different Agent selected asks
+for confirmation once. Returning to the original Agent discards the preview.
+The picker stays closed after confirmation or cancellation.
+Confirmation opens a branch draft on the same device and in the same working directory.
+Read recent user and assistant text across transcript pages. The first submission
+quotes this history with the new request. Limit the inherited text to 64 KiB and
+256 messages, and identify omitted content. Show the quoted conversation in
+a disclosure on the submitted message. Historical attachments, tool state and
+permission grants belong to their source session. The source retains its draft.
+Within an unbound draft, changing Agents preserves text and attachments and
+applies the model and effort chosen in the picker. Untouched choices use the Agent's defaults. The first submission binds the native session.
+Agent lists put available entries first and retain their default order within
+each availability group.
 For a new Codex session, subscribe immediately and start reading history when the
 first turn emits activity or submission settles. Briefly retry missing session
 metadata on first send. When Codex reports that the first turn is still being
 written, show a waiting state and continue retrying history, including on re-entry.
-Keep a manual history retry available between attempts. Submission happens once.
+If the native turn list reports `list_turns is not supported yet` (RPC -32601)
+on a newly created session, keep the waiting state and retry the read for up to
+15 seconds from the first activity or submission result. Reopening the session
+uses the same deadline. A persistent read failure exposes the history retry
+action. Submission happens once.
 A definite creation failure keeps the draft editable. An unconfirmed creation
 cannot be submitted again automatically or manually from the same draft.
 
@@ -557,6 +602,16 @@ checkout or the controller's filesystem. Detached HEAD shows a short commit ID;
 absent Git metadata adds no placeholder. Refresh these values without replacing
 the open panel or advancing session recency. Keep the panel bounded and themed,
 with a border and shadow. Opening a context menu dismisses the hover tooltip.
+Use a frosted session menu with aligned monochrome outline icons, the selected session title color and a row
+highlight on hover or keyboard focus. Use short action labels without trailing ellipses. Give touch rows at least 44 points of height.
+The session group offers pinning, renaming, forking and removal for the invoked row.
+The directory group opens local desktop folders and copies the working path or
+the host-provided Git origin. Keep the Git action disabled when the origin is absent.
+The fork submenu offers the current Agent or another Agent on the source device.
+The Agent picker opens with a search field that filters by name or provider ID and keeps available Agents first.
+Both choices use the source session's working directory. A portable fork inherits
+recent conversation text and binds its chosen Agent on first send. The underlying
+fork operation accepts a separate destination device and project.
 
 ### Search results
 
@@ -589,6 +644,13 @@ input identity and draft. Execution always uses the session's own environment
 and Provider, never a group's display identity.
 
 ## Connection and message behavior
+
+The desktop and Web command palette uses NSGo `ui.Command` for keyboard
+navigation and selection. Command+K (Control+K on other keyboards) opens it.
+Retain the same session matching as the sidebar and cap results at 100.
+Touch session rows reveal Pin or Unpin on a right swipe and Remove on a
+left swipe. Preserve the long-press menu and require the existing removal
+confirmation. A full swipe alone never commits an action.
 
 Reopen the last visited session from the local or refreshed catalogue on startup,
 including when its device is offline. Explicit navigation takes precedence over
@@ -635,7 +697,11 @@ keyboard input without clicking or explicitly focusing the field in the test.
 Place the copy icon at the outer edge of each message footer, with the timestamp toward the center. On a failed user message, the retry action sits between the timestamp and copy.
 
 Message text selections use AppKit, the iOS or Android selection menu, or the
-browser context menu on Web. Keep the Android transcript scrollbar's native
+browser context menu on Web. Each message has one selection area for its
+Markdown, including list items, quotes, table cells and code. While a reply
+has selected text, hold its displayed content so incoming updates preserve
+the range. Show the latest content when the reader clears the selection.
+Keep the Android transcript scrollbar's native
 view confined to the edge so readers can long-press either participant's text,
 adjust the handles and copy the selected range. On Windows and Linux, secondary-clicking a message
 with an active selection offers Copy and Select all. Copy uses the selected
@@ -720,17 +786,18 @@ Late timing updates change the label without remounting the disclosure or answer
 
 Message navigation runs in conversation order. Clicking a tick jumps directly to the virtualized target without animated scrolling through intervening history. Hover previews open promptly and show the instruction followed by the beginning of its matching Agent response, truncated to a compact size. Do not borrow a response from a later instruction. Keep navigation targets and open previews stable during streaming updates. Nearby ticks may form a short hover wave; honor reduced motion and retain keyboard access.
 
-Collapsed tool rows show a single-line activity summary. A running shell command shows an action label, with the full command available on expansion. Historical groups show counts even if a tool record still reports an in-progress status. Tool activity summaries use text emphasis on hover: illuminate the whole label and icon without a full-row background. Preserve the running shimmer's identity, visible press feedback, keyboard focus and expand/collapse behavior. Animate only the tool group at the active turn's live tail. A later message or tool group stops the earlier group's shimmer; completion stops all of them. Historical groups must not imply concurrent execution merely because their turn is still running.
+Collapsed tool rows show a single-line activity summary. Use the current action’s icon while running and a folder for a completed group of mixed actions. Expanded steps use the icon for each reported action. A running shell command shows an action label, with the full command available on expansion. Historical groups show counts even if a tool record still reports an in-progress status. Tool activity summaries use text emphasis on hover: illuminate the whole label and icon without a full-row background. Preserve the running shimmer's identity, visible press feedback, keyboard focus and expand/collapse behavior. A soft two-second highlight sweeps across the stationary label only while a tool is running at the connected turn’s live tail. Reduced motion shows the static label. A later message or tool group stops the earlier group's shimmer; completion stops all of them. Historical groups must not imply concurrent execution merely because their turn is still running.
 
-On desktop, hovering a message attachment card or image thumbnail shows its full filename in a wrapping tooltip. Reveal the actions on hover or keyboard focus. Reserve their space and give each its own tooltip. For a message from the native desktop's local device, place Open Containing Folder immediately before Download on the card, in its context menu and in the image preview. Select the original file in the system file manager, using the session's named attachment copy when the original is unavailable. A secondary click shows the full filename above the available actions. Clicking a desktop image opens the gallery. Its context menu and the message thumbnail share Copy Image, Download and the applicable local folder action. Copy Image puts the full-resolution image on the controller clipboard, fetching the original when necessary. Draft thumbnails also offer Copy Image. Choosing Copy Image closes the menu immediately. Only a failed copy shows feedback on the initiating image. Opening the file manager and adding a download already provide direct feedback and need no success notification.
-On mobile, tapping a file attachment opens a swipe-dismissable bottom sheet. Group the file icon, full filename and available format and size together, then place a full-width download button below them and above the system gesture area. Wrap long filenames and scroll the name area when needed to keep the actions reachable. Tapping an image card, inline image or sent user thumbnail opens that image directly in the gallery. Center the current filename over the image in the preview toolbar and place file actions on the right. Show the page count on the left and the previous and next buttons beside the image only when the gallery contains multiple images. Long names wrap and scroll within the title area. Swiping a strip scrolls the images. The gallery fits the complete image at its intrinsic aspect ratio. A mouse wheel or pinch zooms around the pointer or fingers, and dragging pans. Desktop full screen fits the complete original to the viewing area. On phones, full screen starts with the complete photo centered against black and immersive system bars. A single tap toggles the floating toolbar and gallery navigation together. Both start hidden. Toggling controls preserves the photo’s position and zoom. Double taps, pinches and drags operate on the photo independently. Pinch out to enlarge around the initial two-finger midpoint, pinch in to see the complete image, and use one finger to pan. Keep toolbar and navigation actions inside the safe area. In a mixed reply, place the images together above the file rows. Message photos, including inline Markdown images, use 88-point square thumbnails with a centered crop. Reply photos wrap from the leading edge with an 8-point gap. File cards fill a separate responsive grid with a 260-point column minimum and an 8-point gap. Below that minimum, the single file column fits the available width. Keep the original order within each group. Sent user photos use compact square frames above the bubble. File rows and the file sheet share neutral, file-type-specific icons. The sheet uses the greater of its minimum bottom spacing and the system safe inset.
-Download starts only when chosen and provides immediate feedback, progress, cancellation and errors. A local file hyperlink reveals the file
+On desktop, hovering a message attachment card or image thumbnail shows its full filename in a wrapping tooltip. Reveal the actions on hover or keyboard focus. Let the filename use the card’s full content width at rest. Reserve room for the visible actions on hover or keyboard focus, and give each action its own tooltip. For a message from the native desktop's local device, place Open Containing Folder immediately before Download on the card, in its context menu and in the image preview. Select the original file in the system file manager, using the session's named attachment copy when the original is unavailable. A secondary click shows the full filename above the available actions. Clicking a desktop image moves keyboard focus into the gallery so one Escape closes the preview even after typing a draft. Its context menu and the message thumbnail share Copy Image, Download and the applicable local folder action. Copy Image puts the full-resolution image on the controller clipboard, fetching the original when necessary. Draft thumbnails also offer Copy Image. Choosing Copy Image closes the menu immediately. Only a failed copy shows feedback on the initiating image. Opening the file manager and adding a download already provide direct feedback and need no success notification.
+On mobile, tapping a file attachment opens a swipe-dismissable bottom sheet. Group the file icon, full filename and available format and size together, then place a full-width download button below them and above the system gesture area. Wrap long filenames and scroll the name area when needed to keep the actions reachable. Tapping an image card, inline image or sent user thumbnail opens that image directly in the gallery. Center the current filename over the image in the preview toolbar and place file actions on the right. Show the page count on the left and the previous and next buttons beside the image only when the gallery contains multiple images. Long names wrap and scroll within the title area. Swiping a strip scrolls the images. The gallery fits the complete image at its intrinsic aspect ratio. A mouse wheel or pinch zooms around the pointer or fingers, and dragging pans. Desktop full screen fits the complete original to the viewing area. On phones, full screen starts with the complete photo centered against black and immersive system bars. A single tap toggles the floating toolbar and gallery navigation together. Both start hidden. Toggling controls preserves the photo’s position and zoom. Double taps, pinches and drags operate on the photo independently. Pinch out to enlarge around the initial two-finger midpoint, pinch in to see the complete image, and use one finger to pan. Keep toolbar and navigation actions inside the safe area. In a mixed reply, place the images together above the file rows. Message photos, including inline Markdown images, use 88-point square thumbnails with a centered crop. Reply photos wrap from the leading edge with an 8-point gap. File cards wrap with an 8-point gap. Size each card to the filename, file icon and padding, capped at 260 points and the available message width. Hidden actions contribute no width. Keep the original order within each group. Sent user photos use compact square frames above the bubble. File rows and the file sheet share neutral, file-type-specific icons. The sheet uses the greater of its minimum bottom spacing and the system safe inset.
+Markdown file links and attachment cards open a selectable, rendered document directly on desktop and touch devices. On a native controller, links and Markdown attachment cards from the local device open the current working file. Resolve relative paths against the session directory. If the file is gone, try its scoped attachment. Downloading from the local preview saves the bytes on screen. Center loading feedback and group a preview error with its retry button in the middle of the reader below the toolbar. Remote previews read the session’s exported attachment, including Markdown references with a source line. The toolbar places the filename beside icon actions for download (for attachments), reveal (on a local desktop), expansion and close. Expansion fills the current application window and preserves the document and scroll position. Markdown opens in Preview. Trailing toolbar icons select Preview, Source, or Split view. Compact layouts use one icon to open the view choices and a separate More menu for secondary file actions, with Close always available. Source is selectable, read-only text. Split view places source on the left and rendered Markdown on the right. Scrolling either pane moves the other to the same relative reading position. Switching views uses the loaded document. The same toolbar serves plain-text previews. Local and remote documents share an inclusive 8 MiB limit. Prepare Markdown outside the UI callback and mount long documents in a virtualized reader.
+A link to an exported image on a remote device opens that image in the message gallery. Download starts only when chosen and provides immediate feedback, progress, cancellation and errors. For other formats, a local file hyperlink reveals the file
 in the system file manager, while a remote route uses the ordinary attachment
 download flow. Keep the theme accent and pointer cursor on message links.
 Resolve relative local references against the session working directory for file-manager selection. A remote path never
 opens a controller-local file; downloads require an attachment exported by its
-Provider. On native clients, pick the destination directory before starting a download. An accepted file shrinks toward the upper-right downloads button, respecting reduced motion. The workspace owns the directory request and transfer across menu dismissal, row replacement and navigation. On a phone, confirming the directory acknowledges the new task immediately. A failed row shows a short failure status and a play icon to resume. Continuing reuses the selected destination and available checkpoints. Android retains the selected SAF tree’s write grant when the provider allows it and starts subsequent pickers in the last authorized directory. If the grant expires, retry opens the picker for that task. Downloading the same attachment from its message also reuses its cached ranges, including after restart. The downloads list uses a swipe-dismissable bottom sheet on touch devices and a toolbar popover on desktop. Each row shows the file type, name, known total file size and status from queueing through completion or retry. Use icon-only actions with accessible names and touch targets. A trash button removes the record and stops a queued or active transfer. Removing a completed row preserves the saved file. Allow the system save to finish before enabling removal. Download rows fill the popover width. A saved row shows the actual filename and its directory on separate lines. Keep the filename and directory as plain text. Place Open File and Open Containing Folder beside each other before Delete. The first opens the saved copy with its system handler and the second selects it in the desktop file manager. Android opens the saved document URI with a temporary read grant. Opening an APK hands off to the system installer, which manages source authorization and installation confirmation. iOS offers the file action. Concurrent files with the same name receive distinct destinations. Web hands a verified Blob to the browser download manager. Missing/unavailable files provide visible feedback. Ordinary inline file attachments still expose their download action in the
-attachment collection. Source-location references show a code icon, basename and line in the text. Hover reveals the full execution-device path and location. These references have no file action. Preserve filenames and extensions. A corner toast alone is not adequate download feedback. User image inputs appear as small, right-aligned previews above their bubble; Agent attachments appear below the reply text. Keep preview and download hit targets separate in both layouts.
+Provider. On native clients, pick the destination directory before starting a download. An accepted file shrinks toward the upper-right downloads control over 640 milliseconds. Respect reduced motion. The download icon badges queued, transferring and saving tasks. In a compact conversation, the flight lands on More. Its badge sums the visible menu entries’ counts for workspace downloads, open terminal tabs in the current conversation and active port forwards on the selected device. Show each count on its menu row and hide zero counts. The workspace owns the directory request and transfer across menu dismissal, row replacement and navigation. On a phone, confirming the directory acknowledges the new task immediately. A failed row shows a short failure status and a play icon to resume. Continuing reuses the selected destination and available checkpoints. Android retains the selected SAF tree’s write grant when the provider allows it and starts subsequent pickers in the last authorized directory. If the grant expires, retry opens the picker for that task. Downloading the same attachment from its message also reuses its cached ranges, including after restart. The downloads list uses a swipe-dismissable bottom sheet on touch devices and a toolbar popover on desktop. Each row shows the file type, name, known total file size and status from queueing through completion or retry. Use icon-only actions with accessible names and touch targets. A trash button removes the record and stops a queued or active transfer. Removing a completed row preserves the saved file. Allow the system save to finish before enabling removal. Download rows fill the popover width. A saved row shows the actual filename and its directory on separate lines. Keep the filename and directory as plain text. Place Open File and Open Containing Folder beside each other before Delete. The first opens the saved copy with its system handler and the second selects it in the desktop file manager. Android opens the saved document URI with a temporary read grant. Opening an APK hands off to the system installer, which manages source authorization and installation confirmation. iOS offers the file action. Concurrent files with the same name receive distinct destinations. Web hands a verified Blob to the browser download manager. Missing/unavailable files provide visible feedback. Ordinary inline file attachments still expose their download action in the
+attachment collection. Source-location references to other file formats show a code icon, basename and line in the text. Hover reveals the full execution-device path and location. These references have no file action. Preserve filenames and extensions. A corner toast alone is not adequate download feedback. Place uploaded images and files above the user’s message, aligned with the trailing edge of the bubble. In a mixed message, show the image strip first and file cards below it. Agent attachments follow the reply text. A standalone Codex file citation displays the cited filename. Copying the reply preserves this readable reference. Keep preview and download hit targets separate in both layouts.
 
 Desktop and web conversations accept file drops over both the transcript and the composer. Highlight the drop area while files hover. A file released directly over the text caret becomes an attachment and preserves the draft. An ordinary text drag or pasted path stays editable text. Dropped files and picker selections enter the current draft in selection order through the same upload queue. Keep the terminal and sidebar outside this target.
 
@@ -763,7 +830,7 @@ displayed thumbnail while it reads the original, supports retry on read failure,
 and cancels reads on dismissal or navigation to another image.
 
 Controller disk storage caches verified remote previews on read. Visible images,
-explicitly opened small UTF-8 text attachments (up to 256 KiB), and inline
+explicitly opened UTF-8 text attachments (up to 8 MiB), and inline
 visualizations can populate it. File cards and action sheets use metadata until
 the user opens a preview or starts a download. Local previews read the scoped
 host source directly. Preview keys include device, Provider, session, content digest
@@ -845,6 +912,19 @@ that draft. Return uses the editor's final submitted value. Keep editor identity
 and focus stable rather than remounting the field to clear it.
 
 ## Opening development services
+
+The device that opened a native page owns its window identity and web profile.
+On macOS 14+, iOS 17+, Windows and Linux, share a named profile across a
+device's pages and request its deletion when forgetting the device. Older Apple
+systems use ephemeral views. Android uses distinct loopback hostnames per
+device and service with mapping-scoped cookies. Arbitrary third-party sites
+on Android still use the system WebView's shared profile. Keep visualization
+documents sandboxed and separate from device profiles.
+
+The camera action saves a PNG of the visible page through the system file
+picker. Use the WebView snapshot API for services. The trusted toolbar captures
+only the rendered bounds of an inline or expanded prototype. Preserve the
+prototype's access restrictions and handle cancellation without an error.
 
 Clicking a loopback web link in a message opens the service on the device that owns the conversation. Local links open directly and remote links create or reuse a device and origin mapping. Native desktops open HTTP(S) message links, including local and forwarded services, in independent ReignHub WebView windows. Service and expanded prototype windows use the same borderless frame as the main window. One draggable toolbar shares its row with the window controls and preview actions. The WebView fills the width below it. Opening the same destination focuses its existing window. The toolbar opens the current route at the same mapped URL in the system browser. Copying the address in the ports panel makes it available to other local clients for the lifetime of the mapping. On mobile, opening a preview keeps the current conversation visible below it. Drag the divider to resize, expand to full height, or hide the page. Hiding and restoring from the conversation toolbar keep the same WebView and its navigation state. The preview toolbar exposes hide, open in the system browser and close as distinct actions. Show loading and retry feedback inside the preview. The ports panel shows the actual local origin for allowed-origin configuration, supports a preferred local port and lets the controller stop an active mapping. The browser controller directs users to a native client for remote forwarding.
 

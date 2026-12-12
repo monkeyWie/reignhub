@@ -31,10 +31,10 @@ func (s *State) deviceDialog(cx *core.Scope, id string, d ui.Dialog, close func(
 		}
 	}, 12, true)
 	status.TestID = "device-summary-status"
-	icon := core.View{Style: core.Style{Width: core.Pt(42), Height: core.Pt(42), FlexShrink: 0, CornerRadius: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+	icon := core.View{Style: core.Style{Width: core.Pt(42), Height: core.Pt(42), FlexShrink: core.Shrink(0), CornerRadius: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 		StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{s.hostGlyph(cx, id, 22)}}
 	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
-		icon, core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 3}, Children: []core.Node{title, status}},
+		icon, core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 3}, Children: []core.Node{title, status}},
 	}}
 	if !ui.Touch(cx) {
 		header.Children = append(header.Children, dialogCloseButton(cx, d.TestID+"-close", close))
@@ -103,16 +103,20 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 		sections = append(sections, s.devicePairingSection(cx), sectionDivider(cx))
 	}
 
-	var actions []core.Node
+	login := core.Show{When: func() bool { s.read(); return !flag(s.accountStatus, "linked") }, Then: func(cx *core.Scope) core.Node {
+		return devicePanelAction(cx, "devices-login", l.SignInForDevices(), lucide.UserRound, func() { s.openDeviceAction("account") })
+	}}
+	actions := []core.Node{devicePanelAction(cx, "connect-device", l.ConnectWithPairingCode(), lucide.Plus, func() { s.scanned = nil; s.openDeviceAction("connect") })}
 	if isMobile(cx) {
-		actions = append(actions, sidebarIconButton(cx, "scan-qr", l.ScanDeviceCode(), lucide.ScanLine, func() { s.scanned = nil; s.openDeviceAction("scan") }))
+		actions = append(actions, devicePanelAction(cx, "scan-qr", l.ScanToConnect(), lucide.ScanLine, func() { s.scanned = nil; s.openDeviceAction("scan") }))
 	}
-	actions = append(actions, sidebarIconButton(cx, "connect-device", l.AddDevice(), lucide.Plus, func() { s.scanned = nil; s.openDeviceAction("connect") }))
+	actionRow := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2}, Children: append(actions, login)}
 	var listHeader []core.Node
-	if ui.Touch(cx) && !s.api.CanHost() {
-		headerActions = actions
+	phoneList := ui.Touch(cx) && !s.api.CanHost()
+	if phoneList {
+		headerActions = []core.Node{actionRow}
 	} else {
-		listHeader = []core.Node{row(append([]core.Node{label(cx, l.ControlList(), 16, false), spacer()}, actions...)...)}
+		listHeader = []core.Node{row(label(cx, l.ControlList(), 16, false), spacer(), actionRow)}
 	}
 	header := dialogHeader(cx, "dialog-devices-close", d.Label, close, headerActions...)
 	remotes := core.NewMemoFunc(cx, func() []Object {
@@ -125,13 +129,13 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 		}
 		return devices
 	}, nil)
-	sections = append(sections, core.View{TestID: "device-control-list", Style: core.Style{Gap: 2, MinWidth: core.Pt(0)}, Children: append(listHeader,
-		core.Show{When: func() bool { return len(remotes.Get()) == 0 }, Then: func(cx *core.Scope) core.Node { return label(cx, l.NoDevices(), 13, true) }},
+	list := core.View{TestID: "device-control-list", Style: core.Style{Gap: 2, MinWidth: core.Pt(0)}, Children: append(listHeader,
+		core.Show{When: func() bool { return len(remotes.Get()) == 0 }, Then: devicePanelEmpty},
 		core.Each(remotes.Get, func(d Object) string { return str(d, "id") }, func(cx *core.Scope, d func() Object, _ func() int) core.Node {
 			id := str(d(), "id")
 			name := func() string { return deviceName(d()) }
 			return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: sidebarActionGap}, Children: []core.Node{
-				core.View{TestID: "device-" + id, Role: core.RoleButton, LabelFunc: name, OnPress: func(core.PressEvent) { s.manageDevice(id) }, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(44), Padding: core.Symmetric(8, 8), CornerRadius: 8}, StyleFunc: func() core.Style { return pressStyle(cx) }, Children: []core.Node{
+				core.View{TestID: "device-" + id, Role: core.RoleButton, LabelFunc: name, OnPress: func(core.PressEvent) { s.manageDevice(id) }, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(44), Padding: core.Symmetric(8, 8), CornerRadius: 8}, StyleFunc: func() core.Style { return pressStyle(cx) }, Children: []core.Node{
 					s.hostGlyph(cx, id, 16), singleLine(cx, name, 13, false), spacer(), dynamicText(cx, func() string {
 						s.read()
 						if flag(d(), "connected") || s.connectionRecovering(id) {
@@ -142,7 +146,13 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 				}}, s.connectionIndicator(cx, func() string { return id }, "sidebar-"),
 			}}
 		}),
-	)})
+	)}
+	if phoneList {
+		list.StyleFunc = func() core.Style {
+			return core.Style{MinHeight: core.Pt(min(120, cx.Env().Window().Height*.18))}
+		}
+	}
+	sections = append(sections, list)
 	body := core.View{Style: core.Style{Gap: 16, MinWidth: core.Pt(0)}, Children: sections}
 	d.Children = []core.Node{body}
 	if !ui.Touch(cx) {
@@ -153,19 +163,33 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 	return modalWithHeader(cx, d, header)
 }
 
+func devicePanelAction(cx *core.Scope, id, title string, icon func() *core.SVG, run func()) core.View {
+	v := sidebarIconButton(cx, id, title, icon, run)
+	if ui.Touch(cx) {
+		v.Style.Width, v.Style.Height, v.Style.MinHeight = core.Pt(44), core.Pt(44), core.Pt(44)
+	}
+	return v
+}
+
+func devicePanelEmpty(cx *core.Scope) core.Node {
+	hint := label(cx, locales.For(cx).DeviceListEmptyHint(), 13, true)
+	hint.Style.TextAlign = core.TextAlignCenter
+	return core.View{TestID: "device-list-empty", Style: core.Style{FlexGrow: 1, JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter, Padding: core.Symmetric(18, 8)}, Children: []core.Node{hint}}
+}
+
 func (s *State) devicePairingSection(cx *core.Scope) core.Node {
 	l := locales.For(cx)
 	name := func() string { return s.localDeviceName(cx) }
 	identity := core.View{TestID: "device-local", Role: core.RoleButton, LabelFunc: func() string { return name() + " · " + l.LocalManagement() }, OnPress: func(core.PressEvent) { s.manageDevice(control.LocalTarget) },
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, AlignSelf: core.AlignStart, Gap: 8, MinHeight: core.Pt(36), MaxWidth: core.Pct(100), CornerRadius: 6}, StyleFunc: func() core.Style { return pressStyle(cx) },
 		Children: []core.Node{s.hostGlyph(cx, control.LocalTarget, 20), singleLine(cx, name, 17, false), glyph(cx, lucide.ChevronRight, 14)}}
-	info := core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{
+	info := core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{
 		label(cx, l.LocalDevice(), 12, true), identity,
 		core.View{Style: core.Style{Margin: core.Edges{Top: 12}}, Children: []core.Node{label(cx, l.ConnectionCode(), 12, true)}},
 		row(s.localDeviceCode(cx, "panel-device-code", 30), s.copyButton(cx, "panel-copy-device-code", "", "ghost", func() string { return str(s.host, "connectionId") }, func() bool { s.read(); return str(s.host, "connectionId") == "" })),
 	}}
 	qr := core.View{TestID: "sidebar-show-qr", Role: core.RoleButton, Label: l.EnlargeQR(), Disabled: s.deviceQRUnavailable,
-		OnPress: func(core.PressEvent) { s.openDeviceAction("qr") }, Style: core.Style{AlignSelf: core.AlignCenter, FlexShrink: 0},
+		OnPress: func(core.PressEvent) { s.openDeviceAction("qr") }, Style: core.Style{AlignSelf: core.AlignCenter, FlexShrink: core.Shrink(0)},
 		StyleFunc: func() core.Style {
 			return core.Style{FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: palette(cx).focus}}
 		},

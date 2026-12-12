@@ -40,7 +40,7 @@ func TestCompactComposerEditingLayout(t *testing.T) {
 		t.Fatalf("resting composer card %g: attach %v, input %v, action %v", rest, plus, input, action)
 	}
 	app.Screenshot("compact-composer-rest")
-	app.Press(field)
+	app.Touch(field, core.Point{X: 12, Y: 10}).Lift()
 	app.WaitFor(permission, 3*time.Second)
 	input, action = bounds(field), bounds(send)
 	if input.Origin.Y+input.Size.Height > action.Origin.Y || input.Size.Width < plus.Size.Width+150 || bounds("id:composer-card").Size.Height <= rest || bounds(permission).Origin.X+bounds(permission).Size.Width > bounds(model).Origin.X {
@@ -156,4 +156,81 @@ func TestAndroidLongDraftStaysInsideComposer(t *testing.T) {
 		t.Fatal("reopening lost the draft")
 	}
 	app.Post(cx.DismissKeyboard)
+}
+
+func TestPhoneStartComposerHome(t *testing.T)    { checkPhoneStartComposer(t, false) }
+func TestPhoneStartComposerProject(t *testing.T) { checkPhoneStartComposer(t, true) }
+
+func checkPhoneStartComposer(t *testing.T, project bool) {
+	name := choose(project, "project", "home")
+	env := core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}
+	var state *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		state = newState(cx, &mobileDemo{newDemoAPI()})
+		state.width.Set(360)
+		if project {
+			state.target = "demo-device"
+			state.devices = []Object{{"id": state.target, "connected": true}}
+			state.providers = []Object{{"id": "codex-app", "capabilities": Object{"fileInput": true}}}
+			state.selected = state.newProjectDraft(projectLocation{Target: state.target, Provider: "codex-app", Title: "gopeed", Path: "/projects/gopeed"})
+			state.setTranscript(Object{"turns": []Object{}})
+		}
+		return core.View{Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea}}), Children: []core.Node{state.conversation(cx, true)}}
+	}, nsgotest.Size(360, 720), nsgotest.Environment(env))
+	field := choose(project, "id:chat-input", "id:home-input")
+	card := choose(project, "id:composer-card", "id:home-composer")
+	bounds := func(id string) core.Bounds { return globalBounds(app.Find(id)) }
+	check := func() {
+		t.Helper()
+		app.Settle()
+		box, input := bounds(card), bounds(field)
+		bottom := box.Origin.Y + box.Size.Height
+		window := state.cx.Env().Window()
+		inset := max(core.Insets(state.cx).Bottom, state.cx.Env().KeyboardHeight())
+		if gap := window.Height - inset - bottom; gap < 0 || gap > 22 || box.Size.Width < min(window.Width-30, startComposerWidth) {
+			t.Fatalf("bottom gap %v card %v", gap, box)
+		}
+		if input.Origin.Y < box.Origin.Y || input.Origin.Y+input.Size.Height > bottom || input.Origin.X < box.Origin.X || input.Origin.X+input.Size.Width > box.Origin.X+box.Size.Width {
+			t.Fatalf("editor outside card %v %v", input, box)
+		}
+		if app.Exists("id:start-heading") {
+			title := bounds("id:start-heading")
+			if title.Origin.Y+title.Size.Height > box.Origin.Y {
+				t.Fatal("heading overlaps composer")
+			}
+		}
+		if project {
+			header := bounds("id:conversation-title-pill")
+			if header.Origin.Y+header.Size.Height+6 > box.Origin.Y {
+				t.Fatalf("header %v overlaps composer %v", header, box)
+			}
+		}
+	}
+	check()
+	app.Screenshot("phone-start-" + name)
+	draft := strings.Repeat("多行中文夹着 issue 和文件路径，检查光标和文本滚动。", 12)
+	app.Press(field)
+	app.Type(field, draft)
+	app.Post(func() { state.setAppearance("dark") })
+	if nsgotest.Target() == "" || nsgotest.Target() == "headless" {
+		env.KeyboardHeight = 310
+		app.SetEnvironment(env)
+	}
+	if env.KeyboardHeight > 0 || nsgotest.Target() == "android" {
+		app.WaitUntil(3*time.Second, func() bool { return state.cx.Env().KeyboardHeight() > 0 && !app.Exists("id:start-heading") })
+	}
+	check()
+	app.Screenshot("phone-long-" + name)
+	app.Post(state.cx.DismissKeyboard)
+	if env.KeyboardHeight > 0 {
+		env.KeyboardHeight = 0
+		app.SetEnvironment(env)
+	}
+	app.WaitFor("id:start-heading", 3*time.Second)
+	check()
+	if app.Find(field).Text != draft {
+		t.Fatal("lost draft")
+	}
+	app.Screenshot("phone-long-closed-" + name)
 }

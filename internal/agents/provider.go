@@ -38,6 +38,7 @@ type runtimeAgent interface {
 	Capabilities() provider.Capabilities
 }
 type session struct {
+	Named bool
 	provider.Transcript
 	NativeID      string `json:"nativeId"`
 	Imported      bool   `json:"imported,omitempty"`
@@ -58,6 +59,7 @@ type session struct {
 	assistant     string
 }
 type sessionRef struct {
+	Named    bool             `json:"named,omitempty"`
 	Session  provider.Session `json:"session"`
 	NativeID string           `json:"nativeId"`
 	Imported bool             `json:"imported,omitempty"`
@@ -97,6 +99,7 @@ type Provider struct {
 	zcodeAuth       zcodeAccountAuth
 	zcodeLogin      *zcodeDesktopAuth
 	loginAttempt    *zcodeLoginAttempt
+	loginState      string
 	discoverMu      sync.Mutex
 	discovered      time.Time
 	enabled, closed bool
@@ -118,6 +121,9 @@ func (p *Provider) Status(context.Context) provider.Status {
 	defer p.mu.Unlock()
 	s := provider.Status{ID: p.id, Name: p.def.Name, State: "unavailable", Installed: path != "", InstallPath: path, Capabilities: p.caps, LastError: p.lastError, Detail: "未安装"}
 	s.NeedsAuthorization = needsAuthorization
+	if path != "" && p.zcodeLogin != nil {
+		s.AuthorizationState = p.loginState
+	}
 	if s.Name == "" {
 		s.Name = p.id
 	}
@@ -179,7 +185,9 @@ func (p *Provider) Start(ctx context.Context) error {
 	}
 	p.probe = rt
 	p.caps = rt.Capabilities()
+	p.caps.ProjectManage, p.caps.ProjectList, p.caps.ProjectCreate = true, true, true
 	p.caps.SessionRemoval = "detach"
+	p.caps.SessionRename = true
 	p.enabled = true
 	p.lastError = ""
 	return nil
@@ -355,9 +363,20 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	if err != nil || strings.TrimSpace(o.CWD) == "" {
 		return provider.Session{}, errors.New("请选择工作目录")
 	}
+	var project *provider.Project
+	if o.ProjectID != "" {
+		saved, err := p.ReadProject(ctx, o.ProjectID)
+		if err != nil {
+			return provider.Session{}, err
+		}
+		if cwd != saved.Root {
+			return provider.Session{}, errors.New("项目主目录已更改，请重新选择项目")
+		}
+		project = &saved
+	}
 	id := device.Random()[:24]
 	now := time.Now().UnixMilli()
-	s := &session{Transcript: provider.Transcript{Session: provider.Session{ID: id, ProviderID: p.id, Title: "新会话", CWD: cwd, Model: o.Model, SourceKind: "custom", CreatedAt: now, UpdatedAt: now}, Turns: []provider.Turn{}}, opening: true}
+	s := &session{Transcript: provider.Transcript{Session: provider.Session{ID: id, ProviderID: p.id, Project: project, ProjectAssigned: project != nil, Title: "新会话", CWD: cwd, Model: o.Model, SourceKind: "custom", CreatedAt: now, UpdatedAt: now}, Turns: []provider.Turn{}}, opening: true}
 	p.mu.Lock()
 	p.sessions[id] = s
 	p.mu.Unlock()
@@ -533,7 +552,7 @@ func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, 
 	s.Session.UpdatedAt = time.Now().UnixMilli()
 	s.Session.RecencyAt = s.Session.UpdatedAt
 	s.Session.Model = model
-	if s.Session.Title == "新会话" {
+	if !s.Named && s.Session.Title == "新会话" {
 		r := []rune(strings.TrimSpace(text))
 		s.Session.Title = string(r[:min(len(r), 60)])
 	}
@@ -851,6 +870,32 @@ func (p *Provider) replaceHistory(id string, turns []provider.Turn) {
 	}
 	p.mu.Unlock()
 }
+func (p *Provider) RenameSession(ctx context.Context, id, title string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
+	p.mu.Lock()
+	s := p.sessions[id]
+	if s == nil || p.removed[id] || s.removing {
+		p.mu.Unlock()
+		return errors.New("会话不存在或已移除")
+	}
+	oldNamed, oldTitle := s.Named, s.Session.Title
+	s.Named, s.Session.Title = true, title
+	if s.Turns == nil {
+		s.Turns = []provider.Turn{}
+	}
+	p.mu.Unlock()
+	if err := p.persistLocked(id); err != nil {
+		p.mu.Lock()
+		s.Named, s.Session.Title = oldNamed, oldTitle
+		p.mu.Unlock()
+		return err
+	}
+	return nil
+}
 func (p *Provider) metadata(id string, title, updated *string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -858,7 +903,7 @@ func (p *Provider) metadata(id string, title, updated *string) {
 	if s == nil {
 		return
 	}
-	if title != nil && *title != "" {
+	if !s.Named && title != nil && *title != "" {
 		s.Session.Title = *title
 	}
 	if updated != nil {
@@ -907,6 +952,9 @@ func (p *Provider) discover(ctx context.Context) error {
 			continue
 		}
 		s.nativeMissing = false
+		if s.Named {
+			row.Title = s.Session.Title
+		}
 		if s.Session.UpdatedAt == row.UpdatedAt && s.Session.Title == row.Title && s.Session.WriteAccess == row.WriteAccess {
 			continue
 		}

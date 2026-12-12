@@ -29,6 +29,29 @@ func sidebarInteractionFixture(cx *core.Scope) *State {
 	return s
 }
 
+func TestCommandPaletteKeyboard(t *testing.T) {
+	for _, theme := range []string{"light", "dark"} {
+		t.Run(theme, func(t *testing.T) {
+			var s *State
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
+				s = workspaceLayoutFixture(cx)
+				s.setAppearance(theme)
+				return s.workspaceView(cx)
+			}, nsgotest.Size(1140, 790), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+			app.Key("mod+k")
+			const search = "id:command-palette >> role:textbox"
+			app.WaitFor(search, time.Second)
+			app.Screenshot("command-palette-" + theme)
+			before := s.compactSessions
+			app.Type(search, "紧凑")
+			app.WaitFor("id:command-palette >> text:紧凑列表", time.Second)
+			app.Key("enter")
+			app.WaitUntil(time.Second, func() bool { return s.compactSessions != before && !app.Exists("id:command-palette") })
+			app.Screenshot("compact-sidebar-" + theme)
+		})
+	}
+}
+
 func TestSessionHoverContextMenuAndFilters(t *testing.T) {
 	var s *State
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
@@ -162,6 +185,89 @@ func TestSessionTitleSearchShowsMatchingRows(t *testing.T) {
 	app.WaitFor(local, time.Second)
 	if input := app.Find("id:session-search"); input.Text != "" || !input.Focused || app.Exists("id:session-search-clear") {
 		t.Fatal("clearing should empty and refocus the search field")
+	}
+}
+
+func TestSessionSearchRestoresReadingPosition(t *testing.T) {
+	testSessionSearchPosition(t, false)
+}
+
+func TestSessionSearchRestoresWorkingPosition(t *testing.T) {
+	testSessionSearchPosition(t, true)
+}
+
+func testSessionSearchPosition(t *testing.T, working bool) {
+	t.Helper()
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = sidebarInteractionFixture(cx)
+		s.sessions = nil
+		for i := range 45 {
+			title := fmt.Sprintf("Task %02d", i)
+			if i%2 == 0 {
+				title = "Review " + title
+			}
+			s.sessions = append(s.sessions, Object{"id": fmt.Sprint(i), "deviceId": "local", "providerId": "pi",
+				"title": title, "cwd": "/work/app", "status": choose(working, "running", "idle"), "recencyAt": 1000 - i})
+		}
+		s.observeSessionActivity("local", s.sessions)
+		s.workingExpanded.Set(working)
+		return s.directory(cx)
+	}, nsgotest.Size(390, 620))
+	const field = "id:session-search"
+	list := choose(working, "id:working-list", "id:session-list")
+	rowPrefix := choose(working, "session-working-", "session-all-")
+	for _, empty := range []bool{false, true} {
+		app.Scroll(list, 341)
+		app.Focus(field)
+		app.Settle()
+		top := globalBounds(app.Find(list)).Origin.Y
+		var anchor string
+		var before core.Points
+		for _, v := range app.Query("role:button") {
+			y := globalBounds(v).Origin.Y - top
+			if strings.HasPrefix(v.Props.TestID, rowPrefix) && y >= 0 && y < 90 {
+				anchor, before = "id:"+v.Props.TestID, y
+				break
+			}
+		}
+		if anchor == "" || app.Find(list).Offset.Y <= 0 {
+			t.Fatal("expected a visible session in the middle of the directory")
+		}
+		app.Type(field, "Review")
+		saved := s.beforeSessionSearch
+		app.Scroll(list, 180)
+		if empty {
+			app.Type(field, " missing")
+			app.WaitFor("id:search-empty", time.Second)
+			app.Post(func() {
+				newest := copyObject(s.sessions[0])
+				newest["id"], newest["recencyAt"] = "newest", 2000
+				s.sessions = append(s.sessions, newest)
+				s.observeSessionActivity("local", []Object{newest})
+				s.filtersChanged()
+			})
+			app.WaitUntil(time.Second, func() bool { return len(s.sessions) == 46 })
+			app.Clear(field)
+		} else {
+			app.Press(field + "-clear")
+		}
+		app.WaitFor(list, time.Second)
+		var lastY, scroll core.Points
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("empty=%v row=%s before=%v after=%v scroll=%v bookmark=%+v", empty, anchor, before, lastY, scroll, saved)
+			}
+		})
+		app.WaitUntil(time.Second, func() bool {
+			scroll = app.Find(list).Offset.Y
+			if !app.Exists(anchor) {
+				return false
+			}
+			y := globalBounds(app.Find(anchor)).Origin.Y - globalBounds(app.Find(list)).Origin.Y
+			lastY = y
+			return y >= before-1 && y <= before+1
+		})
 	}
 }
 

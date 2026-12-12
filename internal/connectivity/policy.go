@@ -3,6 +3,9 @@
 package connectivity
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net"
 	"strings"
 
@@ -12,12 +15,19 @@ import (
 const DefaultSTUNPort = "26331"
 
 type Policy struct {
+	Version        string   `json:"policyVersion"`
 	Deployment     string   `json:"deployment"`
 	ServiceID      string   `json:"serviceId"`
 	GrantPublicKey string   `json:"grantPublicKey"`
 	PublicSTUN     []string `json:"publicStun"`
 	SelfSTUN       []string `json:"selfStun"`
 	TCPSTUN        []string `json:"tcpStun,omitempty"` // host:port, TCP transport (not ICE URLs)
+}
+
+func (p Policy) Revision() string {
+	data, _ := json.Marshal([][]string{p.PublicSTUN, p.SelfSTUN, p.TCPSTUN})
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }
 
 func DefaultPolicy() Policy {

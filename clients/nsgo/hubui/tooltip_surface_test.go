@@ -41,23 +41,34 @@ func TestSessionTooltipSurfaceLightAndDark(t *testing.T) {
 	var s *State
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = sidebarInteractionFixture(cx)
+		s.sessions[0]["providerId"] = "pi"
+		s.sessions[0]["model"] = `{"id":"gpt-6.2-astra","provider":"locus"}`
 		s.sessions[0]["gitInfo"] = Object{"branch": "feature/sidebar-details"}
+		s.sessions[0]["project"] = Object{"name": "Open Server", "roots": []any{str(s.sessions[0], "cwd"), "/work/admin-server", "/work/admin-server/"}}
 		item := directoryRow{Title: str(s.sessions[0], "title"), Path: str(s.sessions[0], "cwd"), Session: s.sessions[0]}
 		preview := core.NewSignal(cx, false)
-		tip := s.sessionTooltip(cx, func() directoryRow { s.read(); return item })
-		tip.Open = preview.Get
 		trigger := button(cx, "preview-session-hint", item.Title, nil, "ghost", func() { preview.Set(true) }).(core.View)
-		trigger.Tooltip = tip
+		tip := detailsHoverCard(cx, trigger, s.sessionInfo(cx, func() directoryRow { s.read(); return item }))
+		tip.Open = preview.Get
 		return core.View{Style: fill, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{
-			core.View{Style: core.Style{Width: core.Pt(300), Margin: core.Edges{Top: 100}}, Children: []core.Node{trigger}},
-			button(cx, "preview-dark", "Dark", nil, "ghost", func() { s.setAppearance("dark") }),
+			core.View{Style: core.Style{Width: core.Pt(300), Margin: core.Edges{Top: 100}}, Children: []core.Node{tip}},
 		}}
 	}, nsgotest.Size(800, 420), nsgotest.Environment(core.Environment{Locale: "zh-CN", OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	app.Press("id:preview-session-hint")
 	app.WaitFor("id:session-hover-card", time.Second)
+	if got := app.Find("id:session-info-model >> text:gpt-6.2-astra").Text; got != "gpt-6.2-astra" {
+		t.Fatalf("session model label = %q", got)
+	}
 	app.Find("text:feature/sidebar-details")
+	app.Find(`id:session-hover-card >> text:"/work/admin-server"`)
+	if len(app.Query("id:session-info-path")) != 2 {
+		t.Fatal("expected the work directory and the other project root, once each")
+	}
 	app.Screenshot("session-tooltip-surface-light")
-	app.Press("id:preview-dark")
+	app.Post(func() { s.setAppearance("dark") })
+	app.WaitUntil(time.Second, func() bool {
+		return app.Find("id:session-hover-card").Parent.Style.Background == core.RGB(darkColors.elevated)
+	})
 	app.Screenshot("session-tooltip-surface-dark")
 	card := app.Find("id:session-hover-card").ID
 	app.Post(func() {

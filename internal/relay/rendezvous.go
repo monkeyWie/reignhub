@@ -30,6 +30,7 @@ type memberRequest struct {
 	Grant     string `json:"grant,omitempty"`
 }
 type rendezvous struct {
+	control    controlPool
 	revoked    map[string]bool
 	admitted   map[*nativepath.Link]Invitation
 	mu         sync.Mutex
@@ -149,7 +150,7 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secre
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(r.admitted, l); r.mu.Unlock() }()
 	leg := admittedLeg{link: l}
-	var usage *relayUsage
+	var usage *relayAdmission
 	if req.Issuer != "" {
 		pub, err := base64.RawURLEncoding.DecodeString(req.Issuer)
 		if err != nil || len(pub) != ed25519.PublicKeySize {
@@ -160,9 +161,12 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secre
 			return
 		}
 		defer leg.lease.stop()
-		if req.Op == "connect" && leg.lease.usageURL != "" {
-			usage = &relayUsage{http: usageHTTP, url: leg.lease.usageURL, signer: signer, invite: i, holder: ID()}
-			defer usage.release(ctx)
+		if req.Op == "connect" {
+			if leg.lease.controlURL == "" {
+				return
+			}
+			usage = &relayAdmission{pool: &r.control, endpoint: leg.lease.controlURL, signer: signer, invite: i, close: l.Close}
+			defer usage.release()
 		}
 	}
 	hostKey := req.Namespace + "/" + i.Host
@@ -248,7 +252,7 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secre
 			src.receive(func(lane byte, b []byte) error {
 				if len(b) == 1 && b[0] == 4 && src.link == leg.link {
 					if usage != nil {
-						usage.release(ctx)
+						usage.release()
 					}
 					return nil
 				}
@@ -352,7 +356,7 @@ func (a admittedLeg) receive(forward func(byte, []byte) error) {
 }
 
 type nodeLease struct {
-	usageURL                      string
+	controlURL                    string
 	key                           ed25519.PublicKey
 	namespace, host, device, role string
 	mu                            sync.Mutex
@@ -369,7 +373,7 @@ func (n *nodeLease) renew(ticket string) error {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.until != 0 && n.usageURL != g.RelayUsageURL {
+	if n.until != 0 && n.controlURL != g.RelayControlURL {
 		return errors.New("operator changed during session")
 	}
 	if n.timer != nil {
@@ -383,7 +387,7 @@ func (n *nodeLease) renew(ticket string) error {
 			return errors.New("operator grant expired")
 		}
 	}
-	n.usageURL = g.RelayUsageURL
+	n.controlURL = g.RelayControlURL
 	n.until = g.ExpiresAt
 	n.timer = time.AfterFunc(time.Until(time.Unix(n.until, 0)), n.close)
 	return nil

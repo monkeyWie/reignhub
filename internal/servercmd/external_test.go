@@ -38,7 +38,10 @@ func TestExternalNativeRelay(t *testing.T) {
 		}
 		defer ctrl.Close()
 		origin = "http://" + ctrl.HTTPAddr.String()
-		policy := device.Network(t.Context(), origin)
+		policy, err := device.Network(t.Context(), origin)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(policy.SelfSTUN) != 2 || !slices.Contains(policy.SelfSTUN, "stun:udp.example:3478") ||
 			len(policy.TCPSTUN) != 2 || !slices.Contains(policy.TCPSTUN, "tcp.example:3478") {
 			t.Fatal("missing local or external discovery endpoints", policy.SelfSTUN, policy.TCPSTUN)

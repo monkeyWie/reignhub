@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 type Folder struct {
@@ -17,10 +18,11 @@ type Folder struct {
 }
 
 type FolderPage struct {
-	Path       string   `json:"path"`
-	Parent     string   `json:"parent,omitempty"`
-	Folders    []Folder `json:"folders"`
-	NextCursor string   `json:"nextCursor,omitempty"`
+	PartialName bool     `json:"partialName,omitempty"`
+	Path        string   `json:"path"`
+	Parent      string   `json:"parent,omitempty"`
+	Folders     []Folder `json:"folders"`
+	NextCursor  string   `json:"nextCursor,omitempty"`
 }
 
 func folderPath(path string) (string, error) {
@@ -34,6 +36,14 @@ func folderPath(path string) (string, error) {
 }
 
 func ListFolders(ctx context.Context, path, cursor string) (FolderPage, error) {
+	return browseFolders(ctx, path, cursor, false)
+}
+
+func CompleteFolder(ctx context.Context, path, cursor string) (FolderPage, error) {
+	return browseFolders(ctx, path, cursor, true)
+}
+
+func browseFolders(ctx context.Context, path, cursor string, complete bool) (FolderPage, error) {
 	path, err := folderPath(path)
 	if err != nil {
 		return FolderPage{}, err
@@ -45,7 +55,13 @@ func ListFolders(ctx context.Context, path, cursor string) (FolderPage, error) {
 			return FolderPage{}, errors.New("无效目录页")
 		}
 	}
+	prefix := ""
 	info, err := os.Stat(path)
+	if complete && os.IsNotExist(err) {
+		prefix = strings.ToLower(filepath.Base(path))
+		path = filepath.Dir(path)
+		info, err = os.Stat(path)
+	}
 	if err != nil {
 		return FolderPage{}, err
 	}
@@ -69,7 +85,7 @@ func ListFolders(ctx context.Context, path, cursor string) (FolderPage, error) {
 		}
 		remaining -= len(names)
 	}
-	page := FolderPage{Path: path, Folders: []Folder{}}
+	page := FolderPage{PartialName: prefix != "", Path: path, Folders: []Folder{}}
 	if parent := filepath.Dir(path); parent != path {
 		page.Parent = parent
 	}
@@ -82,6 +98,9 @@ func ListFolders(ctx context.Context, path, cursor string) (FolderPage, error) {
 			return FolderPage{}, err
 		}
 		for _, entry := range entries {
+			if prefix != "" && !strings.HasPrefix(strings.ToLower(entry.Name()), prefix) {
+				continue
+			}
 			child := filepath.Join(path, entry.Name())
 			isDir := entry.IsDir()
 			if entry.Type()&os.ModeSymlink != 0 {
@@ -102,6 +121,22 @@ func ListFolders(ctx context.Context, path, cursor string) (FolderPage, error) {
 	}
 	sort.Slice(page.Folders, func(i, j int) bool { return page.Folders[i].Name < page.Folders[j].Name })
 	return page, nil
+}
+
+// EnsureDefaultFolder resolves the execution user's home on the host.
+func EnsureDefaultFolder() (Folder, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Folder{}, err
+	}
+	if !filepath.IsAbs(home) {
+		return Folder{}, errors.New("用户目录不是绝对路径")
+	}
+	path := filepath.Join(home, ".reignhub", "workspace")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return Folder{}, err
+	}
+	return Folder{Name: "workspace", Path: path}, nil
 }
 
 func CreateFolder(parent, name string) (Folder, error) {

@@ -7,4 +7,3 @@ func (s *State) installWorkspaceNavigation() {
 		s.cx.OnBackPress(s.workspaceBack)
 	}
 }
-func openWebsite() {}

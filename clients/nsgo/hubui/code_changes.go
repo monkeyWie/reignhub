@@ -81,7 +81,7 @@ func (s *State) latestChanges() turnChanges {
 
 func diffCount(cx *core.Scope, value string, added bool) core.Text {
 	t := label(cx, value, 13, false)
-	t.Style.FlexShrink = 0
+	t.Style.FlexShrink = core.Shrink(0)
 	t.StyleFunc = func() core.Style {
 		if cx.Dark() {
 			return core.Style{Color: choose(added, core.RGB(0x7ed49c), core.RGB(0xff9298))}
@@ -258,7 +258,7 @@ func changeFileButton(cx *core.Scope, f codediff.File, expanded bool, toggle fun
 	}
 	name := label(cx, title, 13, false)
 	name.MaxLines = 2
-	name.Style.FlexShrink = 1
+	name.Style.FlexShrink = core.Shrink(1)
 	name.Style.FlexGrow = 1
 	name.Style.MinWidth = core.Pt(0)
 	name.Style.FontWeight = core.FontWeightSemibold

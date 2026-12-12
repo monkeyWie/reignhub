@@ -17,7 +17,7 @@ func attachmentFileIcon(cx *core.Scope, name string, size core.Points) core.Node
 	case ".zip", ".rar", ".gz", ".tar", ".7z", ".bz2", ".xz":
 		icon = lucide.FileArchive
 	}
-	return core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: 0}, StyleFunc: func() core.Style {
+	return core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style {
 		return core.Style{Color: palette(cx).mutedText}
 	}}
 }
@@ -33,7 +33,7 @@ func attachmentFileSheet(cx *core.Scope, card core.View, name func() string, get
 		Children: []core.Node{core.Func(func(cx *core.Scope) core.Node {
 			file := get()
 			ext := strings.ToUpper(strings.TrimPrefix(path.Ext(name()), "."))
-			mark := core.View{Style: core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: 0, Width: core.Pt(40), Height: core.Pt(40), CornerRadius: 11}, StyleFunc: func() core.Style {
+			mark := core.View{Style: core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: core.Shrink(0), Width: core.Pt(40), Height: core.Pt(40), CornerRadius: 11}, StyleFunc: func() core.Style {
 				return core.Style{Background: palette(cx).muted}
 			}, Children: []core.Node{attachmentFileIcon(cx, name(), 22)}}
 			title := dynamicText(cx, name, 16, false)
@@ -44,7 +44,7 @@ func attachmentFileSheet(cx *core.Scope, card core.View, name func() string, get
 				description = append(description, label(cx, detail, 12, true))
 			}
 			header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 12}, Children: []core.Node{mark,
-				core.Scroll{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, StyleFunc: func() core.Style {
+				core.Scroll{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: func() core.Style {
 					return core.Style{MaxHeight: core.Pt(cx.Env().Window().Height / 3)}
 				}, Children: []core.Node{core.View{Style: core.Style{MinHeight: core.Pt(40), JustifyContent: core.JustifyCenter, Gap: 3}, Children: description}}},
 			}}

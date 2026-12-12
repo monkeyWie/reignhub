@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/nsgo-dev/nsgo/cmd/nsgo/apk"
+	"github.com/nsgo-dev/nsgo/project"
 	"go.yaml.in/yaml/v3"
 	"io"
 	"os"
@@ -50,7 +51,7 @@ func main() {
 		cfg.BuildNumber = *buildNumber
 	}
 	if cfg.BuildNumber == 0 {
-		cfg.BuildNumber = apk.VersionCode(cfg.Version)
+		cfg.BuildNumber = project.VersionCode(cfg.Version)
 	}
 	if *sdkManifest != "" {
 		prepared, err := prepareSDKManifest(read(*manifest), apk.Manifest{Package: cfg.ID, Label: cfg.Name, VersionName: cfg.Version, VersionCode: cfg.BuildNumber, TargetSDK: cfg.Android.TargetSDK, Permissions: cfg.Android.Permissions})
@@ -108,7 +109,7 @@ func main() {
 		files = append(files, apk.File{Name: file.Name, Data: b, Stored: file.Method == zip.Store})
 	}
 	if cfg.BuildNumber == 0 {
-		cfg.BuildNumber = apk.VersionCode(cfg.Version)
+		cfg.BuildNumber = project.VersionCode(cfg.Version)
 	}
 	out, e := os.Create(*output)
 	must(e)

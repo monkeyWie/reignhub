@@ -30,9 +30,6 @@
   align-items: center;
   font-size: 24px;
 }
-.brand-symbol {
-  font-size: 26px;
-}
 .site-nav {
   display: flex;
   gap: 28px;

@@ -59,14 +59,18 @@ func TestGroupInformationAndFolderDisclosure(t *testing.T) {
 		app.HoverOut()
 	}
 	app.RightClick(selector)
-	app.WaitFor("id:group-info-card", time.Second)
-	app.Find("text:2 个会话")
-	if !app.Find(selector).Props.Expanded {
-		t.Fatal("secondary click collapsed the group")
+	app.WaitFor("id:project-create-action", time.Second)
+	if !app.Find(selector).Props.Expanded || app.Exists("id:group-info-card") {
+		t.Fatal("secondary click should expose project actions only")
 	}
 	app.Key("Escape")
 	sidebarMenuAction(app, "theme-toggle")
-	app.RightClick(selector)
+	if nsgotest.Target() == "macos" {
+		app.Focus(selector)
+	} else {
+		app.Hover(selector)
+	}
+	app.Advance(500 * time.Millisecond)
 	app.WaitFor("id:group-info-card", time.Second)
 	app.Screenshot("project-group-information-dark")
 }

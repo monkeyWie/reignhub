@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build native extensions through NSGo's official AAR/embedding API.
+"""Build the ReignHub host with NSGo's Android embedding API.
 
 Use the Android SDK to compile the manifest (including service declarations)
 and sign with the existing project identity, supplied by CI for releases.
@@ -28,18 +28,22 @@ platforms = sorted(sdk.glob('platforms/android-*/android.jar'))
 d8s = sorted(sdk.glob('build-tools/*/d8'))
 if not platforms or not d8s or not shutil.which('javac'):
     raise SystemExit('Native Android host requires JDK 17+ and an Android SDK (ANDROID_HOME).')
+# The prebuilt classes.jar is refreshed on NSGo releases. Compile its Java
+# sources from the same module as the Go executable so both speak the same
+# rendering protocol on intermediate revisions too.
+nsgo_dir = pathlib.Path(subprocess.check_output(
+    ['go', 'list', '-m', '-f', '{{.Dir}}', 'github.com/nsgo-dev/nsgo'], cwd=root, text=True).strip())
+runtime_sources = sorted((nsgo_dir/'internal/platform/android/java').rglob('*.java'))
+host_sources = sorted((root/'native/android').rglob('*.java'))
 for target in android:
     with tempfile.TemporaryDirectory(prefix='reignhub-native-android-') as tmp:
         tmp = pathlib.Path(tmp)
-        subprocess.run(['go','tool','nsgo','build','-embed','-target',target,'-output',str(tmp/'aar'),*overrides],cwd=root,check=True)
-        aar = next((tmp/'aar').rglob(name+'.aar'))
-        with zipfile.ZipFile(aar) as z:
-            (tmp/'classes.jar').write_bytes(z.read('classes.jar'))
         classes = tmp/'classes'; classes.mkdir()
-        sources = list((root/'native/android').rglob('*.java'))
         jar = str(platforms[-1])
-        subprocess.run(['javac','-nowarn','--release','17','-classpath',os.pathsep.join([jar,str(tmp/'classes.jar')]),'-d',str(classes),*map(str,sources)],check=True)
-        subprocess.run([str(d8s[-1]),'--lib',jar,'--min-api','28','--output',str(tmp),str(tmp/'classes.jar'),*map(str,classes.rglob('*.class'))],check=True)
+        subprocess.run(['javac','-nowarn','--release','17','-classpath',jar,'-d',str(classes),
+                        *map(str,runtime_sources),*map(str,host_sources)],check=True)
+        subprocess.run([str(d8s[-1]),'--lib',jar,'--min-api','28','--output',str(tmp),
+                        *map(str,classes.rglob('*.class'))],check=True)
         matches = list(out.glob(f'{name}-{version or "*"}-{target}/{name}.apk'))
         if len(matches) != 1:
             raise SystemExit(f'Expected one {target} APK in {out}, found {len(matches)}')
@@ -50,20 +54,15 @@ for target in android:
         manifest = tmp/'AndroidManifest.xml'
         subprocess.run(['go','run','./cmd/android-package','-sdk-manifest',str(manifest),*overrides],cwd=root,check=True)
         tools = d8s[-1].parent
-        icon = tmp/'res/mipmap-xxxhdpi/ic_launcher.png'
-        network_resources = tmp/'network.zip'
-        subprocess.run([str(tools/'aapt2'),'compile',str(root/'native/android/res/xml/preview_network_security.xml'),'-o',str(network_resources)],check=True)
-        resource_inputs = [str(network_resources)]
-        with zipfile.ZipFile(apk) as z:
-            if 'res/mipmap-xxxhdpi-v4/ic_launcher.png' in z.namelist():
-                icon.parent.mkdir(parents=True)
-                icon.write_bytes(z.read('res/mipmap-xxxhdpi-v4/ic_launcher.png'))
-                manifest.write_text(manifest.read_text().replace('<application', '<application android:icon="@mipmap/ic_launcher"', 1))
-                resources = tmp/'resources.zip'
-                subprocess.run([str(tools/'aapt2'),'compile',str(icon),'-o',str(resources)],check=True)
-                resource_inputs.append(str(resources))
+        res = tmp/'res'
+        shutil.copytree(root/'native/android/res', res)
+        artwork = res/'drawable-nodpi/launcher_artwork.png'
+        artwork.parent.mkdir()
+        shutil.copyfile(root/'assets/Icon.png', artwork)
+        resources = tmp/'resources.zip'
+        subprocess.run([str(tools/'aapt2'),'compile','--dir',str(res),'-o',str(resources)],check=True)
         linked = tmp/'manifest.apk'
-        subprocess.run([str(tools/'aapt2'),'link','-I',jar,'--manifest',str(manifest),*resource_inputs,'-o',str(linked)],check=True)
+        subprocess.run([str(tools/'aapt2'),'link','-I',jar,'--manifest',str(manifest),str(resources),'-o',str(linked)],check=True)
         unsigned = tmp/'unsigned.apk'
         with zipfile.ZipFile(apk) as old, zipfile.ZipFile(linked) as native, zipfile.ZipFile(unsigned,'w') as dest:
             for entry in old.infolist():

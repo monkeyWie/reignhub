@@ -38,7 +38,10 @@ func sourceReferenceSpan(node textview.Custom) core.Span {
 }
 
 func messageDocument(source, cwd string, streaming bool) textview.Document {
-	doc := textview.ParseWith(source, textview.Options{Streaming: streaming})
+	return decorateMessageDocument(textview.ParseWith(source, textview.Options{Streaming: streaming}), source, cwd)
+}
+
+func decorateMessageDocument(doc textview.Document, source, cwd string) textview.Document {
 	if !strings.ContainsAny(source, ":#") {
 		return doc
 	}
@@ -100,6 +103,9 @@ func sourceReferenceInlines(items []textview.Inline, cwd string) []textview.Inli
 				items[i] = textview.Link{URL: u.String(), Content: []textview.Inline{n}}
 			}
 		case textview.Link:
+			if path, _ := filelink.Path(n.URL); filelink.IsMarkdown(path) {
+				break
+			}
 			if label, hint := filelink.SourceLocation(n.URL, cwd); label != "" {
 				items[i] = textview.Custom{Name: "source-reference", Text: label, Data: sourceReference{label, hint}}
 			}

@@ -15,6 +15,8 @@ import (
 var ErrUnavailable = errors.New("provider unavailable")
 
 type Capabilities struct {
+	RuntimeRestart   bool `json:"runtimeRestart,omitempty"`
+	ProjectManage    bool `json:"projectManage,omitempty"`
 	ProjectCreate    bool `json:"projectCreate,omitempty"`
 	ProjectList      bool `json:"projectList,omitempty"`
 	ComposerSettings bool `json:"composerSettings,omitempty"`
@@ -25,6 +27,7 @@ type Capabilities struct {
 	Streaming          bool   `json:"streaming,omitempty"`
 	History            bool   `json:"history"`
 	Create             bool   `json:"create"`
+	SessionRename      bool   `json:"sessionRename,omitempty"`
 	SessionFork        bool   `json:"sessionFork,omitempty"`
 	Send               bool   `json:"send"`
 	Steer              bool   `json:"steer"`
@@ -54,6 +57,7 @@ type Status struct {
 	LastError          string       `json:"lastError,omitempty"`
 	Controllable       bool         `json:"controllable"`
 	BackendID          string       `json:"backendId,omitempty"`
+	AuthorizationState string       `json:"authorizationState,omitempty"`
 	NeedsAuthorization bool         `json:"needsAuthorization,omitempty"`
 	Installed          bool         `json:"installed"`
 	Enabled            bool         `json:"enabled"`
@@ -80,17 +84,31 @@ type ProjectLister interface {
 	Projects(context.Context) ([]Project, error)
 }
 
+// ProjectManager persists definitions in the owning Agent adapter. Roots are ordered primary first.
+type ProjectManager interface {
+	ProjectLister
+	ReadProject(context.Context, string) (Project, error)
+	SaveProject(context.Context, Project, string) (Project, error)
+}
+
+type ProjectRef struct {
+	Provider string `json:"provider"`
+	ID       string `json:"id"`
+}
+
 type Project struct {
-	ID    string   `json:"id,omitempty"`
-	Name  string   `json:"name,omitempty"`
-	Root  string   `json:"root,omitempty"`
-	Roots []string `json:"roots,omitempty"`
+	Origin *ProjectRef `json:"origin,omitempty"`
+	ID     string      `json:"id,omitempty"`
+	Name   string      `json:"name,omitempty"`
+	Root   string      `json:"root,omitempty"`
+	Roots  []string    `json:"roots,omitempty"`
 }
 
 // GitInfo describes the checkout at the execution directory, resolved by its host.
 // Repository is a credential-free display name; Commit is used for detached HEAD.
 type GitInfo struct {
 	Repository string `json:"repository,omitempty"`
+	RemoteURL  string `json:"remoteUrl,omitempty"`
 	Branch     string `json:"branch,omitempty"`
 	Commit     string `json:"commit,omitempty"`
 }
@@ -199,6 +217,11 @@ type AttachmentParams struct {
 	Thumbnail bool   `json:"thumbnail"`
 }
 
+// MessageLinkResolver returns only an attachment exported by the named message.
+type MessageLinkResolver interface {
+	ResolveMessageLink(ctx context.Context, session, turn, item, source string) (*Attachment, error)
+}
+
 // AttachmentSender is optional; providers map stored resources to native input.
 type AttachmentSender interface {
 	SendAttachments(context.Context, string, string, string, []string) error
@@ -275,6 +298,25 @@ type Model struct {
 	Default    bool             `json:"default"`
 }
 
+// DisplayName also works with a saved selection before its catalogue is available.
+func (m Model) DisplayName() string {
+	if m.Name != "" && m.Name != m.ID {
+		return m.Name
+	}
+	if strings.HasPrefix(m.ID, "{") {
+		var ref struct{ ID, Provider, ModelID, ProviderID string }
+		if json.Unmarshal([]byte(m.ID), &ref) == nil {
+			switch {
+			case ref.ID != "" && ref.Provider != "": // Pi
+				return ref.ID
+			case ref.ModelID != "" && ref.ProviderID != "": // ZCode
+				return ref.ModelID
+			}
+		}
+	}
+	return m.ID
+}
+
 // SessionModelProvider discovers models in the selected workspace/session.
 // Agents may advertise different choices per session; do not borrow another
 // session's list when composing a prompt.
@@ -325,25 +367,40 @@ type Decision struct {
 	} `json:"answers,omitempty"`
 }
 
-type Provider interface {
+type Runtime interface {
 	Status(context.Context) Status
 	Start(context.Context) error
 	Close() error
+}
+type Sessions interface {
 	Sessions(context.Context, string) (SessionPage, error)
-	Transcript(context.Context, string, string) (Transcript, error)
 	Create(context.Context, CreateOptions) (Session, error)
+}
+type Conversation interface {
+	Transcript(context.Context, string, string) (Transcript, error)
 	Send(context.Context, string, string) error
 	Steer(context.Context, string, string, string) error
 	Interrupt(context.Context, string, string) error
+}
+type Authorization interface {
 	Approvals() []Approval
 	Decide(context.Context, string, Decision) error
-	// Expected contains the exact instances the user saw when confirming.
+}
+type Provider interface {
+	Runtime
+	Sessions
+	Conversation
+	Authorization
 }
 
 // SessionApprovalProvider refreshes requests that the Agent exposes through
 // session state before returning the current approvals for that session.
 type SessionApprovalProvider interface {
 	SessionApprovals(context.Context, string) ([]Approval, error)
+}
+
+type SessionRenamer interface {
+	RenameSession(context.Context, string, string) error
 }
 
 // SessionForker creates a writable branch from the source's saved history.

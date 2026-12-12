@@ -2,9 +2,9 @@ package appdb
 
 const schema = `
 PRAGMA auto_vacuum=INCREMENTAL;
-PRAGMA journal_mode=WAL;
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_projects(provider TEXT,id TEXT,definition BLOB NOT NULL,PRIMARY KEY(provider,id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS host_sessions(scope TEXT NOT NULL,id TEXT NOT NULL,value BLOB NOT NULL,PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS directory_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT NOT NULL,id TEXT NOT NULL,value BLOB,deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS changes_by_provider ON directory_changes(scope,seq);
@@ -47,5 +47,22 @@ CREATE TABLE IF NOT EXISTS outgoing_messages(env TEXT,provider TEXT,session TEXT
 CREATE TABLE IF NOT EXISTS outgoing_matches(env TEXT,provider TEXT,session TEXT,id TEXT,ref TEXT,position INTEGER,value BLOB,PRIMARY KEY(env,provider,session,id,ref)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS queued_messages(env TEXT,provider TEXT,session TEXT,id TEXT,ref TEXT,position INTEGER,value BLOB,PRIMARY KEY(env,provider,session,id,ref)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS message_anchors(env TEXT,provider TEXT,session TEXT,turn TEXT,item TEXT,row_id TEXT,preview TEXT,position INTEGER,PRIMARY KEY(env,provider,session,turn,item),FOREIGN KEY(env,provider,session,turn,item) REFERENCES messages(env,provider,session,turn,item) ON DELETE CASCADE) WITHOUT ROWID;
+CREATE VIRTUAL TABLE IF NOT EXISTS prompt_fts USING fts5(tokens, tokenize='ascii', content='', contentless_delete=1);
+CREATE TABLE IF NOT EXISTS prompt_docs(
+ id INTEGER PRIMARY KEY,env TEXT,provider TEXT,session TEXT,turn TEXT,item TEXT,pending INTEGER NOT NULL DEFAULT 1,
+ UNIQUE(env,provider,session,turn,item),
+ FOREIGN KEY(env,provider,session,turn,item) REFERENCES message_anchors ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS prompt_pending ON prompt_docs(id) WHERE pending=1;
+CREATE TRIGGER IF NOT EXISTS prompt_add AFTER INSERT ON message_anchors BEGIN
+ INSERT INTO prompt_docs(env,provider,session,turn,item) VALUES(new.env,new.provider,new.session,new.turn,new.item);
+END;
+CREATE TRIGGER IF NOT EXISTS prompt_edit AFTER UPDATE OF value ON messages
+ WHEN old.value IS NOT new.value AND EXISTS(SELECT 1 FROM prompt_docs WHERE
+ (env,provider,session,turn,item)=(old.env,old.provider,old.session,old.turn,old.item)) BEGIN
+ UPDATE prompt_docs SET pending=1 WHERE (env,provider,session,turn,item)=(old.env,old.provider,old.session,old.turn,old.item);
+END;
+CREATE TRIGGER IF NOT EXISTS prompt_remove AFTER DELETE ON prompt_docs BEGIN
+ DELETE FROM prompt_fts WHERE rowid=old.id;
+END;
 PRAGMA user_version=1;
 COMMIT;`

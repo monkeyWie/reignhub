@@ -1,64 +1,115 @@
 package relay
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
+	"github.com/coder/websocket"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
-func TestManagedForwardingUsesSignedAdmission(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(rand.Reader)
-	var uses, releases atomic.Int32
-	var deny atomic.Bool
+func TestControlSocketSharedAndFenced(t *testing.T) {
+	public, key, _ := ed25519.GenerateKey(rand.Reader)
+	var sockets atomic.Int32
+	messages := make(chan controlMessage, 8)
+	conns := make(chan *websocket.Conn, 3)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var report struct {
-			Host, Client, Node, Holder, Operation, Signature string
-			At                                               int64
-		}
-		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
-			t.Error(err)
-			w.WriteHeader(400)
+		parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "ReignNode "), ".")
+		if len(parts) != 4 {
+			t.Error("missing proof")
 			return
 		}
-		sig, _ := base64.RawURLEncoding.DecodeString(report.Signature)
-		data := strings.Join([]string{"reign-relay-use-v1", "https://" + r.Host, report.Operation, report.Node, report.Host, report.Client, report.Holder, strconv.FormatInt(report.At, 10)}, "\n")
-		if !ed25519.Verify(pub, []byte(data), sig) {
-			t.Error("invalid node signature")
-			w.WriteHeader(403)
+		sig, _ := b64.DecodeString(parts[3])
+		proof := "reign-relay-control-v1\nwss://" + r.Host + r.URL.Path + "\n" + strings.Join(parts[:3], "\n")
+		if !ed25519.Verify(public, []byte(proof), sig) {
+			t.Error("bad proof")
 			return
 		}
-		if report.Operation == "release" {
-			releases.Add(1)
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
 			return
 		}
-		uses.Add(1)
-		if deny.Load() {
-			w.WriteHeader(403)
+		defer c.CloseNow()
+		sockets.Add(1)
+		conns <- c
+		for {
+			_, b, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var m controlMessage
+			if json.Unmarshal(b, &m) != nil {
+				return
+			}
+			messages <- m
+			if m.Op == "acquire" {
+				b, _ = json.Marshal(controlMessage{Op: "allow", Holder: m.Holder, Until: time.Now().Unix() + 600})
+				if c.Write(r.Context(), websocket.MessageText, b) != nil {
+					return
+				}
+			}
 		}
 	}))
 	defer server.Close()
-	u := relayUsage{url: server.URL + "/api/relay/usage", http: server.Client(), signer: key, holder: ID(), invite: Invitation{Host: ID(), Device: ID()}}
-	for _, record := range [][]byte{{2, 1}, {3, 1}, {1, 1}, {1, 2}} {
-		if err := u.admit(t.Context(), record); err != nil {
-			t.Fatal(err)
+	pool := &controlPool{http: server.Client()}
+	newSlot := func() (*relayAdmission, chan bool) {
+		closed := make(chan bool, 1)
+		return &relayAdmission{pool: pool, endpoint: "wss" + strings.TrimPrefix(server.URL, "https") + "/api/relay/control", signer: key, invite: Invitation{Host: ID(), Device: ID()}, close: func() { closed <- true }}, closed
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	a, ac := newSlot()
+	b, bc := newSlot()
+	if err := a.admit(ctx, []byte{2}); err != nil || sockets.Load() != 0 {
+		t.Fatal("probe allocated a slot")
+	}
+	for _, x := range []*relayAdmission{a, b} {
+		for range 4 {
+			if err := x.admit(ctx, []byte{1}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	if uses.Load() != 1 {
-		t.Fatal("expected one admission", uses.Load())
+	c := <-conns
+	revoke, _ := json.Marshal(controlMessage{Op: "revoke", Holder: a.holder})
+	if err := c.Write(ctx, websocket.MessageText, revoke); err != nil {
+		t.Fatal(err)
 	}
-	u.release(t.Context())
-	if releases.Load() != 1 {
-		t.Fatal("slot was not released")
+	select {
+	case <-ac:
+	case <-ctx.Done():
+		t.Fatal("revocation ignored")
 	}
-	deny.Store(true)
-	if err := u.admit(t.Context(), []byte{1, 3}); err == nil {
-		t.Fatal("forwarding after quota denial")
+	if a.admit(ctx, []byte{1}) == nil || b.admit(ctx, []byte{1}) != nil || sockets.Load() != 1 || len(messages) != 2 {
+		t.Fatal("incorrect admission isolation")
 	}
+	c.CloseNow()
+	select {
+	case <-bc:
+	case <-ctx.Done():
+		t.Fatal("lost control did not fence holders")
+	}
+	d, _ := newSlot()
+	if err := d.admit(ctx, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	d.release()
+	for range 3 {
+		<-messages
+	}
+	select {
+	case m := <-messages:
+		if m.Op != "release" {
+			t.Fatal(m.Op)
+		}
+	case <-ctx.Done():
+		t.Fatal("missing release")
+	}
+	(<-conns).CloseNow()
 }

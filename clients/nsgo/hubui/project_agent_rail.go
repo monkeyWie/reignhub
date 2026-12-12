@@ -7,40 +7,31 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func (s *State) modelAgentRail(cx *core.Scope, resetSearch func()) core.Node {
+func (s *State) modelAgentRail(cx *core.Scope, target string, selectedAgent func() string, chooseAgent func(string)) core.Node {
 	d := s.projectDraft(s.selected)
-	target := s.target
 	bound := str(s.selected, "providerId")
-	return core.Scroll{TestID: "project-agents", Style: core.Style{Width: core.Pt(48), MaxHeight: core.Pt(260), FlexShrink: 0, Padding: core.All(5), Gap: 3}, Children: []core.Node{
+	return core.Scroll{TestID: "project-agents", Style: core.Style{Width: core.Pt(48), MaxHeight: core.Pt(260), FlexShrink: core.Shrink(0), Padding: core.All(5), Gap: 3}, Children: []core.Node{
 		core.Each(func() []Object {
 			s.read()
-			var available, unavailable []Object
+			var rows []Object
 			foundBound := false
 			for _, agent := range s.workspace(target).providers {
-				isBound := d == nil && str(agent, "id") == bound
-				foundBound = foundBound || isBound
-				if isBound || agent["enabled"] != false {
-					if isBound || d != nil && s.canCreateAt(target, str(agent, "id")) {
-						available = append(available, agent)
-					} else {
-						unavailable = append(unavailable, agent)
-					}
+				current := str(agent, "id") == bound && d == nil
+				foundBound = foundBound || current
+				if agent["enabled"] != false || current {
+					rows = append(rows, agent)
 				}
 			}
-			// A saved session still identifies its Agent before discovery completes.
 			if d == nil && bound != "" && !foundBound {
-				available = append(available, Object{"id": bound})
+				rows = append(rows, Object{"id": bound})
 			}
-			return append(available, unavailable...)
+			return availableAgentsFirst(rows, func(agent Object) bool { return agentAvailable(agent) && flag(object(agent["capabilities"]), "create") })
 		}, func(agent Object) string { return str(agent, "id") }, func(cx *core.Scope, get func() Object, _ func() int) core.Node {
 			id := str(get(), "id")
 			name := func() string { s.read(); return s.providerName(target, id) }
 			reason := func() string {
-				if d == nil {
-					if id == bound {
-						return ""
-					}
-					return locales.For(cx).SessionBoundAgent(s.providerName(target, bound))
+				if d == nil && id == bound {
+					return ""
 				}
 				if s.canCreateAt(target, id) {
 					return ""
@@ -59,13 +50,15 @@ func (s *State) modelAgentRail(cx *core.Scope, resetSearch func()) core.Node {
 				}
 				return name()
 			}
-			selected := func() bool { s.read(); return s.sessionAgent(s.selected) == id }
+			selected := func() bool { s.read(); return selectedAgent() == id }
 			return core.View{Tooltip: tooltipCard(cx, dynamicText(cx, hint, 12, false)), Children: []core.Node{
 				core.View{TestID: "project-agent-" + id, Role: core.RoleButton, LabelFunc: hint, Selected: selected,
-					Disabled: func() bool { s.read(); return d == nil || d.Creating || reason() != "" }, OnPress: func(core.PressEvent) {
-						if d != nil {
-							s.selectProjectAgent(d, id)
-							resetSearch()
+					Disabled: func() bool {
+						s.read()
+						return d == nil && id == bound && selected() || d != nil && d.Creating || s.pendingSend() != "" || reason() != ""
+					}, OnPress: func(core.PressEvent) {
+						if !selected() {
+							chooseAgent(id)
 						}
 					},
 					Style: core.Style{MinHeight: core.Pt(36), CornerRadius: 7, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},

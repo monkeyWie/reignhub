@@ -20,13 +20,13 @@ Browser crypto requires HTTPS or localhost; LAN HTTP origins are suitable for na
 
 Use the root repository Deploy to Cloudflare button. The template needs the root pnpm workspace; Cloudflare's deploy button does not include sibling dependencies when given a monorepo subdirectory.
 
-The template provides one Worker, static NSGo WASM console assets, one D1 database and one SQLite Durable Object class. D1 is automatically provisioned by Wrangler/Workers Builds; `pnpm run deploy` deploys the Worker, then applies the schema. Initial requests may briefly return unavailable before that first migration finishes. No paid-plan enforcement exists in this deployment. Cloudflare's own free-tier resource allowances still apply.
+The template provides one Worker, static NSGo WASM console assets, one D1 database and one SQLite Durable Object class. D1 is automatically provisioned by Wrangler/Workers Builds; `pnpm run deploy` deploys the Worker, then applies the schema. Initial requests may briefly return unavailable before that initialization finishes. No paid-plan enforcement exists in this deployment. Cloudflare's own free-tier resource allowances still apply.
 
-Initialize an empty D1 database with the single [baseline migration](../../packages/worker-core/migrations/0001_initial.sql). It creates the complete schema, indexes and pairing notification trigger. Keep the assigned database for subsequent deployments.
+Initialize an empty D1 database with the single [schema](../../packages/worker-core/schema.sql). It creates the complete schema, indexes and pairing notification trigger. Keep the assigned database for subsequent deployments.
 
 After deployment, paste the resulting `https://<worker>.<account>.workers.dev` origin into clients. The browser controller lives at `/chat`. The website and docs are excluded. No custom domain is required.
 
-The one-click resource provisioning requires a real Cloudflare account and has not been exercised by local dry-run tests. The compiled Worker and D1 migrations are tested locally.
+The one-click resource provisioning requires a real Cloudflare account and has not been exercised by local dry-run tests. The compiled Worker and D1 schema are tested locally.
 
 ## Manual deploy
 
@@ -42,7 +42,7 @@ Wrangler provisions missing draft resources. Keep the assigned database ID in yo
 
 To restrict external Web origins, set `ALLOWED_ORIGINS` to a comma-separated list of exact origins. Requests from this Worker's own origin are permitted automatically. A malicious page cannot bypass device pairing by sending a token in the URL: tokens use Authorization or the WebSocket subprotocol.
 
-For a local Worker, apply migrations with `--local` before `wrangler dev`. Do not point development clients at production state directories.
+For a local Worker, run `pnpm exec wrangler d1 execute DB --local --file=packages/worker-core/schema.sql` before `wrangler dev`. Do not point development clients at production state directories.
 
 ## Optional discovery probe
 

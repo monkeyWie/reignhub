@@ -17,7 +17,6 @@ import (
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
-	"github.com/monkeyWie/reignhub/internal/deviceservice"
 	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/remote"
@@ -187,6 +186,18 @@ func (h *Hub) CheckPaths(id string) {
 }
 
 // Presence reads saved hosts without initiating any peer connection.
+func (h *Hub) WaitOnline(ctx context.Context, id string) error {
+	var s Saved
+	if err := h.DB.LoadEnvironment(id, &s); err != nil {
+		return err
+	}
+	var i device.Identity
+	if err := h.DB.LoadIdentity(s.Service, "controller", &i); err != nil {
+		return err
+	}
+	return device.WaitOnline(ctx, device.PresenceTarget{ID: id, Host: s.Host, Service: s.Service, Token: i.Token})
+}
+
 func (h *Hub) Presence(ctx context.Context, ids ...string) ([]device.DeviceStatus, error) {
 	keys, err := h.DB.Environments()
 	if err != nil {
@@ -261,12 +272,7 @@ func (h *Hub) Reconnect(ctx context.Context, id string) (Saved, error) {
 		_ = old.Close()
 	}
 	connectivity.Report(ctx, "resume", "正在复用设备配对与连接配置", connectivity.StageTimeout)
-	result, err := h.connect(ctx, s.Service, s.ConnectionID, s.Public, "", "", s.RelayOnly, resumeConnect, &s)
-	if err == nil || ctx.Err() != nil {
-		return result, err
-	}
-	connectivity.Note(ctx, "resume-fallback", "retry", "快速恢复未成功，重新查找设备", err.Error(), "warning")
-	return h.connect(ctx, s.Service, s.ConnectionID, s.Public, "", "", s.RelayOnly, resumeConnect, nil)
+	return h.connect(ctx, s.Service, s.ConnectionID, s.Public, "", "", s.RelayOnly, resumeConnect, &s)
 }
 
 type connectMode int
@@ -298,12 +304,12 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		return Saved{}, e
 	}
 	var r struct {
-		Device         deviceservice.Device
+		Device         device.Peer
 		AccountBinding string
 		Online         bool
 	}
 	if cached != nil {
-		r.Device = deviceservice.Device{ID: cached.Host, ConnectionID: cached.ConnectionID, Public: cached.Public, Name: cached.Name}
+		r.Device = device.Peer{ID: cached.Host, ConnectionID: cached.ConnectionID, Public: cached.Public, Name: cached.Name}
 		r.Online = true // The new signal lease and encrypted handshake verify liveness and authorization.
 	} else {
 		connectivity.Report(ctx, "resolve", "正在查找设备并检查在线状态", connectivity.StageTimeout)
@@ -384,7 +390,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for {
-			var result deviceservice.Pair
+			var result device.Pairing
 			if e = device.Post(approvalCtx, service, i.Token, "/p2p/v3/pairings/result", map[string]string{"id": reqID}, &result); e != nil {
 				return s, e
 			}
@@ -453,20 +459,23 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		if err != nil {
 			return routes, err
 		}
+		return routes, nil
+	}
+	baseOptions.SaveRoutes = func(refresh context.Context, routes relay.Routes) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if refresh.Err() != nil || h.generation[id] != generation {
-			return relay.Routes{}, context.Canceled
+			return context.Canceled
 		}
 		var current Saved
-		if err = h.DB.LoadEnvironment(id, &current); err != nil {
-			return relay.Routes{}, err
+		if err := h.DB.LoadEnvironment(id, &current); err != nil {
+			return err
 		}
 		if current.Key != pairKey {
-			return relay.Routes{}, context.Canceled
+			return context.Canceled
 		}
 		current.Routes = routes
-		return routes, h.DB.SaveEnvironment(id, current)
+		return h.DB.SaveEnvironment(id, current)
 	}
 	c, relayOnly, e := connectivity.DialRoutes(ctx, relayOnly, func(connectCtx context.Context, relayOnly bool) (*remote.Client, error) {
 		opts := baseOptions
@@ -479,14 +488,19 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 			}
 			_ = h.DB.Get("network:"+service, &cache)
 			policy := cache.Policy
-			if cached == nil || (cache.At.IsZero() && s.Routes.Grant == "") {
-				policy = device.Network(connectCtx, service)
+			if !connectivity.SkipService(connectCtx) && time.Since(cache.At) > 6*time.Hour {
+				next, fetchErr := device.Network(connectCtx, service)
 				if err := connectCtx.Err(); err != nil {
 					return nil, err
 				}
-				cache.Policy, cache.At = policy, time.Now()
-				if err := h.DB.Put("network:"+service, cache); err != nil {
-					return nil, err
+				if fetchErr != nil {
+					connectivity.Note(ctx, "network", "network", "连接配置暂不可用", "仅使用已确认的探测地址", "warning")
+				} else {
+					policy = next
+					cache.Policy, cache.At = policy, time.Now()
+					if err := h.DB.Put("network:"+service, cache); err != nil {
+						return nil, err
+					}
 				}
 			}
 			opts.PublicSTUN, opts.SelfSTUN = policy.PublicSTUN, policy.SelfSTUN

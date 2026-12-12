@@ -39,16 +39,21 @@ func visibleTool(item Object) bool {
 	}
 	return str(item, "role") == "tool"
 }
-func activityLabel(m Message) string {
-	labels := map[string]string{"read": "读取文件", "list": "列出目录", "search": "搜索", "command": "运行命令", "edit": "编辑文件", "web": "浏览网页", "tool": "调用工具", "agent": "子 Agent", "image": "图片", "plan": "更新计划"}
+
+type activitySummary struct {
+	title, kind string
+	running     bool
+}
+
+func summarizeActivity(m Message) activitySummary {
 	counts := map[string]int{}
 	order := []string{}
-	running := ""
+	var running activitySummary
 	for _, tool := range m.Tools {
 		acts := objects(tool["activities"])
-		live := m.Live && len(acts) > 0 && str(tool, "status") == "inProgress"
+		live := m.Live && str(tool, "status") == "inProgress"
 		if len(acts) == 0 {
-			acts = []Object{{"kind": "tool", "title": "执行工具 " + str(tool, "type")}}
+			acts = []Object{{"kind": "tool"}}
 		}
 		for _, a := range acts {
 			kind := str(a, "kind")
@@ -58,27 +63,27 @@ func activityLabel(m Message) string {
 			counts[kind]++
 			if live {
 				title := str(a, "title")
-				if kind == "command" || title == "" || len(title) > 120 || strings.ContainsAny(title, "\r\n\u2028\u2029") {
-					title = labels[kind]
+				if kind == "command" || kind == "execute" || title == "" || len(title) > 120 || strings.ContainsAny(title, "\r\n\u2028\u2029") {
+					title = activityType(kind).label
 				}
-				if title != "" {
-					running = "正在" + title
-				}
+				running = activitySummary{title: "正在" + title, kind: kind, running: true}
 			}
 		}
 	}
-	if running != "" {
+	if running.running {
 		return running
 	}
 	parts := []string{}
 	for _, kind := range order {
-		label := labels[kind]
-		if label == "" {
-			label = "活动"
-		}
-		parts = append(parts, fmt.Sprintf("%s %d", label, counts[kind]))
+		parts = append(parts, fmt.Sprintf("%s %d", activityType(kind).label, counts[kind]))
 	}
-	return strings.Join(parts, " · ")
+	kind := "tool"
+	if len(order) == 1 {
+		kind = order[0]
+	} else if len(order) > 1 {
+		kind = "group"
+	}
+	return activitySummary{title: strings.Join(parts, " · "), kind: kind}
 }
 
 func messageHasContent(item Object) bool {
@@ -221,6 +226,9 @@ var attachmentLink = regexp.MustCompile(`\]\(<([^>]+)>\)`)
 
 func displayText(m Message) string {
 	body := m.Text
+	if m.Role == "assistant" {
+		return messagecontent.FileCitationText(body, m.Live)
+	}
 	if m.Role != "user" || len(m.Attachments) == 0 {
 		return body
 	}
@@ -275,7 +283,7 @@ func messageCopyText(m Message) string {
 	if m.Role == "user" {
 		return messagecontent.PlainText(messagecontent.Parse(displayText(m)))
 	}
-	return m.Text
+	return displayText(m)
 }
 
 func messagePreviewText(m Message) string {

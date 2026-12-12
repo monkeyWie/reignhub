@@ -82,8 +82,28 @@ func testMobileHeader(t *testing.T, dark bool) {
 	if wifi.Size.Width < 43 || wifi.Origin.X+wifi.Size.Width > more.Origin.X+1 {
 		t.Fatal("connection target is not immediately before More", wifi, more)
 	}
+	if app.Exists("id:conversation-more-count") {
+		t.Fatal("unused menu actions showed a badge")
+	}
+	app.Post(func() {
+		s.downloads.count.Set(2)
+		s.portMappings = []portMapping{{device: s.target}, {device: "another-device"}}
+		s.changed()
+	})
+	total := "3"
+	if isWeb() {
+		total = "2"
+	}
+	app.WaitFor("id:conversation-more-count >> text:"+total, time.Second)
+	if globalBounds(app.Find("id:conversation-more")) != more {
+		t.Fatal("the badge moved the More button")
+	}
+	app.Screenshot(choose(dark, "mobile-more-count-dark", "mobile-more-count"))
 	app.Press("id:conversation-more")
-	app.Find("id:downloads")
+	app.Find("id:downloads-count >> text:2")
+	if !isWeb() {
+		app.Find("id:ports-count >> text:1")
+	}
 	caption := app.Find("id:conversation-actions-title")
 	if caption.Text != str(s.selected, "title") {
 		t.Fatal("menu heading does not identify conversation")
@@ -93,6 +113,8 @@ func testMobileHeader(t *testing.T, dark bool) {
 		t.Fatal("menu heading must occupy the original More row", top, more)
 	}
 	app.Screenshot(choose(dark, "mobile-header-actions-dark", "mobile-header-actions"))
+	app.Post(func() { s.downloads.count.Set(0) })
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:downloads-count") })
 	if app.Exists("id:attachment-cache") {
 		t.Fatal("device cache is in the conversation menu")
 	}

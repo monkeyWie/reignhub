@@ -76,6 +76,9 @@ func Start(c Config) (_ *Runtime, err error) {
 		r.directory.SetRevokedRelayDevices(c.RevokedDevices)
 		r.directory.ConfigureNative(c.Nodes, c.WebSocket)
 		r.directory.ConfiguredSTUN = c.STUNServers
+		if c.DisablePublicSTUN {
+			r.directory.Network.PublicSTUN = []string{}
+		}
 		if c.NativeListen != "" {
 			r.native, err = r.directory.ListenNative(c.NativeListen, c.NativePublic)
 			if err != nil {

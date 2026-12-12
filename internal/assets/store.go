@@ -119,6 +119,28 @@ func (s *Store) init() error {
 	}
 	return nil
 }
+func referenceID(scope, ref string) string { return digest(scope + "\x00" + ref) }
+
+// ByReference looks up metadata registered by the owner without opening a source path.
+func (s *Store) ByReference(scope, ref string) (*provider.Attachment, error) {
+	id := referenceID(scope, ref)
+	raw, err := s.archived(id, scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r record
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, err
+	}
+	if r.Scope != scope || r.Meta.ID != id {
+		return nil, fmt.Errorf("附件索引与会话不匹配")
+	}
+	return &r.Meta, nil
+}
+
 func (s *Store) archived(id, scope string) ([]byte, error) {
 	db, e := s.open()
 	if e != nil {
@@ -190,7 +212,7 @@ func (s *Store) usage() int64 {
 	}
 	return size
 }
-func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Reader) (record, error) {
+func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Reader, rasterOnly bool) (record, error) {
 	r := record{Scope: scope, Meta: provider.Attachment{ID: id, Name: safeName(name), Kind: "file", State: "ready"}}
 	if e := ctx.Err(); e != nil {
 		return r, e
@@ -202,6 +224,13 @@ func (s *Store) preserve(ctx context.Context, scope, id, name string, in io.Read
 	defer os.Remove(f.Name())
 	h := sha256.New()
 	n, e := io.Copy(io.MultiWriter(f, h), io.LimitReader(in, MaxFileSize+1))
+	if e == nil && rasterOnly {
+		// Validate the copied bytes. The producer can replace a temp file
+		// while the screenshot is being archived.
+		if _, ok := thumbnailConfig(io.NewSectionReader(f, 0, n)); !ok {
+			e = errors.New("无效的图片")
+		}
+	}
 	ce := f.Close()
 	if e != nil {
 		return r, e
@@ -320,20 +349,45 @@ func encodeThumbnail(file io.ReadSeeker, cfg image.Config) []byte {
 // ref is stable per item; subsequent polls use the preserved copy even when the
 // source was a clipboard temporary file that no longer exists.
 func (s *Store) Import(ctx context.Context, scope, ref, source string, inline bool) provider.Attachment {
-	return s.importSource(ctx, scope, ref, source, "", inline)
+	return s.importSource(ctx, scope, ref, source, "", inline, importAny)
 }
 
 // ImportFile opens a Markdown artifact relative to its authorized owner directory.
 // OpenInRoot also enforces containment if a path is replaced during import.
 func (s *Store) ImportFile(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
-	return s.importSource(ctx, scope, ref, source, root, inline)
+	return s.importSource(ctx, scope, ref, source, root, inline, importAny)
 }
 
-func (s *Store) importSource(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
+// ImportChangedFile indexes the regular file named by an Agent edit within its checkout.
+func (s *Store) ImportChangedFile(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
+	return s.importSource(ctx, scope, ref, source, root, inline, indexChanged)
+}
+
+// ImportRasterFile restricts a picture-directory reference to a bounded,
+// decodable image header before its file can be registered for remote reads.
+func (s *Store) ImportRasterFile(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
+	return s.importSource(ctx, scope, ref, source, root, inline, indexRaster)
+}
+
+// SnapshotRasterFile preserves an explicitly viewed temporary image for history.
+func (s *Store) SnapshotRasterFile(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
+	return s.importSource(ctx, scope, ref, source, root, inline, snapshotRaster)
+}
+
+type importMode int
+
+const (
+	importAny importMode = iota
+	indexRaster
+	indexChanged
+	snapshotRaster
+)
+
+func (s *Store) importSource(ctx context.Context, scope, ref, source, root string, inline bool, mode importMode) provider.Attachment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id := digest(scope + "\x00" + ref)
-	if r, e := s.load(scope, id); e == nil {
+	id := referenceID(scope, ref)
+	if r, e := s.load(scope, id); e == nil && (mode == importAny || mode == indexChanged || r.Meta.Thumbnail && r.Meta.Kind == "image") {
 		if !strings.HasPrefix(source, "data:") {
 			r.Meta.Source = source
 		}
@@ -384,11 +438,24 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 	} else {
 		var f *os.File
 		var e error
+		var exactFile os.FileInfo
 		if root == "" {
 			f, e = os.Open(source)
 		} else {
 			var rel string
 			rel, e = filepath.Rel(root, source)
+			if mode == snapshotRaster || mode == indexChanged {
+				base, baseErr := filepath.EvalSymlinks(root)
+				target, err := filepath.EvalSymlinks(source)
+				if baseErr != nil || err != nil || target != filepath.Join(base, rel) {
+					return missing
+				}
+				exactFile, err = os.Lstat(target)
+				if err != nil || !exactFile.Mode().IsRegular() {
+					return missing
+				}
+				root, source = base, target
+			}
 			if e == nil {
 				f, e = os.OpenInRoot(root, rel)
 			}
@@ -397,7 +464,7 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 			return missing
 		}
 		info, e := f.Stat()
-		if e != nil || !info.Mode().IsRegular() {
+		if e != nil || !info.Mode().IsRegular() || exactFile != nil && !os.SameFile(exactFile, info) {
 			f.Close()
 			return missing
 		}
@@ -406,8 +473,14 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 			missing.State = "tooLarge"
 			return missing
 		}
-		if root != "" {
+		if root != "" && mode != snapshotRaster {
 			defer f.Close()
+			if mode == indexRaster {
+				if _, ok := thumbnailConfig(io.NewSectionReader(f, 0, info.Size())); !ok {
+					missing.State = "unavailable"
+					return missing
+				}
+			}
 			r := record{Scope: scope, Meta: missing}
 			r.Meta.State = "ready"
 			rel, err := filepath.Rel(root, source)
@@ -426,7 +499,7 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 		in = f
 	}
 	defer in.Close()
-	r, e := s.preserve(ctx, scope, id, missing.Name, in)
+	r, e := s.preserve(ctx, scope, id, missing.Name, in, mode == snapshotRaster)
 	if e != nil {
 		missing.State = "unavailable"
 		if errors.Is(e, errStoreFull) {

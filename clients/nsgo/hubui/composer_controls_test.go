@@ -29,7 +29,7 @@ func (a *composerSettingsAPI) Call(ctx context.Context, method string, p Object,
 		case "composer.settings":
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			controls := []Object{{"id": "permission", "label": "权限", "selected": a.permission, "selectedLabel": a.permissionLabel, "choices": []Object{{"id": "ask", "label": "请求批准"}, {"id": "full", "label": "完全访问"}}}}
+			controls := []Object{{"id": "permission", "kind": "permission", "duringTurn": true, "label": "权限", "selected": a.permission, "selectedLabel": a.permissionLabel, "choices": []Object{{"id": "ask", "label": "请求批准"}, {"id": "full", "label": "完全访问", "permissionMode": "full"}}}}
 			if str(r, "model") == "test-model" {
 				controls = append(controls, Object{"id": "effort", "label": "推理级别", "selected": a.effort, "choices": []Object{{"id": "low", "label": "低"}, {"id": "medium", "label": "中"}, {"id": "high", "label": "高"}, {"id": "max", "label": "最高"}}})
 			}
@@ -82,7 +82,7 @@ func TestModelPickerKeepsBoundAgent(t *testing.T) {
 	if !current.Props.Selected || pi.Props.Selected || !pi.Props.Disabled || pi.Style.Opacity >= current.Style.Opacity {
 		t.Fatal("the picker should highlight the bound Agent and dim the other Agent")
 	}
-	if !strings.Contains(pi.Props.Label, "此会话已绑定 Codex") {
+	if !strings.Contains(pi.Props.Label, "设备离线") {
 		t.Fatal("missing reason for the disabled Agent", pi.Props.Label)
 	}
 	app.Screenshot("bound-session-model-picker")
@@ -116,13 +116,15 @@ func testComposerControls(t *testing.T, keyboard bool) {
 				return s.windowFrame(cx, core.View{Style: core.Style{Padding: core.Edges{Top: 84}}, Children: []core.Node{s.composer(cx)}})
 			}, nsgotest.PendingAlerts(), nsgotest.Size(width, 380), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 			if width < compactBreakpoint {
-				app.Press("id:chat-input")
+				app.Type("id:chat-input", "保留草稿")
 			}
 			app.WaitFor("text:First model "+choose(keyboard, "高", "低"), 3*time.Second)
 			if keyboard {
-				app.Screenshot("composer-model-caption")
+				app.Screenshot("composer-model-caption-" + choose(width < 500, "narrow", "wide"))
 			}
-			app.Type("id:chat-input", "保留草稿")
+			if width >= compactBreakpoint {
+				app.Type("id:chat-input", "保留草稿")
+			}
 
 			editor := app.Find("id:chat-input").ID
 			activate := func(selector string) {
@@ -154,7 +156,7 @@ func testComposerControls(t *testing.T, keyboard bool) {
 			}
 			if keyboard {
 				dot := "id:effort-stop-medium"
-				app.Screenshot("composer-effort-rest")
+				app.Screenshot("composer-effort-rest-" + choose(width < 500, "narrow", "wide"))
 				app.Hover(dot)
 				app.Advance(220 * time.Millisecond)
 				// The headless driver exposes animated values. Native targets capture the rendered frames.
@@ -162,7 +164,7 @@ func testComposerControls(t *testing.T, keyboard bool) {
 				if v.Set != 0 && v.Scale <= 1.4 {
 					t.Fatal("hover did not enlarge the stop", v.Scale)
 				}
-				app.Screenshot("composer-effort-hover")
+				app.Screenshot("composer-effort-hover-" + choose(width < 500, "narrow", "wide"))
 				app.Advance(450 * time.Millisecond)
 				if v.Set != 0 && app.Find(dot).Animated.Scale == v.Scale {
 					t.Fatal("the hovered stop stayed at a fixed scale")
@@ -406,9 +408,28 @@ func TestModelOptionsAvailableFirst(t *testing.T) {
 		models:           []Object{{"id": "z"}, {"id": "b", "imageInput": true}, {"id": "a"}, {"id": "c"}},
 		composerControls: []Object{{"id": "model", "choices": []Object{{"id": "c", "label": "C"}, {"id": "b", "label": "B"}}}},
 	}
-	want := []modelOption{{id: "c", name: "C"}, {id: "b", name: "B", vision: true}, {id: "z", unavailable: true}, {id: "a", unavailable: true}, {id: "saved", name: "saved", unavailable: true}}
+	want := []modelOption{{id: "c", name: "C"}, {id: "b", name: "B", vision: true}, {id: "z", name: "z", unavailable: true}, {id: "a", name: "a", unavailable: true}, {id: "saved", name: "saved", unavailable: true}}
 	if got := s.modelOptions(); !slices.Equal(got, want) {
 		t.Fatalf("model options: got %+v, want %+v", got, want)
+	}
+}
+
+func TestModelOptionsKeepProviderIdentity(t *testing.T) {
+	const saved = `{"id":"gpt-6.2-astra","provider":"locus"}`
+	const other = `{"id":"gpt-6.2-astra","provider":"other"}`
+	const zcode = `{"providerId":"personal","modelId":"GLM-X"}`
+	s := &State{
+		model: saved, composerControlsModel: saved,
+		models:           []Object{{"id": other, "name": "gpt-6.2-astra"}},
+		composerControls: []Object{{"id": "model", "choices": []Object{{"id": other, "label": other}, {"id": zcode}}}},
+	}
+	want := []modelOption{
+		{id: other, name: "gpt-6.2-astra"},
+		{id: zcode, name: "GLM-X"},
+		{id: saved, name: "gpt-6.2-astra", unavailable: true},
+	}
+	if got := s.modelOptions(); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 
@@ -421,6 +442,8 @@ func TestMobileModelSheetKeyboardDark(t *testing.T) {
 }
 
 func testMobileModelSheetKeyboard(t *testing.T, appearance core.Appearance) {
+	const first = `{"id":"gpt-6.2-astra","provider":"locus"}`
+	const second = `{"id":"gpt-6.2-astra","provider":"studio"}`
 	var s *State
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
@@ -433,11 +456,11 @@ func testMobileModelSheetKeyboard(t *testing.T, appearance core.Appearance) {
 			{"id": "antigravity", "state": "unavailable"}, {"id": "codex-app", "state": "ready", "capabilities": Object{"create": true}},
 			{"id": "pi", "state": "ready", "capabilities": Object{"create": true, "composerSettings": true}},
 		}
-		d := &projectDraft{Target: s.target, ID: "picker", Agent: "pi", Path: "/fixture", Model: "first"}
+		d := &projectDraft{Target: s.target, ID: "picker", Agent: "pi", Path: "/fixture", Model: first}
 		s.projectDrafts[d.ID] = d
 		s.selected, s.model = s.draftSummary(d), d.Model
 		effort := Object{"id": "effort", "selected": "low", "choices": []Object{{"id": "low"}, {"id": "high"}}}
-		s.models = []Object{{"id": "first", "name": "GPT-6.2 Astra (Locus) · locus", "imageInput": true, "effort": effort}, {"id": "second", "name": "GPT-6.2 Sol (Locus) · locus", "imageInput": true, "effort": effort}}
+		s.models = []Object{{"id": first, "name": "GPT-6.2 Astra", "imageInput": true, "effort": effort}, {"id": second, "name": "GPT-6.2 Astra", "imageInput": true, "effort": effort}}
 		for i := range 16 {
 			s.models = append(s.models, Object{"id": fmt.Sprintf("extra-%d", i)})
 		}
@@ -465,9 +488,11 @@ func testMobileModelSheetKeyboard(t *testing.T, appearance core.Appearance) {
 		app.WaitUntil(4*time.Second, func() bool { return s.cx.Env().KeyboardHeight() > 0 })
 	}
 	app.Advance(400 * time.Millisecond)
-	app.Type("id:model-search", "Sol")
-	app.Press("role:dialog >> role:button GPT-6.2 Sol (Locus) · locus")
-	app.WaitUntil(time.Second, func() bool { return s.model == "second" && app.Exists("id:composer-setting-effort") })
+	app.Type("id:model-search", "studio")
+	app.Press("role:dialog >> role:button GPT-6.2 Astra")
+	app.WaitUntil(time.Second, func() bool {
+		return s.projectDraft(s.selected).Model == second && app.Exists("id:composer-setting-effort")
+	})
 	slider := app.Find("id:composer-setting-effort").Bounds()
 	panel := app.Find("id:model-sheet").Bounds()
 	bottom := s.cx.Env().Window().Height - s.cx.Env().KeyboardHeight()

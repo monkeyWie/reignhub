@@ -1,9 +1,8 @@
+import { readFileSync } from "node:fs";
+import { unstable_splitSqlQuery } from "wrangler";
 import { generateKeyPairSync } from "node:crypto";
 import { defineConfig } from "vitest/config";
-import {
-  cloudflareTest,
-  readD1Migrations,
-} from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
 const signer = generateKeyPairSync("ed25519").privateKey.export({
   format: "jwk",
 });
@@ -17,7 +16,9 @@ export default defineConfig({
         d1Databases: ["DB"],
         durableObjects: { ROOMS: { className: "RelayRoom", useSQLite: true } },
         bindings: {
-          TEST_MIGRATIONS: await readD1Migrations("./migrations"),
+          TEST_SCHEMA: unstable_splitSqlQuery(
+            readFileSync(new URL("./schema.sql", import.meta.url), "utf8"),
+          ),
           TEST_RELAY_SIGNER: signer,
           EXTERNAL_STUN: ["probe.example:26331"],
           EXTERNAL_RELAYS: [

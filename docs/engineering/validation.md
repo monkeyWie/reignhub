@@ -33,6 +33,11 @@ complete local suite before feature or PR submission. Plain `go test ./hubui`
 includes the full suite. Use the matching device or browser for platform input,
 scrolling and layout, and keep individual interaction waits bounded.
 
+When sharing a test screenshot in a Codex reply, copy the final image into the
+current thread's visualization directory or `~/Pictures/ReignHub/` and use its
+absolute path in the Markdown image. ReignHub can then sync the screenshot to
+other devices. See [Codex file links](../../internal/codex/README.md#file-links).
+
 Transient UI feedback uses the scoped NSGo clock. Advance that clock explicitly
 in tests instead of waiting for wall time, so instrumented rendering cannot
 consume the feedback window before its assertion runs. Check replacement and
@@ -45,6 +50,12 @@ NSGO_BROWSER='/path/to/chrome' GOWORK=off go tool nsgo test -target web -run 'Te
 ```
 
 Build from root with `./scripts/build.sh TARGET`. Default artifacts go to root `dist/`; explicit relative `-output` paths resolve from the caller's directory. See [client build details](../../clients/nsgo/README.md). The Android Go packaging tool belongs to `clients/nsgo/cmd/android-package`; shared helpers live in root `scripts/`.
+
+The Android host compiles NSGo's Java renderer from the same module revision as
+the Go executable. After changing the runtime or host packaging, install the
+final signed APK on a device or emulator and verify that a cold launch renders
+the workspace. Android can report a successful activity launch before the first
+frame crashes.
 
 After changing the locally running Mac application's runtime/UI, rebuild and restart ReignHub while preserving data. Do not restart Codex App or send real Agent messages as a fixture.
 
@@ -73,7 +84,7 @@ pnpm exec tsx scripts/platform/smoke-worker.mts http://127.0.0.1:8787
 pnpm exec tsx scripts/platform/smoke-worker.mts http://127.0.0.1:18788 --go-server
 ```
 
-Despite its name, the script tests both runtimes with a fake Agent. Apply local D1 migrations before starting Worker; see [development](../../apps/site/content/docs/contributing/development.mdx). Do not overwrite a running debug instance, database or paired identity. CI also checks Go archives and containers; see [ci.yml](../../.github/workflows/ci.yml).
+Despite its name, the script tests both runtimes with a fake Agent. Initialize local D1 from `packages/worker-core/schema.sql` before starting Worker; see [development](../../apps/site/content/docs/contributing/development.mdx). Do not overwrite a running debug instance, database or paired identity. CI also checks Go archives and containers; see [ci.yml](../../.github/workflows/ci.yml).
 
 Go defaults to HTTP 26330 and TCP/UDP probes 26331 and native relay 26332 on UDP and TCP, all configurable. Plain `go build` does not embed freshly built console assets. Use `pnpm build:web` with an external asset directory for source development, or the package builder for embedded releases. [Operations](../../deploy/service/README.md) and `scripts/ci/smoke-server.py` cover startup, assets, SQLite and probes.
 

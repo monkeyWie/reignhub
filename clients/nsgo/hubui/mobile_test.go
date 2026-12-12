@@ -27,6 +27,53 @@ func (d *mobileDemo) Call(ctx context.Context, method string, p Object, target s
 func TestMobileMultiDeviceNavigation(t *testing.T) {
 	testMobileDeviceAndScanner(t, core.OS("android"), false)
 }
+
+func TestMobileRemoteAccessEmptyAndPaired(t *testing.T) {
+	var s *State
+	var scanner bool
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, &mobileDemo{newDemoAPI()})
+		scanner = isMobile(cx)
+		s.setAppearance("dark")
+		s.installWorkspaceNavigation()
+		return s.workspaceView(cx)
+	}, nsgotest.Size(320, 640), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	showSessionDirectory(t, app)
+	app.Press("id:remote-devices")
+	app.WaitFor("id:device-list-empty", time.Second)
+	const header = "id:dialog-devices-close-header >> id:"
+	add := globalBounds(app.Find(header + "connect-device"))
+	login := globalBounds(app.Find(header + "devices-login"))
+	if add.Size != login.Size || login.Size.Width < 44 || add.Origin.Y != login.Origin.Y || add.Origin.X+add.Size.Width > login.Origin.X {
+		t.Fatal("pairing and sign-in must have aligned touch targets, with sign-in on the right", add, login)
+	}
+	if scanner {
+		scan := globalBounds(app.Find(header + "scan-qr"))
+		if scan.Size != add.Size || scan.Origin.Y != add.Origin.Y || scan.Origin.X < add.Origin.X+add.Size.Width || scan.Origin.X+scan.Size.Width > login.Origin.X {
+			t.Fatal("the scanner must sit between pairing and sign-in", add, scan, login)
+		}
+	}
+	if globalBounds(app.Find("id:device-control-list")).Size.Height < 95 {
+		t.Fatal("empty list collapsed")
+	}
+	app.Screenshot("remote-access-empty-dark")
+	app.Post(func() {
+		s.cx.Post(func() {
+			s.devices = []Object{{"id": "studio", "name": "Studio MacBook Pro", "platform": "macos", "connected": true}}
+			s.setAppearance("light")
+			s.changed()
+		})
+	})
+	app.WaitFor("id:device-studio", time.Second)
+	if app.Exists("id:device-list-empty") || !app.Exists("id:devices-login") {
+		t.Fatal("paired device did not replace only the empty guidance")
+	}
+	app.Screenshot("remote-access-paired-light")
+	app.Post(func() { s.cx.Post(func() { s.accountStatus = Object{"linked": true}; s.changed() }) })
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:devices-login") })
+	app.Find("id:device-studio")
+}
+
 func TestMobileScannerEvents(t *testing.T) { testMobileDeviceAndScanner(t, core.OS("android"), true) }
 func testMobileDeviceAndScanner(t *testing.T, os core.OS, scan bool) {
 	api := &mobileDemo{newDemoAPI()}

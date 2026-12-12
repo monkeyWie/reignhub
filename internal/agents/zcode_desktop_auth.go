@@ -171,7 +171,12 @@ func zcodeBundleVersion(command string) string {
 		!strings.HasSuffix(filepath.Base(filepath.Dir(filepath.Dir(dir))), ".app") {
 		return "0.0.0"
 	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "Info.plist"))
+	contents := filepath.Dir(dir)
+	bundle := filepath.Dir(contents)
+	if filepath.Base(bundle) == "ZCode Helper.app" && filepath.Base(filepath.Dir(bundle)) == "Frameworks" {
+		contents = filepath.Dir(filepath.Dir(bundle))
+	}
+	raw, err := os.ReadFile(filepath.Join(contents, "Info.plist"))
 	if err != nil {
 		return "0.0.0"
 	}

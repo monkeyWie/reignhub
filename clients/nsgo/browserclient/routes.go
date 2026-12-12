@@ -55,7 +55,8 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 	})
 	race, stop := context.WithTimeout(pool.Context(), connectivity.StageTimeout)
 	p.logical = id()
-	creds := &relay.RouteCredentials{}
+	creds := &relay.RouteCredentials{Initial: make(chan *relay.Routes, 1)}
+	p.credentials = creds
 	creds.Store(&cached)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -107,28 +108,21 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 			}
 		}
 	}
-	for _, direct := range []bool{false, true} {
-		if direct && p.RelayOnly {
-			continue
-		}
-		opts := p
-		opts.RelayOnly = !direct
-		opts.directOnly = direct
-		path := "Relay · WebSocket"
-		name := "signal-relay"
-		if direct {
-			name = "signal-webrtc"
-			path = "P2P · WebRTC"
-		}
-		start(name, path, "service", p.Relay, func(ctx context.Context) (*Client, error) { return Connect(ctx, opts) })
+	path := "P2P · WebRTC"
+	if p.RelayOnly {
+		path = "Relay · WebSocket"
+	}
+	if !connectivity.SkipService(ctx) {
+		start("signal", path, "service", p.Relay, func(ctx context.Context) (*Client, error) { return Connect(ctx, p) })
 	}
 	addNode(cached)
-	if fetch != nil {
+	if fetch != nil && !connectivity.SkipService(ctx) {
 		wg.Go(func() {
-			r, err := fetch(race)
-			if err == nil {
-				creds.Store(&r)
-				addNode(r)
+			if r := creds.Bootstrap(race, fetch); r != nil {
+				if p.SaveRoutes != nil {
+					_ = p.SaveRoutes(race, *r)
+				}
+				addNode(*r)
 			}
 		})
 	}

@@ -3,10 +3,12 @@
 package hubui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -22,6 +24,97 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestNativePreviewSnapshotPixels(t *testing.T) {
+	if nsgotest.Target() == "" {
+		t.Skip("needs native WebView")
+	}
+	var scope *core.Scope
+	var service, prototype core.Ref
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		page := "<body style='background:#169258'></body>"
+		visual := &visualizationPreview{page: visualizationPage(page, false), desktop: core.NewSignal(cx, false), views: make(map[*core.Ref]bool)}
+		return core.View{Style: fill, Children: []core.Node{
+			core.WebView{TestID: "service", Ref: &service, Style: fill, Source: core.WebHTML(page, ""), DataStore: previewProfile("fixture")},
+			visual.webView(cx, &prototype, true, func(err error) { t.Error(err) }),
+		}}
+	}, nsgotest.Size(390, 720))
+	for _, isVisual := range []bool{false, true} {
+		ref := choose(isVisual, &prototype, &service)
+		deadline := time.Now().Add(6 * time.Second)
+		for {
+			var data []byte
+			var err error
+			ready := false
+			app.Post(func() {
+				capturePreview(scope, ref, isVisual, func(b []byte, e error) { data, err, ready = b, e, true })
+			})
+			app.WaitUntil(3*time.Second, func() bool { return ready })
+			if err != nil {
+				t.Fatalf("prototype=%t: %v", isVisual, err)
+			}
+			img, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, g, b, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
+			if g > r*2 && g > b {
+				break
+			}
+			if time.Now().After(deadline) {
+				app.Screenshot("preview-pixels")
+				t.Fatalf("prototype=%t got %x %x %x", isVisual, r, g, b)
+			}
+			app.Advance(150 * time.Millisecond)
+		}
+	}
+}
+
+func TestPreviewDeviceProfileAndSnapshot(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses headless web host callbacks")
+	}
+	url, err := webpreview.Parse("http://localhost:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := servicePreview{source: url, device: "first"}
+	other := servicePreview{source: url, device: "second"}
+	if first.samePage(other) || !first.samePage(first) {
+		t.Fatal("window identity lost device ownership")
+	}
+	var ref core.Ref
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, newDemoAPI())
+		return core.View{Style: fill, Children: []core.Node{
+			s.previewContent(cx, first, func() {}, nil)[2],
+			s.previewContent(cx, other, func() {}, nil)[2],
+			core.WebView{Ref: &ref, TestID: "capture-test", Source: core.WebHTML("<p>fixture</p>", ""), Style: fill},
+			s.previewSnapshotButton(cx, "take-snapshot", &ref, false, nil),
+		}}
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+	views := app.Query("id:service-webview")
+	if len(views) != 2 || views[0].Web.Incognito || views[0].Web.DataStore == "" || views[0].Web.DataStore == views[1].Web.DataStore {
+		t.Fatal("missing device-specific profiles")
+	}
+	calls := 0
+	app.SnapshotWeb = func(_ *nsgotest.View, opts core.WebSnapshot) ([]byte, error) { return []byte("snapshot"), nil }
+	app.SaveFile = func(f nsgotest.FileSave) string {
+		if f.MIME != "image/png" || !strings.HasSuffix(f.Name, ".png") {
+			t.Error("wrong image type")
+		}
+		calls++
+		if calls == 1 {
+			return ""
+		}
+		return "/fixture.png"
+	}
+	for i := 1; i <= 2; i++ {
+		app.Press("id:take-snapshot")
+		app.WaitUntil(time.Second, func() bool { return calls == i && !app.Find("id:take-snapshot").Props.Disabled })
+	}
+}
 
 func TestServiceLinksAndLocalWebView(t *testing.T) {
 	for _, s := range []string{"localhost:5174/app?a=1#top", "127.0.0.1:4173", "http://[::1]:8080/path"} {

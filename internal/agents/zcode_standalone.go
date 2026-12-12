@@ -47,6 +47,9 @@ func (r *zcodeRuntime) standalonePrompt(ctx context.Context, text string) error 
 	if err != nil {
 		return err
 	}
+	if context := projectDirectoryContext(r.host.additionalDirectories(r.localID)); context != "" {
+		text += "\n\n" + context
+	}
 	cmd.Stdin = strings.NewReader(text)
 	var diagnostic zcodeStderr
 	cmd.Stderr = &diagnostic
