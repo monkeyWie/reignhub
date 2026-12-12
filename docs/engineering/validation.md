@@ -51,7 +51,9 @@ NSGO_BROWSER='/path/to/chrome' GOWORK=off go tool nsgo test -target web -run 'Te
 
 Build from root with `./scripts/build.sh TARGET`. Default artifacts go to root `dist/`; explicit relative `-output` paths resolve from the caller's directory. See [client build details](../../clients/nsgo/README.md). The Android Go packaging tool belongs to `clients/nsgo/cmd/android-package`; shared helpers live in root `scripts/`.
 
-The Android host compiles NSGo's Java renderer from the same module revision as
+Install Android SDK Platform 36 and Build Tools 35.0.0 in `ANDROID_HOME` for the
+Android host. Both local and CI builds use these versions even when preview SDKs
+are present. The Android host compiles NSGo's Java renderer from the same module revision as
 the Go executable. After changing the runtime or host packaging, install the
 final signed APK on a device or emulator and verify that a cold launch renders
 the workspace. Android can report a successful activity launch before the first

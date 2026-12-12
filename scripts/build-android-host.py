@@ -24,10 +24,11 @@ android = [t for t in args.targets.split(',') if t.startswith('android_')]
 if not android:
     raise SystemExit(0)
 sdk = pathlib.Path(os.environ.get('ANDROID_HOME', str(pathlib.Path.home()/'Library/Android/sdk')))
-platforms = sorted(sdk.glob('platforms/android-*/android.jar'))
-d8s = sorted(sdk.glob('build-tools/*/d8'))
-if not platforms or not d8s or not shutil.which('javac'):
-    raise SystemExit('Native Android host requires JDK 17+ and an Android SDK (ANDROID_HOME).')
+# Use the CI toolchain even when a runner also has preview SDKs installed.
+jar = sdk/'platforms/android-36/android.jar'
+tools = sdk/'build-tools/35.0.0'
+if not jar.is_file() or not (tools/'d8').is_file() or not shutil.which('javac'):
+    raise SystemExit('Native Android host requires JDK 17+, platforms;android-36 and build-tools;35.0.0 in ANDROID_HOME.')
 # The prebuilt classes.jar is refreshed on NSGo releases. Compile its Java
 # sources from the same module as the Go executable so both speak the same
 # rendering protocol on intermediate revisions too.
@@ -39,10 +40,9 @@ for target in android:
     with tempfile.TemporaryDirectory(prefix='reignhub-native-android-') as tmp:
         tmp = pathlib.Path(tmp)
         classes = tmp/'classes'; classes.mkdir()
-        jar = str(platforms[-1])
         subprocess.run(['javac','-nowarn','--release','17','-classpath',jar,'-d',str(classes),
                         *map(str,runtime_sources),*map(str,host_sources)],check=True)
-        subprocess.run([str(d8s[-1]),'--lib',jar,'--min-api','28','--output',str(tmp),
+        subprocess.run([tools/'d8','--lib',jar,'--min-api','28','--output',str(tmp),
                         *map(str,classes.rglob('*.class'))],check=True)
         matches = list(out.glob(f'{name}-{version or "*"}-{target}/{name}.apk'))
         if len(matches) != 1:
@@ -53,7 +53,6 @@ for target in android:
         # encoder intentionally only supports its standalone activity fields.
         manifest = tmp/'AndroidManifest.xml'
         subprocess.run(['go','run','./cmd/android-package','-sdk-manifest',str(manifest),*overrides],cwd=root,check=True)
-        tools = d8s[-1].parent
         res = tmp/'res'
         shutil.copytree(root/'native/android/res', res)
         artwork = res/'drawable-nodpi/launcher_artwork.png'

@@ -181,7 +181,7 @@ jobs:
       - name: Set up Android command-line tools
         uses: android-actions/setup-android@v4.0.4
       - name: Install Android SDK packages
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
       - name: Restore optional persistent Android signing identity
         if: github.event_name != 'pull_request'
         env:
