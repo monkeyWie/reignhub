@@ -36,7 +36,7 @@ with open(os.environ['BUILD_TEST_LOG'], 'a') as log:
 if call['tool'] == 'go':
     sys.exit(int(os.environ.get('BUILD_TEST_GO_EXIT', '0')))
 '''
-        for name in ('go', 'python3'):
+        for name in ('go', 'node', 'python3'):
             path = binaries / name
             path.write_text('#!' + sys.executable + '\n' + fake)
             path.chmod(0o700)
@@ -62,14 +62,20 @@ if call['tool'] == 'go':
 
     def test_default_build_uses_root_artifacts_and_android_host(self):
         calls = self.run_build([])
-        self.assertEqual([call['tool'] for call in calls], ['go', 'python3'])
+        self.assertEqual([call['tool'] for call in calls], ['go', 'node', 'python3'])
         self.assertEqual(self.output(calls[0]), self.repo / 'dist')
-        self.assertEqual(Path(calls[1]['args'][-1]), self.repo / 'dist')
-        self.assertEqual(Path(calls[1]['args'][0]), self.repo / 'scripts/build-android-host.py')
+        self.check_sqlite(calls[1], self.repo / 'dist')
+        self.assertEqual(Path(calls[2]['args'][-1]), self.repo / 'dist')
+        self.assertEqual(Path(calls[2]['args'][0]), self.repo / 'scripts/build-android-host.py')
+
+    def check_sqlite(self, call, output):
+        self.assertEqual(call['tool'], 'node')
+        self.assertEqual(call['args'], [str(self.repo / 'scripts/platform/sqlite-worker.mjs'), str(output)])
 
     def test_web_build_from_module_still_defaults_to_root(self):
         calls = self.run_build(['web'], cwd=self.repo / 'clients/nsgo')
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
+        self.check_sqlite(calls[1], self.repo / 'dist')
         self.assertEqual(calls[0]['args'][:5], ['tool', 'nsgo', 'build', '-target', 'web'])
         self.assertEqual(self.output(calls[0]), self.repo / 'dist')
 
@@ -94,7 +100,8 @@ if call['tool'] == 'go':
     def test_absolute_output_is_preserved(self):
         destination = self.base / 'absolute output'
         calls = self.run_build(['web', '-output', str(destination)], cwd=self.repo / 'clients/nsgo')
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
+        self.check_sqlite(calls[1], destination)
         self.assertEqual(self.output(calls[0]), destination)
 
 
