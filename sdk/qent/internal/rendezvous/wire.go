@@ -29,7 +29,6 @@ func Valid(id string) bool {
 
 type Frame struct {
 	Paths map[string]bool `json:"paths,omitempty"`
-	DERP  string          `json:"derp,omitempty"`
 	Op    string          `json:"op"`
 	Host  string          `json:"host,omitempty"`
 	ID    string          `json:"id,omitempty"`
@@ -105,11 +104,6 @@ func WebSocket(ctx context.Context, addr, host string) (net.Conn, error) {
 	return conn, nil
 }
 
-type ServiceConn struct {
-	net.Conn
-	DERP string
-}
-
 func Open(ctx context.Context, dial Dialer, addr string, key crypto.Signer, f Frame) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -155,5 +149,5 @@ func Open(ctx context.Context, dial Dialer, addr string, key crypto.Signer, f Fr
 		return nil, ctx.Err()
 	}
 	done = true
-	return &ServiceConn{c, h.DERP}, nil
+	return c, nil
 }

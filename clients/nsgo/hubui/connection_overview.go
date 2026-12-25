@@ -412,7 +412,7 @@ func (n networkOverview) stunRows(m locales.Messages) []networkRow {
 		}
 		var protocol string
 		switch str(route, "path") {
-		case "P2P · QUIC", "P2P · UDP", "P2P · Tailcat", "P2P · WebRTC":
+		case "P2P · QUIC", "P2P · UDP", "P2P · WebRTC":
 			protocol = "UDP"
 		case "P2P · TCP":
 			protocol = "TCP"

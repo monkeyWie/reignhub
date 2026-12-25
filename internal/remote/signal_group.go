@@ -89,7 +89,6 @@ func (g *signalGroup) read(progress func(qroute.Progress)) {
 	defer cancel()
 	defer g.ws.CloseNow()
 	heartbeat := newSocketHeartbeat()
-	heartbeat.skipRenew = func() bool { return g.welcome.IdleSignal }
 	go heartbeat.run(ctx, g.ws, true, progress)
 	for {
 		_, raw, err := g.ws.Read(ctx)
@@ -108,10 +107,6 @@ func (g *signalGroup) read(progress func(qroute.Progress)) {
 		heartbeat.received()
 		var f relay.Frame
 		if json.Unmarshal(raw, &f) != nil || f.Peer != g.welcome.Peer {
-			continue
-		}
-		if f.Kind == "lease" {
-			g.credentials.Push(f.RoutePlan)
 			continue
 		}
 		g.mu.Lock()

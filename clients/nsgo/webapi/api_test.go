@@ -101,7 +101,7 @@ func TestOfflineAssignedRelayNodes(t *testing.T) {
 	store := &memoryStore{v: map[string][]byte{}}
 	a := New(store)
 	defer a.Close()
-	route := Object{"expires": 1, "grant": "private-ticket", "node": Object{"address": "node.test:443", "pin": "private-id", "key": "private-key"}, "alternates": []Object{{"pin": "second", "wss": "wss://private-user@second.test:8443/private-path?private-query"}}}
+	route := Object{"node": Object{"address": "node.test:443", "pin": "private-id", "key": "private-key"}, "alternates": []Object{{"pin": "second", "wss": "wss://private-user@second.test:8443/private-path?private-query"}}}
 	if err := store.SaveEnvironment(t.Context(), Object{"id": "one", "routes": route}); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestOfflineAssignedRelayNodes(t *testing.T) {
 		t.Fatal("relay credentials exposed")
 	}
 	nodes := arr(arr(list)[0]["relayNodes"])
-	if len(nodes) != 2 || nodes[0]["state"] != "expired" || nodes[0]["tcp"] != "node.test:443" || nodes[1]["wss"] != "second.test:8443" {
+	if len(nodes) != 2 || nodes[0]["state"] != "assigned" || nodes[0]["tcp"] != "node.test:443" || nodes[1]["wss"] != "second.test:8443" {
 		t.Fatalf("offline relay nodes: %v", nodes)
 	}
 }

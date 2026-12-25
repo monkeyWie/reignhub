@@ -35,7 +35,7 @@ func TestHostRetriesMissingTrustConfigBeforeGoingOnline(t *testing.T) {
 				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 				return
 			case 1:
-				_ = json.NewEncoder(w).Encode(map[string]any{"serviceId": service.ServiceID, "grantPublicKey": ""})
+				_ = json.NewEncoder(w).Encode(map[string]any{"serviceId": ""})
 				return
 			}
 		}
@@ -64,7 +64,7 @@ func TestHostRetriesMissingTrustConfigBeforeGoingOnline(t *testing.T) {
 		t.Fatal("host went online without trust identity")
 	}
 	mode.Store(1)
-	eventually(t, func() bool { n := m.Network(); return n.State == "error" && strings.Contains(n.Detail, "授权公钥") })
+	eventually(t, func() bool { n := m.Network(); return n.State == "error" && strings.Contains(n.Detail, "服务标识") })
 	if hostDials.Load() != 0 {
 		t.Fatal("host advertised an unusable authenticated connection")
 	}

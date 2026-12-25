@@ -45,12 +45,31 @@ func (e *Enrollment) Dial(ctx context.Context, op string, invite Invitation) (*p
 	// A losing dial (including OS name resolution) must not delay a usable leg.
 	defer cancel()
 	remaining := 0
+	hasQUIC := e.AddressFor("QUIC") != ""
 	for _, network := range []string{"QUIC", "TCP", "WSS"} {
 		if e.AddressFor(network) == "" {
 			continue
 		}
 		remaining++
-		go func() {
+		var stagger time.Duration
+		if hasQUIC {
+			switch network {
+			case "TCP":
+				stagger = 150 * time.Millisecond
+			case "WSS":
+				stagger = 250 * time.Millisecond
+			}
+		}
+		go func(network string, stagger time.Duration) {
+			if stagger > 0 {
+				timer := time.NewTimer(stagger)
+				select {
+				case <-life.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
 			candidate := e.prepare(life, network, op, invite)
 			select {
 			case ready <- candidate:
@@ -59,7 +78,7 @@ func (e *Enrollment) Dial(ctx context.Context, op string, invite Invitation) (*p
 					candidate.link.Close()
 				}
 			}
-		}()
+		}(network, stagger)
 	}
 
 	var pending []admissionCandidate

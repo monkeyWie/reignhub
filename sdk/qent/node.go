@@ -131,7 +131,7 @@ func Open(ctx context.Context, c Config) (*Node, error) {
 			return nil, errors.New("qent: nil transport")
 		}
 		f := p.Features()
-		if !name.MatchString(f.ID) || seen[f.ID] || f.Kind != provider.Direct && f.Kind != provider.Relayed && f.Kind != provider.Hybrid {
+		if !name.MatchString(f.ID) || seen[f.ID] || f.Kind != provider.Direct && f.Kind != provider.Relayed {
 			return nil, errors.New("qent: invalid provider")
 		}
 		seen[f.ID] = true

@@ -114,3 +114,22 @@ func TestGateways(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectGatewayBypassesSplitTUN(t *testing.T) {
+	gw, err := detectGateway(func(dst net.IP) (*net.Interface, net.IP, net.IP, error) {
+		if dst.Equal(net.IPv4(192, 0, 2, 1)) {
+			// Split-TUN fake-IP proxy hijacks 128.0/1.
+			return nil, net.IPv4(198, 18, 0, 1), net.IPv4(198, 18, 0, 1), nil
+		}
+		if dst.Equal(net.IPv4zero) {
+			return nil, net.IPv4(10, 0, 0, 253), net.IPv4(10, 0, 4, 191), nil
+		}
+		return nil, nil, nil, io.EOF
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gw != netip.MustParseAddr("10.0.0.253") {
+		t.Fatalf("got gateway %v, want 10.0.0.253", gw)
+	}
+}

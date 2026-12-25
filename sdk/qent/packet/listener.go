@@ -46,8 +46,9 @@ func Listen(parent context.Context, address string, key ed25519.PrivateKey, serv
 	var tcp net.Listener
 	var udp *quic.Listener
 	var port string
+	lc := net.ListenConfig{KeepAlive: 15 * time.Second}
 	for attempt := 0; ; attempt++ {
-		tcp, err = net.Listen("tcp", address)
+		tcp, err = lc.Listen(parent, "tcp", address)
 		if err != nil {
 			return nil, err
 		}

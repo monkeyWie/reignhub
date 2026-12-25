@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	qroute "github.com/monkeyWie/qent/route"
+	"github.com/pion/ice/v4"
 	"github.com/pion/stun/v3"
 	"github.com/pion/transport/v3"
 	"github.com/pion/transport/v3/stdnet"
@@ -130,9 +131,26 @@ func (w *wire) mapping(path string) qroute.Mapping {
 		return qroute.Mapping{LocalAddress: ind.link.LocalAddress, PeerAddress: ind.link.PeerAddress}
 	}
 	switch path {
-	case "P2P · Tailcat":
-		if addr := w.native.outer.Load(); !w.host && addr != nil {
-			return qroute.Mapping{PeerAddress: *addr}
+	case "P2P · QUIC":
+		w.native.mu.Lock()
+		agent, n := w.native.agent, w.native.mappingNet
+		w.native.mu.Unlock()
+		if agent != nil {
+			if pair, err := agent.GetSelectedCandidatePair(); err == nil && pair != nil {
+				local, peer := pair.Local, pair.Remote
+				m := qroute.Mapping{
+					LocalAddress: net.JoinHostPort(local.Address(), strconv.Itoa(local.Port())),
+					PeerAddress:  net.JoinHostPort(peer.Address(), strconv.Itoa(peer.Port())),
+					HostPair:     local.Type() == ice.CandidateTypeHost && peer.Type() == ice.CandidateTypeHost,
+				}
+				if local.Type() == ice.CandidateTypeServerReflexive {
+					m.Local = quicMapping(n, local)
+				}
+				if peer.Type() == ice.CandidateTypeServerReflexive {
+					m.Remote = w.native.remoteMappings.Lookup(peer.Address(), peer.Port())
+				}
+				return m
+			}
 		}
 	case "P2P · WebRTC":
 		w.mu.Lock()
@@ -169,6 +187,13 @@ func (w *wire) mapping(path string) qroute.Mapping {
 		}
 	}
 	return qroute.Mapping{}
+}
+
+func quicMapping(n *iceMappingNet, candidate ice.Candidate) string {
+	if candidate == nil || candidate.Type() != ice.CandidateTypeServerReflexive || candidate.RelatedAddress() == nil {
+		return ""
+	}
+	return n.source(candidate.Address(), candidate.Port(), candidate.RelatedAddress().Port)
 }
 
 func (w *wire) reportMapping(server string) {

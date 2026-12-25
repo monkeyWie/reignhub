@@ -11,7 +11,6 @@ import (
 )
 
 type socketHeartbeat struct {
-	skipRenew    func() bool
 	lastReceived atomic.Int64
 }
 
@@ -22,17 +21,17 @@ func newSocketHeartbeat() *socketHeartbeat {
 }
 func (h *socketHeartbeat) received() { h.lastReceived.Store(time.Now().UnixNano()) }
 
-func (h *socketHeartbeat) run(ctx context.Context, ws *websocket.Conn, renew bool, observe func(qroute.Progress)) {
-	h.runWithPolicy(ctx, ws, renew, observe, 25*time.Second, 85*time.Second, 10*time.Second)
+func (h *socketHeartbeat) run(ctx context.Context, ws *websocket.Conn, signal bool, observe func(qroute.Progress)) {
+	h.runWithPolicy(ctx, ws, signal, observe, 25*time.Second, 85*time.Second, 10*time.Second)
 }
 
 // Use the same application heartbeat as browsers. CF answers it without waking
 // the Durable Object. A missing native control pong must not destroy a channel
 // that is still delivering authenticated data. Every received frame proves
 // liveness, independently of Agent response time or a large history transfer.
-func (h *socketHeartbeat) runWithPolicy(ctx context.Context, ws *websocket.Conn, renew bool, observe func(qroute.Progress), interval, staleAfter, writeTimeout time.Duration) {
+func (h *socketHeartbeat) runWithPolicy(ctx context.Context, ws *websocket.Conn, signal bool, observe func(qroute.Progress), interval, staleAfter, writeTimeout time.Duration) {
 	stage := "relay"
-	if renew {
+	if signal {
 		stage = "signal"
 	}
 	fail := func(message string, err error) {
@@ -44,8 +43,6 @@ func (h *socketHeartbeat) runWithPolicy(ctx context.Context, ws *websocket.Conn,
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	lastTick := time.Now()
-	lastRenew := lastTick
-	pulses := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -63,11 +60,6 @@ func (h *socketHeartbeat) runWithPolicy(ctx context.Context, ws *websocket.Conn,
 			}
 			probe, stop := context.WithTimeout(ctx, writeTimeout)
 			err := ws.Write(probe, websocket.MessageText, []byte("reign:ping"))
-			pulses++
-			if err == nil && renew && pulses%3 == 0 && (h.skipRenew == nil || !h.skipRenew() || time.Since(lastRenew) >= 6*time.Hour) {
-				lastRenew = time.Now()
-				err = ws.Write(probe, websocket.MessageText, []byte(`{"kind":"renew"}`))
-			}
 			stop()
 			if err != nil {
 				fail("连接心跳发送失败", err)

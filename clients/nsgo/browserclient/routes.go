@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/monkeyWie/qent/packet"
@@ -90,7 +89,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 	}
 	addNode := func(r relay.Routes) {
 		for _, n := range r.Nodes() {
-			if n == nil || n.WSS == "" || n.Host != p.Host || n.Device != device || n.Role != "client" || r.Grant == "" || r.Expires != 0 && r.Expires <= time.Now().Unix() {
+			if n == nil || n.WSS == "" || n.Host != p.Host || n.Device != device || n.Role != "client" {
 				continue
 			}
 			for _, direct := range []bool{false, true} {
@@ -107,7 +106,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 					name = "webrtc:"
 					path = "P2P · WebRTC"
 				}
-				start(name+n.WSS, path, "node", n.WSS, func(ctx context.Context) (*Client, error) { return connectNode(ctx, opts, n, r.Grant, creds) })
+				start(name+n.WSS, path, "node", n.WSS, func(ctx context.Context) (*Client, error) { return connectNode(ctx, opts, n) })
 			}
 		}
 	}
@@ -142,33 +141,10 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 			return nil, errors.Join(qroute.ErrNoRoute, failure)
 		}
 	}
-	if fetch != nil {
-		go func() {
-			t := time.NewTicker(30 * time.Second)
-			defer t.Stop()
-			for {
-				select {
-				case <-pool.Context().Done():
-					return
-				case <-t.C:
-				}
-				// Self-hosted grants do not expire. Refresh managed leases before expiry.
-				if !creds.NeedsRenewal(time.Now()) {
-					continue
-				}
-				refresh, cancel := context.WithTimeout(pool.Context(), qroute.StageTimeout)
-				r, err := fetch(refresh)
-				cancel()
-				if err == nil {
-					creds.Store(&r)
-				}
-			}
-		}()
-	}
 	return &Client{routes: pool}, nil
 }
 
-func connectNode(ctx context.Context, p Pairing, n *relay.Enrollment, grant string, creds *relay.RouteCredentials) (*Client, error) {
+func connectNode(ctx context.Context, p Pairing, n *relay.Enrollment) (*Client, error) {
 	l, err := packet.DialWebSocket(ctx, n.WSS)
 	if err != nil {
 		return nil, err
@@ -186,7 +162,7 @@ func connectNode(ctx context.Context, p Pairing, n *relay.Enrollment, grant stri
 		return nil, err
 	}
 	c.node = l
-	raw, _ := json.Marshal(Object{"host": p.Host, "device": n.Device, "peer": peerID, "grant": grant, "relayOnly": p.RelayOnly})
+	raw, _ := json.Marshal(Object{"host": p.Host, "device": n.Device, "peer": peerID, "relayOnly": p.RelayOnly})
 	if err = l.Send(ctx, 0, raw); err != nil {
 		c.Close()
 		return nil, err
@@ -218,6 +194,5 @@ func connectNode(ctx context.Context, p Pairing, n *relay.Enrollment, grant stri
 	if err != nil {
 		return nil, err
 	}
-	creds.Renew(c.ctx, l, n)
 	return c, nil
 }

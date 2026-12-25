@@ -19,12 +19,10 @@ import (
 
 type Frame struct {
 	Channel    string  `json:"channel,omitempty"`
-	IdleSignal bool    `json:"idleSignal,omitempty"`
 	RoutePlan  *Routes `json:"routePlan,omitempty"`
 	Probe      bool    `json:"probe,omitempty"`
 	Protocol   int     `json:"protocol,omitempty"`
 	AllowRelay bool    `json:"allowRelay,omitempty"`
-	Grant      string  `json:"grant,omitempty"`
 	Peer       string  `json:"peer,omitempty"`
 	Device     string  `json:"device,omitempty"`
 	Kind       string  `json:"kind"`
@@ -62,7 +60,6 @@ type Server struct {
 	waiting                             map[string]map[chan struct{}]bool
 	Authorize                           func(credential, host, role string) (string, bool)
 	AuthorizeContext                    func(context.Context, string, string, string) (string, bool)
-	Grant                               func(host, device, role string) string
 	Plan                                func(host, device, role, authority string) *Routes
 	DisableWebSocket                    bool
 	RelayAllowed                        func(host, device, role string) bool
@@ -230,9 +227,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				f.Peer = peer
 				f.Device = deviceID
-				if s.Grant != nil {
-					f.Grant = s.Grant(id, deviceID, role)
-				}
 			}
 			s.mu.Unlock()
 			if target != nil {
@@ -250,10 +244,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	life, end := context.WithCancel(s.ctx)
 	defer end()
 	c := &connection{ws: ws, device: deviceID, life: life, welcomed: make(chan struct{})}
-	ticket := ""
-	if s.Grant != nil {
-		ticket = s.Grant(id, deviceID, role)
-	}
 	peer := ID()
 	c.peer = peer
 	s.mu.Lock()
@@ -379,18 +369,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(raw, &f) != nil {
 			return
 		}
-		if f.Kind == "renew" {
-			if s.Grant != nil {
-				ticket = s.Grant(id, deviceID, role)
-			}
-			if c.send(Frame{Kind: "lease", Peer: peer, Grant: ticket, AllowRelay: allowWebSocket, RoutePlan: plan()}) != nil {
-				return
-			}
-			if role == "client" {
-				_ = room.host.send(Frame{Kind: "lease", Peer: peer, Device: deviceID, Grant: ticket})
-			}
-			continue
-		}
 		if !packet.CanForward(true, f.Channel, f.Kind) {
 			return
 		}
@@ -403,7 +381,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			f.Peer = peer
 			f.Device = deviceID
-			f.Grant = ticket
 		}
 		s.mu.Unlock()
 		if target != nil {

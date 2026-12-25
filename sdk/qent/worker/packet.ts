@@ -1,5 +1,5 @@
 // Matches packet/channel.go. Products authorize the peer and the route before forwarding.
-export const directChannels = ["TCP", "WebRTC"] as const;
+export const directChannels = ["QUIC", "TCP", "WebRTC"] as const;
 export type DirectChannel = (typeof directChannels)[number];
 
 export function validChannel(value: unknown): value is DirectChannel {

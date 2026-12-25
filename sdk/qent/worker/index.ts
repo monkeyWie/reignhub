@@ -2,7 +2,6 @@ import { DurableObject } from "cloudflare:workers";
 export interface Env {
   ROOMS: DurableObjectNamespace;
   ALLOWED_ORIGINS?: string;
-  DERP?: string;
 }
 const text = new TextEncoder();
 const idPattern = /^[a-zA-Z0-9_-]{43}$/;
@@ -103,7 +102,7 @@ export class QentRoom extends DurableObject<Env> {
       watch,
       until: Date.now() + 10000,
     });
-    send(ws, { op: "challenge", token: challenge, derp: this.env.DERP });
+    send(ws, { op: "challenge", token: challenge });
     return new Response(null, {
       status: 101,
       webSocket: client,

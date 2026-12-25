@@ -38,7 +38,7 @@ pnpm exec wrangler login
 pnpm run deploy
 ```
 
-Wrangler provisions missing draft resources. Keep the assigned database ID in your deployment configuration for later releases. Back up D1 before future schema changes. D1 metadata includes the service signing identity; replacing it invalidates existing short leases until clients refresh their service configuration.
+Wrangler provisions missing draft resources. Keep the assigned database ID in your deployment configuration for later releases. Back up D1 before future schema changes. D1 metadata includes the service namespace identifier; replacing it requires devices to refresh their service configuration and relay enrollments.
 
 To restrict external Web origins, set `ALLOWED_ORIGINS` to a comma-separated list of exact origins. Requests from this Worker's own origin are permitted automatically. A malicious page cannot bypass device pairing by sending a token in the URL: tokens use Authorization or the WebSocket subprotocol.
 
@@ -69,7 +69,7 @@ No probe means LAN/IPv6 and public UDP STUN still work. Native public TCP discov
 Both open-source control services can advertise static nodes. On each external Go machine, enable the required services in the node's `config.json` and start the node. Run the second command in another shell from the same directory.
 
 ```json
-{"services":{"control":{"enable":false}}}
+{ "services": { "control": { "enable": false } } }
 ```
 
 ```sh
@@ -89,7 +89,10 @@ Keep the node's state file on a persistent volume. Allow inbound TCP and UDP on 
     "control": {
       "stunServers": ["203.0.113.10:26331"],
       "externalRelays": [
-        { "addresses": ["203.0.113.10:26332","wss://relay.example.com"], "credential": "REPLACE_WITH_NODE_CREDENTIAL" }
+        {
+          "addresses": ["203.0.113.10:26332", "wss://relay.example.com"],
+          "credential": "REPLACE_WITH_NODE_CREDENTIAL"
+        }
       ]
     }
   }
@@ -99,7 +102,12 @@ Keep the node's state file on a persistent volume. Allow inbound TCP and UDP on 
 **Cloudflare Worker control service.** Set `EXTERNAL_STUN` in Wrangler’s `vars` to `["203.0.113.10:26331"]`. Store the relay registration separately as a Worker **Secret**. Run `pnpm exec wrangler secret put EXTERNAL_RELAYS` and paste this JSON at the prompt, substituting the real address and credential.
 
 ```json
-[{ "addresses": ["203.0.113.10:26332","wss://relay.example.com"], "credential": "REPLACE_WITH_NODE_CREDENTIAL" }]
+[
+  {
+    "addresses": ["203.0.113.10:26332", "wss://relay.example.com"],
+    "credential": "REPLACE_WITH_NODE_CREDENTIAL"
+  }
+]
 ```
 
 List public and private STUN providers together. Entries extend the three built-in UDP nodes. Omit this list or use `[]` for zero additions. A Go control service also publishes its own enabled STUN listeners. Prefix a single-transport endpoint with `udp:` or `tcp:`. A bare address advertises both transports. Use brackets for IPv6, for example `tcp:[2001:db8::1]:26331`.

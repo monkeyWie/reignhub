@@ -5,16 +5,17 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"sync"
 	"time"
 
 	"github.com/monkeyWie/qent/packet"
-	"github.com/monkeyWie/reignhub/pkg/access"
 )
+
+const registerReadIdle = 75 * time.Second
 
 type Invitation struct {
 	Host   string `json:"host"`
@@ -23,11 +24,10 @@ type Invitation struct {
 }
 type memberRequest struct {
 	Invitation
-	Challenge string `json:"challenge,omitempty"`
-	Op        string `json:"op"`
-	Namespace string `json:"namespace"`
-	Issuer    string `json:"issuer,omitempty"`
-	Grant     string `json:"grant,omitempty"`
+	Challenge  string `json:"challenge,omitempty"`
+	Op         string `json:"op"`
+	Namespace  string `json:"namespace"`
+	ControlURL string `json:"controlUrl,omitempty"`
 }
 type rendezvous struct {
 	control    controlPool
@@ -37,11 +37,27 @@ type rendezvous struct {
 	hosts      map[string]*packet.Link
 	registered chan struct{}
 	waiting    map[string]*meeting
+	lastLog    map[string]time.Time
 }
 type meeting struct {
 	invitation Invitation
-	accept     chan admittedLeg
+	accept     chan *packet.Link
 	done       chan struct{}
+}
+
+func (r *rendezvous) logf(key, format string, args ...any) {
+	r.mu.Lock()
+	if r.lastLog == nil {
+		r.lastLog = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if now.Sub(r.lastLog[key]) < 30*time.Second {
+		r.mu.Unlock()
+		return
+	}
+	r.lastLog[key] = now
+	r.mu.Unlock()
+	log.Printf("native relay: "+format, args...)
 }
 
 func sendObject(ctx context.Context, l *packet.Link, value any) error {
@@ -60,7 +76,7 @@ func (e *Enrollment) Open(ctx context.Context, l *packet.Link, op string, invite
 }
 
 func (e *Enrollment) answerChallenge(ctx context.Context, l *packet.Link, op string, invite Invitation) ([]byte, error) {
-	req := memberRequest{Invitation: invite, Op: op, Namespace: e.Namespace, Issuer: e.Issuer, Grant: e.Grant}
+	req := memberRequest{Invitation: invite, Op: op, Namespace: e.Namespace, ControlURL: e.ControlURL}
 	if l.Network == "WSS" {
 		req.Challenge = ID()
 	}
@@ -109,6 +125,7 @@ func nodeChallenge(req memberRequest, nonce []byte) []byte {
 func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []byte, signer ed25519.PrivateKey, req memberRequest) {
 	i := req.Invitation
 	if !namespacePattern.MatchString(req.Namespace) || !idPattern.MatchString(i.Host) || !idPattern.MatchString(i.Device) || !idPattern.MatchString(i.Peer) {
+		r.logf("invalid-req", "rejected invalid request net=%s op=%s", l.Network, req.Op)
 		return
 	}
 	role, device := "host", i.Host
@@ -135,12 +152,18 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []
 		return
 	}
 	proof, err := l.Setup(setup)
-	if err != nil || !hmac.Equal(proof, signingMAC(memberKey(secret, req.Namespace, req.Issuer, i.Host, device, role), "join", req.Op, i.Host, i.Device, i.Peer, nonce)) {
+	if err != nil {
+		r.logf("proof-read:"+l.Network+":"+req.Op, "proof read failed net=%s op=%s: %v", l.Network, req.Op, err)
+		return
+	}
+	if !hmac.Equal(proof, signingMAC(memberKey(secret, req.Namespace, req.ControlURL, i.Host, device, role), "join", req.Op, i.Host, i.Device, i.Peer, nonce)) {
+		r.logf("proof-bad:"+l.Network+":"+req.Op, "rejected mismatched membership proof net=%s op=%s", l.Network, req.Op)
 		return
 	}
 	r.mu.Lock()
 	if r.revoked[i.Host] || r.revoked[i.Device] {
 		r.mu.Unlock()
+		r.logf("revoked:"+req.Op, "rejected revoked device net=%s op=%s", l.Network, req.Op)
 		return
 	}
 	if r.admitted == nil {
@@ -149,25 +172,10 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []
 	r.admitted[l] = i
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(r.admitted, l); r.mu.Unlock() }()
-	leg := admittedLeg{link: l}
 	var usage *relayAdmission
-	if req.Issuer != "" {
-		pub, err := base64.RawURLEncoding.DecodeString(req.Issuer)
-		if err != nil || len(pub) != ed25519.PublicKeySize {
-			return
-		}
-		leg.lease = &nodeLease{key: pub, namespace: req.Namespace, host: i.Host, device: device, role: role, close: l.Close}
-		if leg.lease.renew(req.Grant) != nil {
-			return
-		}
-		defer leg.lease.stop()
-		if req.Op == "connect" {
-			if leg.lease.controlURL == "" {
-				return
-			}
-			usage = &relayAdmission{pool: &r.control, endpoint: leg.lease.controlURL, signer: signer, invite: i, close: l.Close}
-			defer usage.release()
-		}
+	if req.Op == "connect" && req.ControlURL != "" {
+		usage = &relayAdmission{pool: &r.control, endpoint: req.ControlURL, signer: signer, invite: i, close: l.Close}
+		defer usage.release()
 	}
 	hostKey := req.Namespace + "/" + i.Host
 	meetingKey := req.Namespace + "/" + i.Peer
@@ -197,14 +205,14 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []
 		if old != nil {
 			old.Close()
 		}
-		leg.receive(func(lane byte, b []byte) error {
+		l.ReceiveIdle(registerReadIdle, func(lane byte, b []byte) error {
 			if lane != 0 || string(b) != "ping" {
 				return errors.New("invalid registration record")
 			}
 			return l.Send(ctx, 0, []byte("pong"))
 		})
 	case "connect":
-		m := &meeting{invitation: i, accept: make(chan admittedLeg), done: make(chan struct{})}
+		m := &meeting{invitation: i, accept: make(chan *packet.Link), done: make(chan struct{})}
 		r.mu.Lock()
 		host := r.hosts[hostKey]
 		if r.waiting == nil {
@@ -228,31 +236,32 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []
 			if host == nil {
 				select {
 				case <-setup.Done():
+					r.logf("host-absent:"+l.Network, "connect timed out waiting for host registration net=%s", l.Network)
 					return
 				case <-registered:
 				}
 			}
 		}
-		if sendObject(setup, host, i) != nil {
+		if err := sendObject(setup, host, i); err != nil {
+			r.logf("invite-send:"+l.Network, "failed delivering invitation to host net=%s: %v", l.Network, err)
 			return
 		}
-		var other admittedLeg
+		var other *packet.Link
 		select {
 		case other = <-m.accept:
 		case <-setup.Done():
+			r.logf("accept-timeout:"+l.Network, "connect timed out waiting for host accept net=%s", l.Network)
 			return
 		}
-		defer other.link.Close()
+		defer other.Close()
 		if l.Send(setup, 0, []byte("ready")) != nil {
 			return
 		}
-		var pair meetingDERP
-		defer pair.Close()
 		var wg sync.WaitGroup
-		forward := func(src admittedLeg, dst *packet.Link) {
+		forward := func(src, dst *packet.Link) {
 			defer dst.Close()
-			src.receive(func(lane byte, b []byte) error {
-				if len(b) == 1 && b[0] == 4 && src.link == leg.link {
+			src.Receive(func(lane byte, b []byte) error {
+				if len(b) == 1 && b[0] == 4 && src == l {
 					if usage != nil {
 						usage.release()
 					}
@@ -260,20 +269,15 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []
 				}
 				if usage != nil {
 					if err := usage.admit(ctx, b); err != nil {
+						r.logf("admit:"+l.Network, "relay admission rejected net=%s: %v", l.Network, err)
 						return err
 					}
-				}
-				if len(b) > 0 && b[0] == 5 {
-					if lane != 0 || src.link.Network == "WSS" || dst.Network == "WSS" {
-						return errors.New("invalid DERP transport")
-					}
-					return pair.Handle(ctx, src.link, b)
 				}
 				return dst.Send(ctx, lane, b)
 			})
 		}
 		wg.Go(func() { forward(other, l) })
-		forward(leg, other.link)
+		forward(l, other)
 		wg.Wait()
 	case "accept":
 		r.mu.Lock()
@@ -286,7 +290,7 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []
 			return
 		}
 		select {
-		case m.accept <- leg:
+		case m.accept <- l:
 		case <-setup.Done():
 			return
 		case <-m.done:
@@ -300,8 +304,7 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []
 }
 
 // ReceiveInvitations runs on a link already admitted for registration.
-func (e *Enrollment) ReceiveInvitations(ctx context.Context, l *packet.Link, notify func(Invitation), creds *RouteCredentials) error {
-	creds.Renew(ctx, l, e)
+func (e *Enrollment) ReceiveInvitations(ctx context.Context, l *packet.Link, notify func(Invitation)) error {
 	life, end := context.WithCancel(ctx)
 	defer end()
 	var mu sync.Mutex
@@ -342,70 +345,6 @@ func (e *Enrollment) ReceiveInvitations(ctx context.Context, l *packet.Link, not
 		return nil
 	})
 	return errors.New("node registration disconnected")
-}
-
-// Each admitted leg checks its own operator lease before forwarding. Private
-// memberships have no lease. A TLS peer cannot delegate its lease to another role.
-type admittedLeg struct {
-	link  *packet.Link
-	lease *nodeLease
-}
-
-func (a admittedLeg) receive(forward func(byte, []byte) error) {
-	a.link.Receive(func(lane byte, b []byte) error {
-		if lane != packet.GrantLane {
-			return forward(lane, b)
-		}
-		if a.lease == nil {
-			return errors.New("unexpected service grant")
-		}
-		return a.lease.renew(string(b))
-	})
-}
-
-type nodeLease struct {
-	controlURL                    string
-	key                           ed25519.PublicKey
-	namespace, host, device, role string
-	mu                            sync.Mutex
-	until                         int64
-	timer                         *time.Timer
-	close                         func()
-}
-
-func (n *nodeLease) renew(ticket string) error {
-	now := time.Now()
-	g, err := access.Verify(n.key, ticket, now)
-	if err != nil || g.Role != n.role || g.ExpiresAt <= now.Unix() || !g.Allows(n.namespace, n.host, n.device, "relay") || !g.Allows(n.namespace, n.host, n.device, "offline") {
-		return errors.New("invalid operator grant")
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.until != 0 && n.controlURL != g.RelayControlURL {
-		return errors.New("operator changed during session")
-	}
-	if n.timer != nil {
-		if n.until <= now.Unix() {
-			return errors.New("operator grant expired")
-		}
-		if g.ExpiresAt <= n.until {
-			return nil
-		}
-		if !n.timer.Stop() {
-			return errors.New("operator grant expired")
-		}
-	}
-	n.controlURL = g.RelayControlURL
-	n.until = g.ExpiresAt
-	n.timer = time.AfterFunc(time.Until(time.Unix(n.until, 0)), n.close)
-	return nil
-}
-func (n *nodeLease) stop() {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.timer != nil {
-		n.timer.Stop()
-	}
 }
 
 func (s *Server) SetRevokedDevices(ids []string) {

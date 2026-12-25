@@ -36,6 +36,13 @@ func ProfileTarget(p swarm.Profile) ComposerTarget {
 		Profile: p.Ref(), AgentName: p.AgentName, Model: p.Model, ModelName: p.ModelName, Effort: p.Effort}
 }
 
+// SetComposerTargets binds discovery to the desktop executing the turn.
+func (d *Dispatcher) SetComposerTargets(list func(context.Context) ([]ComposerTarget, error)) {
+	d.delegationMu.Lock()
+	d.composerTargets = list
+	d.delegationMu.Unlock()
+}
+
 func (d *Dispatcher) SetProfileTargets(list func(context.Context) ([]ComposerTarget, error)) {
 	d.delegationMu.Lock()
 	d.profileTargets = list
@@ -53,7 +60,7 @@ func (d *Dispatcher) SetDelegationSkill(resolve func() string) {
 // Only explicit composer selections request a Skill. Leave all interpretation
 // of the user's text, including typed or pasted # labels, to the Agent.
 func (d *Dispatcher) delegationSkillContext(ctx context.Context, r Request) context.Context {
-	if len(r.Targets) == 0 || r.Delegated || (r.Method != "send" && r.Method != "steer") {
+	if len(r.Targets) == 0 || r.Delegated || (r.Method != "send" && r.Method != "steer" && r.Method != "queue.add") {
 		return ctx
 	}
 	d.delegationMu.RLock()
@@ -62,12 +69,7 @@ func (d *Dispatcher) delegationSkillContext(ctx context.Context, r Request) cont
 	if resolve == nil {
 		return ctx
 	}
-	_, paired := ctx.Value(remoteIdentityKey{}).(string)
 	for _, target := range r.Targets {
-		// Paired composers can select host-local Agents and verified profiles.
-		if paired && target.Device != LocalTarget && target.Profile == "" {
-			continue
-		}
 		if target.Agent != "" && swarm || target.Agent == "" && target.Device != LocalTarget {
 			return delegation.WithSkill(ctx, resolve)
 		}

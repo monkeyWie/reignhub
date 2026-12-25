@@ -82,9 +82,6 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
 	heartbeat := newSocketHeartbeat()
-	if welcome.IdleSignal && opts.HasAccountPeers != nil {
-		heartbeat.skipRenew = func() bool { return !opts.HasAccountPeers() }
-	}
 	go heartbeat.run(life, ws, true, opts.Progress)
 	var replyRelay *relayLink
 	if allowRelay {
@@ -129,15 +126,6 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 			}
 			continue
 		}
-		if f.Kind == "lease" && f.Peer == hostPeer {
-			if f.AllowRelay != allowRelay && (welcome.IdleSignal || f.RoutePlan != nil) {
-				return errors.New("host relay policy changed")
-			}
-			if f.RoutePlan != nil && opts.HostRoutes != nil {
-				opts.HostRoutes(*f.RoutePlan)
-			}
-			continue
-		}
 		if f.Kind == "bye" {
 			for id, w := range peers {
 				if id != f.Peer && !strings.HasPrefix(id, f.Peer+"/") {
@@ -149,16 +137,6 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 					w.close()
 					delete(peers, id)
 					status.remove(id, w)
-				}
-			}
-			continue
-		}
-		if f.Kind == "lease" {
-			for id, w := range peers {
-				if id == f.Peer || strings.HasPrefix(id, f.Peer+"/") {
-					w.grantMu.Lock()
-					w.grant = f.Grant
-					w.grantMu.Unlock()
 				}
 			}
 			continue
@@ -197,18 +175,12 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 			}
 			peer.device = deviceID
 			peer.relayLink = replyRelay
-			peer.grant = f.Grant
 			w = peer
 			if !status.reserve(f.Peer, w) {
 				w.close()
 				continue
 			}
 			peers[f.Peer] = w
-		}
-		if f.Grant != "" {
-			w.grantMu.Lock()
-			w.grant = f.Grant
-			w.grantMu.Unlock()
 		}
 		w.receive(f)
 	}

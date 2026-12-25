@@ -21,6 +21,7 @@ import (
 
 	"github.com/monkeyWie/qent/packet"
 	qroute "github.com/monkeyWie/qent/route"
+	"github.com/monkeyWie/qent/traversal"
 	"github.com/monkeyWie/reignhub/internal/agents"
 	"github.com/monkeyWie/reignhub/internal/config"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
@@ -49,7 +50,6 @@ type saved struct {
 	Alternates   []*relay.Enrollment `json:"alternates,omitempty"`
 	Policy       connectivity.Policy `json:"policy,omitempty"`
 	Node         *relay.Enrollment   `json:"node,omitempty"`
-	NodeExpires  int64               `json:"nodeExpires,omitempty"`
 	Port         string              `json:"port,omitempty"`
 	Identity     device.Identity     `json:"identity"`
 	PasswordHash string              `json:"passwordHash,omitempty"`
@@ -80,6 +80,8 @@ type Manager struct {
 	attempts        map[string][]time.Time
 	agentAttempts   map[string]context.CancelFunc
 	agentWake       map[string]chan struct{}
+	mappedUDP       string
+	mappedTCP       string
 }
 
 func New(c config.Config, d *control.Dispatcher, ice func(config.Config) remote.Options) *Manager {
@@ -256,7 +258,7 @@ func (m *Manager) Run(ctx context.Context) {
 				m.status = "正在获取服务授权配置"
 				policy = m.state.Policy
 				m.mu.Unlock()
-				if policy.GrantPublicKey == "" {
+				if policy.ServiceID == "" {
 					policy, e = device.HostNetwork(ctx, i.Service)
 					if e == nil {
 						m.mu.Lock()
@@ -293,8 +295,6 @@ func (m *Manager) Run(ctx context.Context) {
 				life, stop := context.WithCancel(ctx)
 				cancel = stop
 				opts := m.ice(c)
-				opts.GrantRequired = true
-				opts.GrantPublicKey = policy.GrantPublicKey
 				opts.ServiceID = policy.ServiceID
 				opts.ICEServers = policy.Servers()
 				opts.TCPSTUN = policy.TCPSTUN
@@ -313,7 +313,7 @@ func (m *Manager) Run(ctx context.Context) {
 						case <-ticker.C:
 						}
 						next, err := device.HostNetwork(life, i.Service)
-						if err != nil || next.ServiceID != policy.ServiceID || next.GrantPublicKey != policy.GrantPublicKey {
+						if err != nil || next.ServiceID != policy.ServiceID {
 							continue
 						}
 						m.mu.Lock()
@@ -804,7 +804,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		})
 		status := m.status
 		network, activeRoutes := m.network.LocalSnapshot()
-		routes := relay.Routes{Node: m.state.Node, Alternates: m.state.Alternates, Expires: m.state.NodeExpires}
+		routes := relay.Routes{Node: m.state.Node, Alternates: m.state.Alternates}
 		if m.network != nil {
 			switch network.State {
 			case "connected":
@@ -952,7 +952,7 @@ func (m *Manager) saveGrant(id string, g *Grant) error {
 func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remote.Options, status *remote.HostStatus, background *sync.WaitGroup, plans <-chan relay.Routes) {
 	m.mu.Lock()
 	port := m.state.Port
-	initialRoutes := relay.Routes{Node: m.state.Node, Alternates: m.state.Alternates, Expires: m.state.NodeExpires}
+	initialRoutes := relay.Routes{Node: m.state.Node, Alternates: m.state.Alternates}
 	opts.Credentials = &relay.RouteCredentials{}
 	opts.Credentials.Store(&initialRoutes)
 	m.mu.Unlock()
@@ -972,6 +972,11 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 				err = m.save()
 				m.mu.Unlock()
 				if err == nil {
+					if !opts.DisableNative && !opts.DisablePortMapping {
+						if portNum, parseErr := strconv.Atoi(selected); parseErr == nil && portNum > 0 && portNum <= 65535 {
+							background.Go(func() { m.maintainPortMappings(ctx, uint16(portNum)) })
+						}
+					}
 					<-ctx.Done()
 					listener.Close()
 					return
@@ -1046,10 +1051,9 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 				published := routes
 				opts.Credentials.Store(&published)
 				reconcile(routes)
-				if !reflect.DeepEqual(cachedRoutes.Node, routes.Node) || !reflect.DeepEqual(cachedRoutes.Alternates, routes.Alternates) || (routes.Node != nil && cachedRoutes.Expires != routes.Expires) {
+				if !reflect.DeepEqual(cachedRoutes.Node, routes.Node) || !reflect.DeepEqual(cachedRoutes.Alternates, routes.Alternates) {
 					m.mu.Lock()
 					m.state.Node, m.state.Alternates = routes.Node, routes.Alternates
-					m.state.NodeExpires = routes.Expires
 					err = m.save()
 					m.mu.Unlock()
 					if err == nil {
@@ -1078,15 +1082,111 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 	})
 }
 
+func (m *Manager) maintainPortMappings(ctx context.Context, port uint16) {
+	const (
+		leaseTTL   = 5 * time.Minute
+		renewEvery = 2 * time.Minute
+	)
+	var stopUDP, stopTCP func()
+	release := func() {
+		if stopUDP != nil {
+			stopUDP()
+			stopUDP = nil
+		}
+		if stopTCP != nil {
+			stopTCP()
+			stopTCP = nil
+		}
+		m.mu.Lock()
+		m.mappedUDP = ""
+		m.mappedTCP = ""
+		m.mu.Unlock()
+	}
+	defer release()
+
+	gateway := traversal.Gateway{}
+	apply := func() {
+		release()
+		var wg sync.WaitGroup
+		var udpAddr, tcpAddr string
+		var udpStop, tcpStop func()
+		wg.Go(func() {
+			attempt, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			lease, err := gateway.Map(attempt, "udp", port, leaseTTL)
+			if err != nil {
+				return
+			}
+			udpAddr = lease.Endpoint().String()
+			udpStop = traversal.Maintain(lease, renewEvery)
+		})
+		wg.Go(func() {
+			attempt, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			lease, err := gateway.Map(attempt, "tcp", port, leaseTTL)
+			if err != nil {
+				return
+			}
+			tcpAddr = lease.Endpoint().String()
+			tcpStop = traversal.Maintain(lease, renewEvery)
+		})
+		wg.Wait()
+		if ctx.Err() != nil {
+			if udpStop != nil {
+				udpStop()
+			}
+			if tcpStop != nil {
+				tcpStop()
+			}
+			return
+		}
+		stopUDP, stopTCP = udpStop, tcpStop
+		m.mu.Lock()
+		m.mappedUDP = udpAddr
+		m.mappedTCP = tcpAddr
+		m.mu.Unlock()
+	}
+
+	lastNet := remote.NetworkKey()
+	apply()
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			cur := remote.NetworkKey()
+			if cur != "" && cur != lastNet {
+				lastNet = cur
+				apply()
+			}
+		}
+	}
+}
+
 func (m *Manager) directAddresses(i device.Identity) []packet.Endpoint {
 	m.mu.Lock()
 	port := m.state.Port
 	owner := m.state.Identity.ID
+	mappedUDP, mappedTCP := m.mappedUDP, m.mappedTCP
 	m.mu.Unlock()
 	if port == "" || owner != i.ID {
 		return nil
 	}
-	return remote.DirectAddresses(port, packet.Pin(packet.Key([]byte(i.Private), "host-listener")))
+	pin := packet.Pin(packet.Key([]byte(i.Private), "host-listener"))
+	addrs := remote.DirectAddresses(port, pin)
+	if mappedUDP != "" || mappedTCP != "" {
+		external := packet.Endpoint{UDPAddress: mappedUDP, TCPAddress: mappedTCP, Pin: pin}
+		if mappedUDP != "" && mappedUDP == mappedTCP {
+			external = packet.Endpoint{Address: mappedUDP, Pin: pin}
+		}
+		addrs = append([]packet.Endpoint{external}, addrs...)
+		if len(addrs) > 8 {
+			addrs = addrs[:8]
+		}
+	}
+	return addrs
 }
 
 func (m *Manager) notifyRevocation(ctx context.Context, i device.Identity, g Grant) error {

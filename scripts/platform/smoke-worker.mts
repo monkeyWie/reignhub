@@ -120,7 +120,7 @@ try {
   const service = new Service(origin, cache);
   const config = await service.config();
   assert.equal(config.deployment, "self-hosted");
-  assert.ok(config.grantPublicKey);
+  assert.ok(config.serviceId);
   const saved = await service.pair(code);
   client = await new Connection(
     saved,

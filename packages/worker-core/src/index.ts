@@ -13,11 +13,11 @@ import {
 } from "@reignhub/protocol";
 import { devices, grants, pairings, type DeviceRow } from "./schema";
 import { enrollNodes, preferredRelay } from "./external-relay";
-import { issueGrant, hash, id, random, serviceIdentity, un64 } from "./crypto";
+import { hash, id, random, serviceIdentity, un64 } from "./crypto";
 import { unrestricted, type CoreEnv, type Policy } from "./types";
 export * from "./schema";
 export * from "./types";
-export { issueGrant, serviceIdentity, hash, id, random } from "./crypto";
+export { serviceIdentity, hash, id, random } from "./crypto";
 export { ReignHubRoom, RelayRoom } from "./room";
 export async function routePlan(
   env: CoreEnv,
@@ -28,34 +28,26 @@ export async function routePlan(
   decision: Decision,
   preferred = "",
 ) {
-  // Managed, metered entitlements remain subject to their live policy.
-  const durable = policy.deployment === "self-hosted";
-  const signed = await issueGrant(
-    env,
-    hostID,
-    deviceID,
-    role,
-    decision,
-    durable ? "private" : "managed",
-    durable ? undefined : policy.relayControlUrl?.(env),
-  );
+  // Managed relays enforce live entitlements and revocations over their control
+  // socket; self-hosted enrollments stay standalone with an empty control URL.
+  const controlUrl =
+    policy.deployment === "self-hosted"
+      ? ""
+      : policy.relayControlUrl?.(env) || "";
   const identity = await serviceIdentity(env);
   const nodes = decision.limits.allowRelay
     ? await enrollNodes(
         env,
         identity.serviceId,
-        durable ? "" : identity.public,
+        controlUrl,
         hostID,
         deviceID,
         role,
-        signed.ticket,
         decision.limits.relayNodes,
         preferred,
       )
     : [];
   return {
-    grant: signed.ticket,
-    expires: signed.expires,
     node: nodes[0],
     alternates: nodes.length > 1 ? nodes.slice(1) : undefined,
   };
@@ -254,7 +246,6 @@ export async function handleCore(
         accountRequired: policy.accountRequired?.(env) ?? false,
         loginProviders: policy.loginProviders(env),
         serviceId: identity.serviceId,
-        grantPublicKey: identity.public,
         policyVersion: await hash(
           JSON.stringify([
             discovery.publicStun,

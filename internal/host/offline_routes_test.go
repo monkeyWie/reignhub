@@ -119,7 +119,7 @@ func TestPairedRestartWithoutControl(t *testing.T) {
 			}
 			eventually(t, func() bool {
 				var stored clienthub.Saved
-				return h.DB.LoadEnvironment(saved.ID, &stored) == nil && stored.Routes.Grant != "" && (!(tc.relay || tc.stale) || stored.Routes.Node != nil)
+				return h.DB.LoadEnvironment(saved.ID, &stored) == nil && (!(tc.relay || tc.stale) || stored.Routes.Node != nil)
 			})
 			grants := invoke(t, m, "host.info", nil).(map[string]any)["grants"].([]map[string]any)
 			controller := grants[0]["client"].(string)

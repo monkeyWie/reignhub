@@ -12,8 +12,6 @@ type Kind string
 const (
 	Direct  Kind = "direct"
 	Relayed Kind = "relay"
-	// Hybrid can change its physical route and is eligible only in automatic mode.
-	Hybrid Kind = "hybrid"
 )
 
 type Protection string
@@ -41,10 +39,7 @@ type Attempt struct {
 	Peer      string
 	// Token binds concurrent attempts to separate sessions.
 	Token string
-	// DERP is an operator-supplied host:port delivered by the rendezvous service.
-	DERP string
 }
-type Availability interface{ Available(derp string) bool }
 type Transport interface {
 	Features() Features
 	// Connect must observe cancellation, release temporary sockets, and return

@@ -1,3 +1,5 @@
+//go:build !android && !ios
+
 package bridge
 
 import (
@@ -84,6 +86,9 @@ func configureCLI(h *clienthub.Hub, dir string, choice *bool) error {
 		embedded.Dispatcher.SetProfileAccess(control.ProfileAccess{Network: h, Resolve: func(ctx context.Context, ref string) (swarm.Profile, error) {
 			return swarm.Resolve(ctx, h.DB.DB, ref)
 		}})
+		embedded.Dispatcher.SetComposerTargets(func(ctx context.Context) ([]control.ComposerTarget, error) {
+			return localComposerTargets(ctx, h)
+		})
 		embedded.Dispatcher.SetDelegationEnabled(enabled)
 		if enabled {
 			embedded.Dispatcher.SetProfileTargets(func(ctx context.Context) ([]control.ComposerTarget, error) {
@@ -150,6 +155,7 @@ func closeCLI() {
 			embedded.Dispatcher.SetOperationHistory(nil)
 			embedded.Dispatcher.SetDelegationEnabled(false)
 			embedded.Dispatcher.SetProfileTargets(nil)
+			embedded.Dispatcher.SetComposerTargets(nil)
 			embedded.Dispatcher.SetDelegationSkill(nil)
 		}
 	}

@@ -23,8 +23,6 @@ type pending struct {
 	deny chan struct{}
 }
 type Server struct {
-	// DERP advertises a trusted operator endpoint for the UDP tunnel.
-	DERP string
 	// Admit may further restrict authenticated registrations and calls.
 	Admit   func(host, peer string) bool
 	Origins []string
@@ -80,7 +78,7 @@ func (s *Server) serve(c net.Conn, room string) {
 	defer func() { s.mu.Lock(); delete(s.active, c); s.mu.Unlock(); c.Close() }()
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	nonce := r.Random()
-	if r.Send(c, r.Frame{Op: "challenge", Token: nonce, DERP: s.DERP}) != nil {
+	if r.Send(c, r.Frame{Op: "challenge", Token: nonce}) != nil {
 		return
 	}
 	f, e := r.Read(c)

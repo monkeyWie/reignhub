@@ -52,9 +52,6 @@ func (n *Node) establish(parent context.Context, c net.Conn, peer, token string,
 		return nil, e
 	}
 	plan := negotiation{web: mode == provider.WebCrypto}
-	if raw, ok := c.(*r.ServiceConn); ok {
-		plan.derp = raw.DERP
-	}
 	signalOnly := false
 	if token == "bootstrap" {
 		e := n.negotiate(ctx, tc, client, peer, &plan)
@@ -222,7 +219,7 @@ func (p *path) open(ctx context.Context, f r.Frame) (net.Conn, error) {
 func (p *path) upgrade(ctx context.Context, pr provider.Transport, ch net.Conn, token string, client bool) (*path, error) {
 	stop := context.AfterFunc(ctx, func() { ch.Close() })
 	defer stop()
-	c, e := pr.Connect(ctx, provider.Attempt{Signal: ch, DERP: p.plan.derp, Peer: p.peer, Initiator: client, Token: token})
+	c, e := pr.Connect(ctx, provider.Attempt{Signal: ch, Peer: p.peer, Initiator: client, Token: token})
 	if e != nil {
 		return nil, e
 	}
@@ -389,7 +386,7 @@ func (n *Node) race(peer string, s *pool) {
 			if n.cfg.Selector != nil {
 				choose = n.cfg.Selector([]provider.Route{prev.stats(), p.stats()}) == 1
 			} else {
-				choose = p.route.Kind == provider.Direct && prev.route.Kind != provider.Direct || (p.route.Kind == prev.route.Kind || prev.route.Kind == provider.Relayed && p.route.Kind == provider.Hybrid) && p.route.Latency*5 < prev.route.Latency*4
+				choose = p.route.Kind == provider.Direct && prev.route.Kind != provider.Direct || p.route.Kind == prev.route.Kind && p.route.Latency*5 < prev.route.Latency*4
 			}
 		}
 		if choose {

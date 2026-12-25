@@ -19,6 +19,7 @@ import (
 	"github.com/monkeyWie/qent/punch"
 	qroute "github.com/monkeyWie/qent/route"
 	qrtc "github.com/monkeyWie/qent/transport/webrtc"
+	"github.com/monkeyWie/qent/traversal"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/monkeyWie/reignhub/internal/relay"
@@ -28,41 +29,39 @@ import (
 )
 
 type Options struct {
-	Discovery         func() connectivity.Policy
-	HostRoutes        func(relay.Routes)           `json:"-"`
-	HasAccountPeers   func() bool                  `json:"-"`
-	HostSignal        func(connected bool)         `json:"-"`
-	DirectoryChanged  func()                       `json:"-"`
-	AccountRemoved    func(client, binding string) `json:"-"`
-	directOnly        bool
-	tailcat           bool
-	channel           string
-	group             *signalGroup
-	nodeEndpoint      string
-	logicalID         string
-	status            *HostStatus
-	DirectAddresses   func() []packet.Endpoint                    `json:"-"`
-	RememberAddresses func([]packet.Endpoint)                     `json:"-"`
-	Credentials       *relay.RouteCredentials                     `json:"-"`
-	FetchRoutes       func(context.Context) (relay.Routes, error) `json:"-"`
-	SaveRoutes        func(context.Context, relay.Routes) error   `json:"-"`
-	OnClientInfo      func(string, device.ClientInfo) error       `json:"-"`
-	Progress          func(qroute.Progress)                       `json:"-"`
-	PublicSTUN        []string
-	SelfSTUN          []string
-	GrantRequired     bool
-	GrantPublicKey    string
-	ServiceID         string
-	RelayName         string
-	TCPTrace          func(string, ...any) `json:"-"`
-	ICEServers        []webrtc.ICEServer
-	TCPSTUN           []string // TCP STUN host:port endpoints, discovered via /p2p/v1/config
-	DisableNative     bool
-	DisableQUIC       bool
-	DisableTCP        bool
-	DisableWebRTC     bool
-	ResolveKey        func(string) (string, bool) `json:"-"`
-	RelayOnly         bool
+	Discovery          func() connectivity.Policy
+	HostRoutes         func(relay.Routes)           `json:"-"`
+	HasAccountPeers    func() bool                  `json:"-"`
+	HostSignal         func(connected bool)         `json:"-"`
+	DirectoryChanged   func()                       `json:"-"`
+	AccountRemoved     func(client, binding string) `json:"-"`
+	directOnly         bool
+	channel            string
+	group              *signalGroup
+	nodeEndpoint       string
+	logicalID          string
+	status             *HostStatus
+	DirectAddresses    func() []packet.Endpoint                    `json:"-"`
+	RememberAddresses  func([]packet.Endpoint)                     `json:"-"`
+	Credentials        *relay.RouteCredentials                     `json:"-"`
+	FetchRoutes        func(context.Context) (relay.Routes, error) `json:"-"`
+	SaveRoutes         func(context.Context, relay.Routes) error   `json:"-"`
+	OnClientInfo       func(string, device.ClientInfo) error       `json:"-"`
+	Progress           func(qroute.Progress)                       `json:"-"`
+	PublicSTUN         []string
+	SelfSTUN           []string
+	ServiceID          string
+	RelayName          string
+	TCPTrace           func(string, ...any) `json:"-"`
+	ICEServers         []webrtc.ICEServer
+	TCPSTUN            []string // TCP STUN host:port endpoints, discovered via /p2p/v1/config
+	DisableNative      bool
+	DisableQUIC        bool
+	DisableTCP         bool
+	DisableWebRTC      bool
+	DisablePortMapping bool
+	ResolveKey         func(string) (string, bool) `json:"-"`
+	RelayOnly          bool
 }
 type wire struct {
 	selection         atomic.Uint64
@@ -76,8 +75,6 @@ type wire struct {
 	ws                *websocket.Conn
 	signalLost        atomic.Bool
 	relayLink         *relayLink
-	grantMu           sync.RWMutex
-	grant             string
 	crypto            *secure.Cipher
 	base              *secure.Cipher
 	key, clientNonce  string
@@ -206,9 +203,16 @@ func newWire(ctx context.Context, ws *websocket.Conn, peer, key string, host boo
 		return nil, err
 	}
 	life, cancel := context.WithCancel(ctx)
-	w := &wire{native: nativeState{pin: make(chan string, 1), hello: make(chan []byte, 1)}, ws: ws, peer: peer, base: crypto, key: key, clientNonce: relay.ID() + relay.ID(), ready: make(chan struct{}), host: host, opts: opts, ctx: life, cancel: cancel, chunks: make(map[string]*assembly), dcLowCh: make(chan struct{}, 1), onData: onData}
+	w := &wire{ws: ws, peer: peer, base: crypto, key: key, clientNonce: relay.ID() + relay.ID(), ready: make(chan struct{}), host: host, opts: opts, ctx: life, cancel: cancel, chunks: make(map[string]*assembly), dcLowCh: make(chan struct{}, 1), onData: onData}
 	w.sender.DeferBulk = w.webrtcBulkBackpressured
 	return w, nil
+}
+
+func (w *wire) portMapper() traversal.Mapper {
+	if w.opts.DisablePortMapping {
+		return nil
+	}
+	return traversal.Gateway{}
 }
 
 const (
@@ -355,10 +359,7 @@ func (w *wire) path() string {
 	direct := w.direct
 	w.mu.Unlock()
 	if w.native.direct.Load() != nil {
-		if addr := w.native.outer.Load(); addr != nil && *addr != "" {
-			return "P2P · Tailcat"
-		}
-		return "Relay · DERP"
+		return "P2P · QUIC"
 	}
 	if direct {
 		return "P2P · WebRTC"
@@ -384,6 +385,7 @@ func (w *wire) path() string {
 func (w *wire) close() {
 	w.cancel()
 	w.closeTCP()
+	w.closeNative()
 	w.mu.Lock()
 	pc := w.pc
 	w.direct = false
@@ -773,9 +775,8 @@ func (w *wire) offer() {
 	if w.opts.RelayOnly {
 		return
 	}
-	if w.native.enabled.Load() {
-		w.startTailcat()
-		return
+	if w.native.quicEnabled.Load() {
+		go w.startQUIC(quicSignal{})
 	}
 	w.startTCP()
 	if w.opts.DisableWebRTC {
@@ -813,36 +814,10 @@ func (w *wire) signal(raw []byte) {
 	if json.Unmarshal(raw, &signal) != nil {
 		return
 	}
-	if signal.Type == "tailcat" || signal.Type == "tailcat-path" {
-		if !w.native.enabled.Load() {
-			return
-		}
-		var msg struct {
-			Offer  json.RawMessage
-			Direct bool
-		}
-		if json.Unmarshal(raw, &msg) != nil {
-			return
-		}
-		if signal.Type == "tailcat-path" {
-			if w.host {
-				addr := ""
-				if msg.Direct {
-					addr = "direct"
-				}
-				w.native.outer.Store(&addr)
-			}
-			return
-		}
-		if len(msg.Offer) == 0 || len(msg.Offer) > 32768 {
-			return
-		}
-		select {
-		case w.native.hello <- msg.Offer:
-		default:
-		}
-		if w.host {
-			w.startTailcat()
+	if signal.Type == "native-quic" {
+		var s quicSignal
+		if json.Unmarshal(raw, &s) == nil {
+			w.startQUIC(s)
 		}
 		return
 	}
@@ -892,7 +867,7 @@ type helloMessage struct {
 	Logical     string            `json:"connection,omitempty"`
 	Direct      []packet.Endpoint `json:"direct,omitempty"`
 	Native      bool              `json:"native,omitempty"`
-	Tailcat     bool              `json:"tailcat,omitempty"`
+	QUIC        bool              `json:"quic,omitempty"`
 	RPC         int               `json:"rpc"`
 	ClientNonce string            `json:"clientNonce"`
 	HostNonce   string            `json:"hostNonce,omitempty"`
@@ -907,7 +882,7 @@ func (w *wire) cipher(kind string) *secure.Cipher {
 	return w.crypto
 }
 func (w *wire) handshake(ctx context.Context) error {
-	raw, _ := json.Marshal(helloMessage{Logical: w.opts.logicalID, RPC: qframe.Version, ClientNonce: w.clientNonce, Native: !w.opts.DisableNative, Tailcat: w.opts.tailcat && w.nodeTunnel()})
+	raw, _ := json.Marshal(helloMessage{Logical: w.opts.logicalID, RPC: qframe.Version, ClientNonce: w.clientNonce, Native: !w.opts.DisableNative, QUIC: !w.opts.DisableQUIC && !w.opts.DisableNative && !w.opts.RelayOnly})
 	if err := w.relaySendContext(ctx, "hello", raw); err != nil {
 		return err
 	}
@@ -984,8 +959,8 @@ func (w *wire) hello(raw []byte) {
 		return
 	}
 	hello.Native = hello.Native && !w.opts.DisableNative
-	hello.Tailcat = hello.Native && hello.Tailcat && w.nodeTunnel()
-	w.native.enabled.Store(hello.Tailcat)
+	hello.QUIC = hello.Native && hello.QUIC && !w.opts.DisableQUIC && !w.opts.RelayOnly
+	w.native.quicEnabled.Store(hello.QUIC)
 	if !w.host {
 		w.advertised = hello.Direct[:min(len(hello.Direct), 8)]
 	}

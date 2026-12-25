@@ -18,7 +18,6 @@ import (
 
 func main() {
 	addr := flag.String("http", "127.0.0.1:8080", "WebSocket signaling and relay listener")
-	derp := flag.String("derp", "", "advertise an operator DERP host:port")
 	stun := flag.String("stun", "", "optional TCP and UDP binding service address")
 	secure := flag.String("native", "", "optional shared host:port for TLS/TCP and QUIC")
 	cert := flag.String("cert", "", "TLS certificate PEM")
@@ -26,15 +25,14 @@ func main() {
 	flag.Parse()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if e := serve(ctx, *addr, *derp, *stun, *secure, *cert, *key); e != nil {
+	if e := serve(ctx, *addr, *stun, *secure, *cert, *key); e != nil {
 		log.Fatal(e)
 	}
 }
-func serve(ctx context.Context, addr, derp, stun, native, cert, key string) error {
+func serve(ctx context.Context, addr, stun, native, cert, key string) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	s := server.New()
-	s.DERP = derp
 	defer s.Close()
 	errs := make(chan error, 3)
 	if stun != "" {

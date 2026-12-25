@@ -13,13 +13,12 @@ import (
 const DefaultSTUNPort = "26331"
 
 type Policy struct {
-	Version        string   `json:"policyVersion"`
-	Deployment     string   `json:"deployment"`
-	ServiceID      string   `json:"serviceId"`
-	GrantPublicKey string   `json:"grantPublicKey"`
-	PublicSTUN     []string `json:"publicStun"`
-	SelfSTUN       []string `json:"selfStun"`
-	TCPSTUN        []string `json:"tcpStun,omitempty"` // host:port, TCP transport (not ICE URLs)
+	Version    string   `json:"policyVersion"`
+	Deployment string   `json:"deployment"`
+	ServiceID  string   `json:"serviceId"`
+	PublicSTUN []string `json:"publicStun"`
+	SelfSTUN   []string `json:"selfStun"`
+	TCPSTUN    []string `json:"tcpStun,omitempty"` // host:port, TCP transport (not ICE URLs)
 }
 
 func (p Policy) Revision() string {

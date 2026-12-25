@@ -3,8 +3,6 @@ package device
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,11 +28,7 @@ func Network(ctx context.Context, service string) (connectivity.Policy, error) {
 func HostNetwork(ctx context.Context, service string) (connectivity.Policy, error) {
 	policy, err := Network(ctx, service)
 	if err != nil {
-		return policy, fmt.Errorf("获取服务授权配置失败: %w", err)
-	}
-	key, err := base64.RawURLEncoding.DecodeString(policy.GrantPublicKey)
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return policy, fmt.Errorf("服务未提供有效的授权公钥")
+		return policy, fmt.Errorf("获取服务配置失败: %w", err)
 	}
 	if strings.TrimSpace(policy.ServiceID) == "" {
 		return policy, fmt.Errorf("服务未提供有效的服务标识")

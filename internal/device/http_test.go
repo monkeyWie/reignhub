@@ -2,9 +2,6 @@ package device
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -42,32 +39,24 @@ func TestServiceURLCleartextPolicy(t *testing.T) {
 	}
 }
 
-func TestHostNetworkRequiresTheServiceTrustIdentity(t *testing.T) {
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	valid := base64.RawURLEncoding.EncodeToString(pub)
+func TestHostNetworkRequiresServiceID(t *testing.T) {
 	for _, tc := range []struct {
-		name, key, service string
-		ok                 bool
+		name, service string
+		ok            bool
 	}{
-		{"valid", valid, "service", true},
-		{"missing-key", "", "service", false},
-		{"short-key", "YWJj", "service", false},
-		{"invalid-key", "not!base64", "service", false},
-		{"missing-service", valid, "", false},
+		{"valid", "service", true},
+		{"missing-service", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = json.NewEncoder(w).Encode(map[string]any{"serviceId": tc.service, "grantPublicKey": tc.key})
+				_ = json.NewEncoder(w).Encode(map[string]any{"serviceId": tc.service})
 			}))
 			defer server.Close()
 			policy, err := HostNetwork(context.Background(), server.URL)
 			if (err == nil) != tc.ok {
 				t.Fatalf("accepted=%v error=%v", tc.ok, err)
 			}
-			if tc.ok && (policy.GrantPublicKey != valid || policy.ServiceID != "service") {
+			if tc.ok && policy.ServiceID != "service" {
 				t.Fatal("identity changed")
 			}
 		})

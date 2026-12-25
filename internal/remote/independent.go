@@ -15,6 +15,7 @@ import (
 
 	"github.com/monkeyWie/qent/packet"
 	qroute "github.com/monkeyWie/qent/route"
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/wlynxg/anet"
@@ -24,7 +25,6 @@ type routeRequest struct {
 	Host      string `json:"host"`
 	Device    string `json:"device"`
 	Peer      string `json:"peer"`
-	Grant     string `json:"grant"`
 	RelayOnly bool   `json:"relayOnly"`
 }
 
@@ -41,11 +41,6 @@ func (w *wire) readIndependent() {
 			return errors.New("empty route record")
 		}
 		switch b[0] {
-		case 5:
-			if lane != 0 {
-				return errors.New("invalid tunnel lane")
-			}
-			return w.tunnelRecord(b)
 		case 1, 3:
 			w.onChunk(b[1:])
 		case 2:
@@ -62,12 +57,6 @@ func (w *wire) readIndependent() {
 		}
 		return w.ctx.Err()
 	})
-	// Closing admission or revoking the device also ends its private DERP
-	// meeting, even while WireGuard is sending directly.
-	if w.native.enabled.Load() {
-		w.close()
-		return
-	}
 	if w.hasDirectPath() {
 		w.detachSignal(nil)
 	} else {
@@ -105,7 +94,7 @@ func ServePaired(ctx context.Context, l *packet.Link, host string, invite *relay
 	if err != nil {
 		return
 	}
-	w.grant, w.device = req.Grant, req.Device
+	w.device = req.Device
 	name := "P2P · " + l.Network
 	if invite != nil {
 		name = "Relay · " + l.Network
@@ -160,15 +149,17 @@ func runRegistered(ctx context.Context, e *relay.Enrollment, host string, opts O
 	slots := make(chan struct{}, 16)
 	var sessions sync.WaitGroup
 	defer sessions.Wait()
+	retry := time.Second
 	for ctx.Err() == nil {
 		member := opts.Credentials.Current(e)
 		setup, cancel := context.WithTimeout(ctx, 15*time.Second)
 		l, _, err := member.Dial(setup, "register", relay.Invitation{Host: host, Device: host})
 		cancel()
 		if err == nil {
+			retry = time.Second
 			stop := context.AfterFunc(ctx, l.Close)
 			status.setRegistered(e, true)
-			member.ReceiveInvitations(ctx, l, func(i relay.Invitation) {
+			_ = member.ReceiveInvitations(ctx, l, func(i relay.Invitation) {
 				if opts.ResolveKey == nil {
 					return
 				}
@@ -190,20 +181,23 @@ func runRegistered(ctx context.Context, e *relay.Enrollment, host string, opts O
 						return
 					}
 					defer path.Close()
-					opts.Credentials.Renew(ctx, path, member)
 					peerOpts := opts
 					peerOpts.nodeEndpoint = qroute.NodeAddress(member.AddressFor(path.Network))
 					ServePaired(ctx, path, host, &i, peerOpts, d, status)
 				})
-			}, opts.Credentials)
+			})
 			status.setRegistered(e, false)
 			stop()
 			l.Close()
 		}
+		wait := connectivity.RetryJitter(retry)
+		retry = min(30*time.Second, retry*2)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(time.Second):
+		case <-timer.C:
 		}
 	}
 }
@@ -213,16 +207,12 @@ func RegisterPaired(ctx context.Context, e *relay.Enrollment, host string, opts 
 	}
 }
 
-func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant string, endpoint packet.Endpoint, network string, node *relay.Enrollment) (*Client, error) {
+func connectPaired(ctx context.Context, p Pairing, opts Options, device string, endpoint packet.Endpoint, network string, node *relay.Enrollment) (*Client, error) {
 	var l *packet.Link
 	var err error
 	peer := relay.ID()
 	if network == "" {
-		target := *node
-		if opts.tailcat {
-			target.WSS = ""
-		}
-		l, peer, err = target.Dial(ctx, "connect", relay.Invitation{Host: p.Host, Device: device})
+		l, peer, err = node.Dial(ctx, "connect", relay.Invitation{Host: p.Host, Device: device})
 	} else {
 		l, err = packet.Dial(ctx, endpoint, network)
 	}
@@ -260,7 +250,7 @@ func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant s
 		w.addresses.Observe(qroute.CandidateAddress{Side: "peer", Protocol: protocol, Address: l.PeerAddress, Kind: "socket"}, opts.Progress)
 	}
 	go func() { <-w.ctx.Done(); l.Close(); close(c.done) }()
-	raw, _ := json.Marshal(routeRequest{p.Host, device, peer, grant, opts.RelayOnly})
+	raw, _ := json.Marshal(routeRequest{Host: p.Host, Device: device, Peer: peer, RelayOnly: opts.RelayOnly})
 	if err = l.Send(ctx, 0, raw); err != nil {
 		c.Close()
 		return nil, err
@@ -291,9 +281,6 @@ func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant s
 		opts.RememberAddresses(addresses)
 	}
 	w.meter.Connected()
-	if node != nil {
-		opts.Credentials.Renew(w.ctx, l, node)
-	}
 
 	w.progress("path:"+name, "transport", name, endpoint.AddressFor(network), "success")
 	return c, nil

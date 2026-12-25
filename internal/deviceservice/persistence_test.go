@@ -129,7 +129,7 @@ func TestPairingSurvivesRestartAndExpires(t *testing.T) {
 	if err = device.Post(ctx, httpServer.URL, c.Token, "/p2p/v1/pairings/request", request, nil); err != nil {
 		t.Fatal(err)
 	}
-	key := s.Network.GrantPublicKey
+	sid := s.ServiceID
 	httpServer.Close()
 	s.Close()
 	s, err = New(path, nil)
@@ -139,8 +139,8 @@ func TestPairingSurvivesRestartAndExpires(t *testing.T) {
 	defer s.Close()
 	httpServer = httptest.NewServer(s)
 	defer httpServer.Close()
-	if key != s.Network.GrantPublicKey {
-		t.Fatal("signing key rotated")
+	if sid != s.ServiceID {
+		t.Fatal("service id rotated")
 	}
 	var directory struct{ Pending []Pair }
 	if err = device.Post(ctx, httpServer.URL, h.Token, "/p2p/v1/host/directory", map[string]string{}, &directory); err != nil || len(directory.Pending) != 1 {

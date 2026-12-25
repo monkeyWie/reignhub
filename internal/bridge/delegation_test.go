@@ -232,7 +232,7 @@ func TestIndependentDirectAndDelegationSettings(t *testing.T) {
 	remoteAgent := control.ComposerTarget{Device: device.Device, Agent: agent.Agent}
 	if !selected(false, agent) || !selected(false, device) || !selected(false, remoteAgent) ||
 		selected(false, control.ComposerTarget{Device: control.LocalTarget}) ||
-		selected(true, device) || selected(true, remoteAgent) {
+		!selected(true, device) || !selected(true, remoteAgent) {
 		t.Fatal("selected a Skill outside the composer's target scope")
 	}
 	server := cliServers[h]
@@ -240,7 +240,7 @@ func TestIndependentDirectAndDelegationSettings(t *testing.T) {
 	if err := configureCLI(h, dir, &off); err != nil || server != cliServers[h] {
 		t.Fatal("changing Agent Swarm interrupted Device Link", err)
 	}
-	if selected(false, agent) || selected(true, agent) || selected(false, remoteAgent) || !selected(false, device) || !selected(false, agent, device) {
+	if selected(false, agent) || selected(true, agent) || selected(false, remoteAgent) || selected(true, remoteAgent) || !selected(true, device) || !selected(false, device) || !selected(false, agent, device) {
 		t.Fatal("Agent Swarm opt-out and Device Link must remain independent")
 	}
 	closeCLI()

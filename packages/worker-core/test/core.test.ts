@@ -88,10 +88,10 @@ describe("device authorization and separated ingress", () => {
         { once: true },
       );
     });
-    ws.send(JSON.stringify({ kind: "renew" }));
+    ws.send(JSON.stringify({ kind: "hello", body: "opaque" }));
     expect(await closed).toBe(1008);
   });
-  it("signals committed pairing requests and repairs a missed hint on renewal", async () => {
+  it("signals committed pairing requests and repairs a missed hint on recheck", async () => {
     const h = await register(true);
     const c = await register();
     const ws = (await socket(h.id, h.token, "host")).webSocket!;
@@ -127,25 +127,18 @@ describe("device authorization and separated ingress", () => {
         Math.floor(Date.now() / 1000) + 120,
       )
       .run();
-    const renewed = new Promise<string[]>((resolve) => {
-      const kinds: string[] = [];
-      const receive = (event: MessageEvent) => {
-        kinds.push(JSON.parse(event.data as string).kind);
-        if (kinds.at(-1) === "lease") {
-          ws.removeEventListener("message", receive);
-          resolve(kinds);
-        }
-      };
-      ws.addEventListener("message", receive);
+    await runInDurableObject(room(bindings, h.id), (_instance, state) => {
+      const [host] = state.getWebSockets("host");
+      const attachment = host.deserializeAttachment();
+      attachment.checkedAt = 0;
+      host.serializeAttachment(attachment);
     });
-    ws.send(JSON.stringify({ kind: "renew" }));
-    expect(await renewed).toEqual(["directory-changed", "lease"]);
-    const idle = message(ws);
-    ws.send(JSON.stringify({ kind: "renew" }));
-    expect((await idle).kind).toBe("lease");
+    const repaired = message(ws);
+    ws.send(JSON.stringify({ kind: "signal", peer: "none", body: "opaque" }));
+    expect(await repaired).toEqual({ kind: "directory-changed" });
     ws.close();
   });
-  it("publishes one namespace and never discloses the signing private key", async () => {
+  it("publishes one namespace and never discloses private keys", async () => {
     const r = await post(routes.config, {});
     const c = (await r.json()) as Record<string, unknown>;
     expect(c.protocol).toBe(1);
@@ -154,7 +147,7 @@ describe("device authorization and separated ingress", () => {
     ).toBe(404);
     expect(c.selfStun).toEqual(["stun:probe.example:26331"]);
     expect(c.tcpStun).toEqual(["probe.example:26331"]);
-    expect(c.grantPublicKey).toBeTruthy();
+    expect(c.serviceId).toBeTruthy();
     expect(JSON.stringify(c)).not.toContain("private");
     expect((await post("/v2/register", {})).status).toBe(404);
   });
@@ -356,7 +349,6 @@ describe("device authorization and separated ingress", () => {
     client.accept();
     const welcome = await message(client);
     expect(welcome.allowRelay).toBe(true);
-    expect(welcome.grant).toBeTruthy();
     const hostNode = (
       (await (
         await post(routes.enrollment, { host: h.id }, h.token)
@@ -390,7 +382,6 @@ describe("device authorization and separated ingress", () => {
     const forwarded = await received;
     expect(forwarded.device).toBe(c.id);
     expect(forwarded.body).toBe("opaque");
-    expect(forwarded.grant).toBeTruthy();
     const closed = new Promise((resolve) =>
       client.addEventListener("close", resolve),
     );
@@ -443,9 +434,9 @@ describe("device authorization and separated ingress", () => {
       },
     );
     expect(allowed.status).toBe(200);
-    expect(await allowed.json()).toHaveProperty("grant");
+    expect(await allowed.json()).toHaveProperty("node");
   });
-  it("isolates expired controllers from the host's shared reply socket", async () => {
+  it("isolates late relay replies from the host's shared reply socket", async () => {
     const h = await register(true),
       c = await register();
     const host = (await socket(h.id, h.token, "host")).webSocket!;
@@ -470,13 +461,6 @@ describe("device authorization and separated ingress", () => {
     const client = (await socket(h.id, c.token, "client")).webSocket!;
     client.accept();
     const cw = await message(client);
-    await runInDurableObject(room(bindings, h.id), (_instance, state) => {
-      for (const ws of state.getWebSockets("client")) {
-        const attachment = ws.deserializeAttachment();
-        attachment.expires = 0;
-        ws.serializeAttachment(attachment);
-      }
-    });
     data.send(
       JSON.stringify({
         peer: cw.peer,
@@ -485,8 +469,9 @@ describe("device authorization and separated ingress", () => {
       }),
     );
     // A late data reply cannot retire a P2P candidate's signal socket.
-    client.send(JSON.stringify({ kind: "renew" }));
-    expect((await message(client)).kind).toBe("lease");
+    const forwarded = message(host);
+    client.send(JSON.stringify({ kind: "signal", body: "opaque" }));
+    expect((await forwarded).body).toBe("opaque");
     expect(host.readyState).toBe(WebSocket.OPEN);
     expect(data.readyState).toBe(WebSocket.OPEN);
     const replacement = (await socket(h.id, c.token, "client")).webSocket!;
@@ -562,9 +547,11 @@ describe("device authorization and separated ingress", () => {
       data.addEventListener("close", resolve, { once: true }),
     );
     data.send(JSON.stringify({ kind: "chunk", body: "opaque" }));
-    // A late data reply cannot retire a P2P candidate's signal socket.
-    client.send(JSON.stringify({ kind: "renew" }));
-    expect((await message(client)).kind).toBe("lease");
+    await closed;
+    // A failed data relay cannot retire a P2P candidate's signal socket.
+    const forwarded = message(host);
+    client.send(JSON.stringify({ kind: "signal", body: "opaque" }));
+    expect((await forwarded).body).toBe("opaque");
     expect(host.readyState).toBe(WebSocket.OPEN);
     expect(client.readyState).toBe(WebSocket.OPEN);
     host.close();

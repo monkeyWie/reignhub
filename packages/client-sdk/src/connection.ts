@@ -81,7 +81,6 @@ export class Connection extends EventTarget {
   private handshook!: () => void;
   private failHandshake!: (e: Error) => void;
   private heartbeat = Date.now();
-  private pulses = 0;
   progress: ConnectionProgress[] = [];
   path = "Connecting";
   allowRelay = false;
@@ -204,8 +203,6 @@ export class Connection extends EventTarget {
         }
         if (this.signal.readyState === WebSocket.OPEN) {
           this.signal.send("reign:ping");
-          if (++this.pulses % 3 === 0)
-            this.signal.send(JSON.stringify({ kind: "renew" }));
         }
         if (this.relay?.readyState === WebSocket.OPEN)
           this.relay.send("reign:ping");
@@ -347,7 +344,6 @@ export class Connection extends EventTarget {
   }
   private async receive(f: Frame) {
     if (f.kind === "error") throw Error(f.error);
-    if (f.kind === "lease") return;
     if (!f.body) return;
     const cipher = f.kind === "hello" ? this.base : this.cipher;
     if (!cipher) return;

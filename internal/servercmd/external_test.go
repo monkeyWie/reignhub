@@ -75,7 +75,7 @@ func TestExternalNativeRelay(t *testing.T) {
 		t.Helper()
 		var routes relay.Routes
 		err := device.Post(ctx, origin, identity.Token, "/p2p/v1/routes", map[string]string{"host": host.ID}, &routes)
-		if err != nil || routes.Node == nil || routes.Grant == "" {
+		if err != nil || routes.Node == nil {
 			t.Fatal("missing enrollment", err)
 		}
 		return routes.Node

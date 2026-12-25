@@ -2,167 +2,179 @@ package remote
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/monkeyWie/qent/packet"
-	"github.com/monkeyWie/qent/packet/tunnel"
-	qprovider "github.com/monkeyWie/qent/provider"
-	"github.com/monkeyWie/qent/transport/tailcat"
+	qroute "github.com/monkeyWie/qent/route"
+	qquic "github.com/monkeyWie/qent/transport/quic"
+	"github.com/pion/ice/v4"
 )
 
-// A single Tailcat attempt belongs to one authenticated native node meeting.
-// WireGuard can switch between the isolated DERP and UDP without reopening RPCs.
 type nativeState struct {
-	direct  atomic.Pointer[packet.Link]
-	pipe    atomic.Pointer[tunnel.Pipe]
-	enabled atomic.Bool
-	once    sync.Once
-	pin     chan string
-	hello   chan []byte
-	outer   atomic.Pointer[string]
+	direct         atomic.Pointer[packet.Link]
+	quicEnabled    atomic.Bool
+	mu             sync.Mutex
+	mappingNet     *iceMappingNet
+	remoteMappings qroute.CandidateMappings
+	agent          *ice.Agent
+	mapping        *qquic.Mapping
+	init           bool
+	credentials    chan quicSignal
 }
 
-func (w *wire) nodeTunnel() bool {
-	return w.independent != nil && w.independent.via == "node" && w.independent.link.Network != "WSS" && !w.opts.RelayOnly && !w.opts.DisableNative && !w.opts.DisableQUIC
-}
-
-func (w *wire) tunnelRecord(b []byte) error {
-	p := w.native.pipe.Load()
-	if p == nil || len(b) < 2 {
-		return errors.New("unexpected DERP record")
+func (w *wire) closeNative() {
+	w.native.mu.Lock()
+	m := w.native.mapping
+	w.native.mapping = nil
+	w.native.mu.Unlock()
+	if m != nil {
+		m.Close()
 	}
-	if b[1] == tunnel.Hello && len(b) == 34 {
+}
+
+type quicSignal struct {
+	Type          string `json:"type"`
+	User          string `json:"user,omitempty"`
+	Password      string `json:"password,omitempty"`
+	Candidate     string `json:"quicCandidate,omitempty"`
+	MappingServer string `json:"mappingServer,omitempty"`
+}
+
+func (w *wire) startQUIC(s quicSignal) {
+	if !w.native.quicEnabled.Load() || w.opts.RelayOnly || w.ctx.Err() != nil {
+		return
+	}
+	n := &w.native
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.init {
+		n.init = true
+		stunURLs := w.stunURLs()
+		for _, url := range stunURLs {
+			w.progress("stun:"+url, "udp", "QUIC 直连的 STUN 节点", url, "info")
+		}
+		n.mappingNet = newICEMappingNet()
+		provider := qquic.Provider{
+			STUN:   stunURLs,
+			Mapper: w.portMapper(),
+		}
+		if n.mappingNet != nil {
+			provider.Net = n.mappingNet
+		}
+		a, err := provider.NewAgent()
+		if err != nil {
+			w.progress("quic-ice", "udp", "无法初始化 QUIC 直连", err.Error(), "warning")
+			return
+		}
+		n.agent = a
+		n.credentials = make(chan quicSignal, 1)
+		go w.runQUIC(provider, a, n.credentials)
+	}
+	if n.agent == nil {
+		return
+	}
+	if s.Candidate != "" && len(s.Candidate) <= 2048 {
+		if c, err := ice.UnmarshalCandidate(s.Candidate); err == nil {
+			w.observeICE("peer", "UDP", c.Type().String(), c.Address(), c.Port(), s.MappingServer)
+			if c.Type() == ice.CandidateTypeServerReflexive {
+				n.remoteMappings.Remember(c.Address(), c.Port(), s.MappingServer)
+			}
+			_ = n.agent.AddRemoteCandidate(c)
+		}
+	}
+	if s.User != "" && s.Password != "" {
 		select {
-		case w.native.pin <- hex.EncodeToString(b[2:]):
-			return nil
+		case n.credentials <- s:
 		default:
 		}
 	}
-	if b[1] == tunnel.Data {
-		return p.Feed(b[2:])
-	}
-	return errors.New("invalid DERP record")
 }
 
-func (w *wire) startTailcat() {
-	if !w.native.enabled.Load() || !w.nodeTunnel() {
-		return
-	}
-	w.native.once.Do(func() {
-		go func() {
-			if err := w.runTailcat(); err != nil && w.ctx.Err() == nil {
-				w.progress("path:tailcat", "transport", "Tailcat", err.Error(), "warning")
-				w.close()
-			}
-		}()
-	})
-}
-
-func (w *wire) runTailcat() error {
+func (w *wire) runQUIC(provider qquic.Provider, a *ice.Agent, credentials <-chan quicSignal) {
+	closeICE := sync.OnceFunc(func() { _ = a.Close() })
+	defer closeICE()
+	stop := context.AfterFunc(w.ctx, closeICE)
+	defer stop()
 	setup, cancel := context.WithTimeout(w.ctx, 15*time.Second)
 	defer cancel()
-	p, err := tunnel.New(w.ctx, w.independent.link, false)
-	if err != nil {
-		return err
-	}
-	w.native.pipe.Store(p)
-	defer p.Close()
-	stop := context.AfterFunc(w.ctx, func() { p.Close() })
-	defer stop()
-	if err = w.independent.link.Send(setup, 0, []byte{tunnel.Record, tunnel.Hello}); err != nil {
-		return err
-	}
-	var pin string
-	select {
-	case pin = <-w.native.pin:
-	case <-setup.Done():
-		return setup.Err()
-	}
-	listener, err := p.Loopback(w.ctx)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	provider := tailcat.Provider{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, STUNPort: -1, CertificateSHA256: pin}
-	for _, url := range w.stunURLs() {
-		provider.STUN = append(provider.STUN, strings.TrimPrefix(url, "stun:"))
-	}
+	mapping := provider.StartMapping(setup)
+	w.native.mu.Lock()
+	w.native.mapping = mapping
+	w.native.mu.Unlock()
+	defer w.closeNative()
 
-	// Each role emits exactly one private provider hello over the encrypted
-	// signaling channel. Never accept DERP endpoint configuration from the peer.
-	signal, bridge := net.Pipe()
-	defer signal.Close()
-	defer bridge.Close()
-	deadline, _ := setup.Deadline()
-	_ = signal.SetDeadline(deadline)
-	go func() {
-		defer bridge.Close()
-		send := func() error {
-			var data json.RawMessage
-			if e := json.NewDecoder(bridge).Decode(&data); e != nil {
-				return e
-			}
-			raw, e := json.Marshal(map[string]any{"type": "tailcat", "offer": data})
-			if e != nil {
-				return e
-			}
-			return w.relaySendContext(setup, "signal", raw)
-		}
-		if !w.host && send() != nil {
+	send := func(s quicSignal) error {
+		raw, _ := json.Marshal(s)
+		return w.relaySendContext(setup, "signal", raw)
+	}
+	user, pwd, err := a.GetLocalUserCredentials()
+	if err != nil || send(quicSignal{Type: "native-quic", User: user, Password: pwd}) != nil {
+		return
+	}
+	if err = a.OnCandidate(func(c ice.Candidate) {
+		if c == nil || setup.Err() != nil {
 			return
 		}
-		select {
-		case data := <-w.native.hello:
-			if _, e := bridge.Write(data); e != nil {
-				return
-			}
-		case <-setup.Done():
-			return
-		}
-		if w.host {
-			_ = send()
-		}
+		source := quicMapping(w.native.mappingNet, c)
+		w.observeICE("local", "UDP", c.Type().String(), c.Address(), c.Port(), source)
+		w.reportMapping(source)
+		_ = send(quicSignal{Type: "native-quic", Candidate: c.Marshal(), MappingServer: source})
+		mapping.Observe(setup, provider.Mapper, c, func(mapped ice.Candidate) {
+			w.observeICE("local", "UDP", mapped.Type().String(), mapped.Address(), mapped.Port(), "gateway")
+			w.progress("quic-portmap", "udp", "路由器已自动映射 UDP 端口", mapped.Address(), "success")
+			_ = send(quicSignal{Type: "native-quic", Candidate: mapped.Marshal(), MappingServer: "gateway"})
+		})
+	}); err != nil {
+		return
+	}
+	if a.GatherCandidates() != nil {
+		return
+	}
+	var s quicSignal
+	select {
+	case s = <-credentials:
+	case <-setup.Done():
+		return
+	}
+	var conn *ice.Conn
+	if w.host {
+		conn, err = a.Accept(setup, s.User, s.Password)
+	} else {
+		conn, err = a.Dial(setup, s.User, s.Password)
+	}
+	if err != nil {
+		return
+	}
+	var selectedPair *ice.CandidatePair
+	if pair, pairErr := a.GetSelectedCandidatePair(); pairErr == nil {
+		selectedPair = pair
+	}
+	w.tcpMu.Lock()
+	seed := w.tcpKey
+	w.tcpMu.Unlock()
+	serverKey := packet.Key(seed[:], "direct-quic/host")
+	clientKey := packet.Key(seed[:], "direct-quic/controller")
+	l, cleanup, err := qquic.OpenLink(setup, conn, w.host, serverKey, clientKey)
+	if err != nil {
+		return
+	}
+	defer func() {
+		closeICE()
+		cleanup()
 	}()
-	return provider.ServePackets(setup, qprovider.Attempt{Initiator: !w.host, Signal: signal}, func(l *packet.Link, probe tailcat.Probe) {
-		cancel()
-		stop := context.AfterFunc(w.ctx, l.Close)
-		defer stop()
-		w.native.direct.Store(l)
-		defer w.native.direct.CompareAndSwap(l, nil)
-		if probe != nil {
-			go w.observeTunnel(l, probe)
-		}
-		l.Receive(func(_ byte, b []byte) error { w.onChunk(b); return w.ctx.Err() })
-		w.close()
-	})
+	cancel()
+	mapping.FinishPair(selectedPair)
+	w.useNative(l, &w.native.direct, "P2P · QUIC")
 }
 
-func (w *wire) observeTunnel(link *packet.Link, probe tailcat.Probe) {
-	for {
-		ctx, cancel := context.WithTimeout(w.ctx, 3*time.Second)
-		addr, err := probe(ctx)
-		cancel()
-		if err != nil {
-			addr = ""
-		}
-		prev := w.native.outer.Swap(&addr)
-		if prev == nil || *prev != addr {
-			raw, _ := json.Marshal(map[string]any{"type": "tailcat-path", "direct": addr != ""})
-			_ = w.relaySend("signal", raw)
-		}
-		select {
-		case <-w.ctx.Done():
-			return
-		case <-link.Done():
-			return
-		case <-time.After(10 * time.Second):
-		}
-	}
+func (w *wire) useNative(l *packet.Link, slot *atomic.Pointer[packet.Link], name string) {
+	stop := context.AfterFunc(w.ctx, l.Close)
+	defer stop()
+	slot.Store(l)
+	defer slot.CompareAndSwap(l, nil)
+	w.progress("path:"+name, "transport", name, "已建立端到端加密数据通道", "success")
+	l.Receive(func(_ byte, b []byte) error { w.onChunk(b); return w.ctx.Err() })
 }

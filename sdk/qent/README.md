@@ -6,8 +6,8 @@ Qent is an independent Go module for authenticated, multiplexed peer streams. It
 
 Applications with authenticated signaling can use the packet API with their own identity and admission checks. This mode opens no extra directory connection. The embedding application supplies fresh session nonces, authenticates the peer, exchanges candidates and owns connection cancellation.
 
-- Use `transport/webrtc.Provider.NewTrickle` for immediate SDP exchange and bounded queuing of early candidates. Use `transport/tailcat.Provider.ServePackets` for pinned QUIC over WireGuard with separate interactive and bulk streams. Use `transport/tcp.Provider.Start` with a `punch.TCPAgent` for simultaneous open. Authenticate every incoming TCP candidate before selecting it.
-- [packet](packet) supplies native links, relay channel validation and network-scoped endpoint hints. [packet/secure](packet/secure) supplies authenticated records and replay protection. [packet/frame](packet/frame) encodes bounded transfers. [route](route) compares verified paths for 30 seconds, retains active calls while switching paths and checks the selected peer on demand.
+- Use `transport/webrtc.Provider.NewTrickle` for immediate SDP exchange and bounded queuing of early candidates. Use `transport/quic.Provider` (`NewAgent`, `StartMapping` and `OpenLink`) for ICE UDP traversal with parallel STUN, optional PCP/NAT-PMP/UPnP IGD port mapping and pinned two-lane QUIC. Use `transport/tcp.Provider.Start` with a `punch.TCPAgent` for simultaneous open. Authenticate every incoming TCP candidate before selecting it.
+- [packet](packet) supplies native links, relay channel validation and network-scoped endpoint hints. [packet/secure](packet/secure) supplies authenticated records and replay protection. [packet/frame](packet/frame) encodes bounded transfers. [route](route) compares verified paths for 30 seconds, retains active calls while switching paths, checks the selected peer on demand or network-interface changes, and supports bounded background P2P upgrades and in-pool recovery.
 - Pass an application-owned `storage.Store` to `packet.Hints`. Use one scope per peer and a separate binding for each pairing. A cache hit only prioritizes candidates. The caller still authenticates each new connection.
 - [Browser packet support](browser/packet.ts) uses TypeScript and Web Crypto. [Worker channel validation](worker/packet.ts) can run inside an existing relay. The application owns access checks and rate limits.
 
@@ -66,35 +66,31 @@ Keep the state directory or database private. The file adapter stores the seed u
 | ------------ | ---------------------------------------------------------------------------------------- |
 | `Auto`       | Race configured rendezvous endpoints and local hints. Upgrade through matching providers |
 | `DirectOnly` | Permit encrypted negotiation via relay. Allow only direct paths for service data         |
-| `RelayOnly`  | Disable local listeners, address dialing, direct providers and hybrid tunnels            |
+| `RelayOnly`  | Disable local listeners, address dialing and direct providers                            |
 | `LANOnly`    | Use local addresses with no service registration, external discovery or gateway mapping  |
 | `TCPOnly`    | Filter endpoints and providers to TCP-capable physical transport only                    |
 
-The default native providers are Tailcat for UDP, same-port TCP and WebRTC. Tailcat requires an operator DERP endpoint. Browser clients use WebRTC. Both support WebSocket relay. Additional endpoints use `relay.TLS` and `relay.QUIC` with trusted TLS settings. `Config.Endpoints` accepts custom authenticated rendezvous dialers. Use independent relay registrations for multiple regions. A shared logical connection accepts new streams on the current route while previously opened streams finish on their original path. No application write is replayed. A failed stream returns an error. Redial for a fresh stream.
+The default native providers are ICE+QUIC for UDP, same-port TCP and WebRTC. Browser clients use WebRTC. Both support WebSocket relay. Additional endpoints use `relay.TLS` and `relay.QUIC` with trusted TLS settings. `Config.Endpoints` accepts custom authenticated rendezvous dialers. Use independent relay registrations for multiple regions. A shared logical connection accepts new streams on the current route while previously opened streams finish on their original path. No application write is replayed. A failed stream returns an error. Redial for a fresh stream.
 
 `Config.Window` bounds setup and candidate selection to 30 seconds by default. Each provider runs once per race. Candidates stop when finished. The default selector prioritizes direct connections and switches between peers of equal class when the new measured RTT is over 20% lower. `Selector` compares the incumbent and challenger. Return 1 to select the challenger. `Observe` receives verified candidate results. Hooks must be concurrent-safe and return promptly. `Refresh(peerID)` retires a path for new calls, e.g. on a network-change event. The next dial starts a new race. Background throughput tests and transparent migration of an open byte stream are outside this contract.
 
 Set `Bind` to a private TCP listener address for offline access. Configure `Discoverer` with `qent.Addresses{peerID: []string{"192.168.1.2:9000"}}` or provide your own discovery. A verified relay handshake can convey local listener hints for later use. First contact without any server requires a known address or a supplied discovery provider. Use a stable port when reusing an address across restarts.
 
-`Config.STUN` accepts up to eight configured host and port pairs. No public probe list is hardcoded. Enable `PortMapping` to try PCP, NAT-PMP and UPnP IGD with default TCP. The TCP provider accepts a `traversal.Mapper` directly. Mapping targets only the transport socket. TCP releases the lease after establishment. Tailcat manages UDP mapping inside its own network stack. The gateway implementation uses a private IPv4 gateway. Carrier NAT beyond the gateway can still prevent direct connectivity.
+`Config.STUN` accepts up to eight configured host and port pairs. No public probe list is hardcoded. Enable `PortMapping` to try PCP, NAT-PMP and UPnP IGD with default QUIC (UDP) and TCP providers. Both providers also accept a `traversal.Mapper` directly. Mapping targets only the transport socket, bypasses split-TUN proxy routes to locate the physical IPv4 gateway, renews active UDP leases until close, and releases unused or TCP leases promptly. Carrier NAT beyond the gateway can still prevent direct connectivity.
 
 ### Provider selection
 
-A nil `Config.Providers` loads the platform defaults. A non-nil array replaces the defaults. An empty array disables provider upgrades and local TCP shortcuts. The service can still carry encrypted application streams when both sides allow relay. `DirectOnly` excludes hybrid transports, including Tailcat. The optional `qent_minimal` build omits the default provider imports. Code can still opt into individual providers.
+A nil `Config.Providers` loads the platform defaults. A non-nil array replaces the defaults. An empty array disables provider upgrades and local TCP shortcuts. The service can still carry encrypted application streams when both sides allow relay. The optional `qent_minimal` build omits the default provider imports. Code can still opt into individual providers.
 
 Both peers advertise available IDs and security settings inside the authenticated bootstrap. Each shared ID is tried at most once per race. IDs must be unique on a node. Protocol names describe the transport and can repeat. For example, an operator can run two UDP implementations alongside each other.
 
 ```go
 cfg.Providers = []provider.Transport{
-    tailcat.Provider{QUIC: true},
-    tcp.Provider{STUN: []string{"probe.example.org:3478"}},
+    quic.Provider{STUN: []string{"probe.example.org:3478"}, Mapper: traversal.Gateway{}},
+    tcp.Provider{STUN: []string{"probe.example.org:3478"}, Mapper: traversal.Gateway{}},
     webrtc.Provider{STUN: []string{"stun:probe.example.org:3478"}},
 }
 ```
-
-Tailcat uses an operator-controlled DERP endpoint. Set `Server.DERP`, the `qentd -derp host:port` advertisement or the Worker's `DERP` binding. These advertise an existing endpoint. To override it, configure `tailcat.Provider{Host: "derp.example.org", Port: 443, STUNPort: 3478}`. Without a configured endpoint, that provider sits out the race. No public DERP list is selected. A TLS handler is available in `server/derp`. Mount it at `/derp` and enforce admission and quotas separately from pairing. The upstream tunnel has a separate gateway mapper. Set `TS_DISABLE_PORTMAPPER=1` before process startup to disable it.
-
-The tunnel can switch between direct UDP and DERP, so its route kind is always `hybrid`. The default stream inside WireGuard uses TCP. Set `QUIC: true` on both ends for a pinned QUIC stream inside WireGuard. Incompatible settings fail that candidate. For embedded nodes, `server/derp.Pair` serves a private instance on two authenticated packet legs. Bind the meeting lifetime to authorization and close it on revocation.
 
 Custom [providers](provider/api.go) receive a private signaling stream and a unique attempt token. Return an ordered full-duplex connection whose lifetime is independent of setup cancellation. Release sockets on failure. Keep provider IDs and options immutable. Application-supplied implementations run as trusted code. The core requires an overlay for external providers, even if they already encrypt their transport. Leave `Features.Binding` false.
 
@@ -105,8 +101,8 @@ The default `TransportSecurity` policy requires an authenticated path to the pai
 | Path                                                                | Default protection                                                                      |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Go bootstrap, relays, local TCP, punched TCP and external providers | Mutual TLS 1.3 pinned to both device IDs                                                |
+| QUIC                                                                | Ephemeral mutual TLS 1.3 over ICE UDP with peer certificate pins exchanged in bootstrap |
 | WebRTC                                                              | DTLS with SDP fingerprints exchanged inside the protected bootstrap                     |
-| Tailcat                                                             | WireGuard with ephemeral server identity and an allowlist containing the initiating key |
 | Browser bootstrap, relay and required overlays                      | Web Crypto with mutual device signatures                                                |
 
 A reused path must present internal binding evidence and complete a role-specific HMAC check for the current attempt. A claimed binding without evidence fails closed. `Route.Protection` reports `mtls`, `webcrypto` or `transport`. Endpoint TLS alone never qualifies for reuse.

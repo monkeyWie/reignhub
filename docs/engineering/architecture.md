@@ -65,13 +65,19 @@ does not keep the screen awake or override OS background limits.
 
 The controller serves requests on the first verified path and compares alternatives
 for 30 seconds from that first selection. It then keeps the selected path and
-closes other verified peers once their outstanding requests finish. Active use
-or a connectivity hint checks the selected peer. Two consecutive unanswered
-checks withdraw it. Eligible devices then reconnect with a fresh selection window.
-Android network changes, returning to the foreground and
-editing a draft while session write access is unconfirmed can request an early
-check. Repeated hints are coalesced per device. Retry delays apply after a failed
-reconnect and clear on a successful handshake.
+closes other verified peers once their outstanding requests finish. Active use,
+local network-interface changes or a connectivity hint checks the selected peer.
+Two consecutive unanswered checks withdraw it. In automatic mode, a controller
+settled on a relay schedules bounded background direct-only upgrade races
+(30 s to 5 min backoff, or immediately on a local network change) without
+disturbing the active relay; if a live direct peer drops, the pool runs one
+bounded in-pool recovery race (restoring relay fallback and direct routes under
+the same logical connection while waiting new calls before writing, without
+replaying in-flight writes) before retiring to offline reconnection. Eligible
+devices then reconnect with a fresh selection window. Android network changes,
+returning to the foreground and editing a draft while session write access is
+unconfirmed can request an early check. Repeated hints are coalesced per device.
+Retry delays apply after a failed reconnect and clear on a successful handshake.
 
 Device resolution has an eight-second budget within the caller's lifetime.
 Native controllers reuse a separate HTTP pool for lookups and account readiness.
@@ -133,9 +139,9 @@ Published history is immutable. The controller coalesces live updates and sends 
 
 The native host, controllers and self-hosted service import the independent [Qent module](../../sdk/qent/README.md) from this repository. Both Go consumers resolve it locally. ReignHub uses the embedded packet API with its authenticated signaling connection. This keeps one device identity, one authorization policy and one signaling lifecycle. The standalone SDK node, its directory and its stream multiplexer have separate lifecycles and are not started by ReignHub.
 
-- Qent owns [path selection](../../sdk/qent/route/paths.go), candidate diagnostics, TCP simultaneous open, Tailcat UDP traversal and WebRTC trickling, pinned TLS, the two QUIC lanes, the binary chunk format and authenticated record protection. The Web controller uses the same Go packet and route packages. The [TypeScript client](../../sdk/qent/browser/packet.ts) implements the same binary format and security contract using Web Crypto.
-- [ReignHub](../../internal/remote/routes.go) decides which paths to race, authenticates device identities, checks grants and passes authorized signaling messages to the transport providers. Packet mode uses Tailcat with QUIC over WireGuard, TCP and WebRTC. Each admitted Tailcat meeting uses a private DERP instance on a native Go relay. Browser builds exclude native transports and use the browser WebRTC API. Router port mapping is opt-in. RPC scheduling, cancellation, per-request ordering and the distinction between reads and writes belong to the application.
-- The [Go signal service](../../internal/relay/relay.go) and [Worker](../../packages/worker-core/src/room.ts) enforce the same Qent channel rules before forwarding opaque records. Service authentication, node assignment, hibernation and lease decisions remain product responsibilities. Keep the [wire reference](../platform/protocol.md) and both implementations in sync.
+- Qent owns [path selection](../../sdk/qent/route/paths.go), candidate diagnostics, ICE + QUIC direct UDP traversal, TCP simultaneous open, WebRTC trickling, router gateway port mapping (PCP, NAT-PMP, UPnP IGD), pinned TLS, the two QUIC lanes, the binary chunk format and authenticated record protection. The Web controller uses the same Go packet and route packages. The [TypeScript client](../../sdk/qent/browser/packet.ts) implements the same binary format and security contract using Web Crypto.
+- [ReignHub](../../internal/remote/routes.go) decides which paths to race in parallel, authenticates device identities and passes authorized signaling messages to the transport providers. Packet mode races direct QUIC (ICE + two-lane QUIC), same-port TCP and WebRTC over service signaling and assigned Go nodes, assigned native relays (QUIC, TCP, WSS), the official WebSocket relay, and direct host listeners backed by automatic router UDP/TCP port mapping (refreshed on local network changes). Browser builds exclude native transports and use the browser WebRTC API. RPC scheduling, cancellation, per-request ordering and the distinction between reads and writes belong to the application.
+- The [Go signal service](../../internal/relay/relay.go) and [Worker](../../packages/worker-core/src/room.ts) enforce the same Qent channel rules before forwarding opaque records. Service authentication, node assignment, hibernation and real-time admission/revocation remain product responsibilities. Keep the [wire reference](../platform/protocol.md) and both implementations in sync.
 
 ## Application storage
 
@@ -377,7 +383,7 @@ See [terminal ownership and recovery](../../internal/terminal/README.md).
 
 A host becomes remotely ready only after obtaining a valid service identity and authorization public key. Failed discovery must remain retryable; public-STUN defaults cannot substitute for missing trust configuration. Preserve service identity and signing keys across restarts.
 
-Local pairing permission, signed service leases and optional commercial policy are separate boundaries. Validate authorization on direct and relay paths. Distinguish network failure, expired authorization and unavailable Agent capabilities; account-free deployments must not suggest signing in to fix ordinary network errors.
+Local pairing permission and optional commercial relay admission are separate boundaries. Validate local authorization on direct and relay paths. Distinguish network failure, revoked authorization and unavailable Agent capabilities; account-free deployments must not suggest signing in to fix ordinary network errors.
 
 The host records the time it receives the local Accept action and persists it with the controller grant. Password-based approval records the time the host accepts the request automatically. Local `host.info` exposes that timestamp. The controller list shows the latest approvals first and displays their times in the local time zone. Existing grants without an approval timestamp follow dated grants, and the controller ID breaks ties.
 
@@ -434,11 +440,13 @@ Setup issues appear in Agent Swarm settings.
 
 Ordinary messages rely on the Agent's native Skill discovery. ReignHub never
 infers a selection from message text, including typed or pasted `#` labels.
-For local and paired user sends and steers, the [execution host](../../internal/control/composer_references.go)
+For local and paired user sends, queued messages and steers, the [execution host](../../internal/control/composer_references.go)
 uses explicit composer targets to offer its managed Skill for that submission.
-Agent and verified profile selections require Agent Swarm. A local composer's
-Device Link destination works independently. Paired composers can select
-host-local Agents and published profiles. Delegated prompts omit this context.
+Agent and verified profile selections require Agent Swarm. The execution desktop supplies the same connected
+Device Link destinations and eligible Agents to local and paired composers.
+Device Link remains independent of Agent Swarm. Peer probes stop after one
+hop. Selecting the controller itself requires a working route back to it
+from the execution desktop. Selection never grants reverse access. Delegated prompts omit this context.
 
 [Codex](../../internal/codex/ipc.go) resolves the host's canonical, integrity-checked
 path and adds one structured Skill input. Other adapters receive the visible

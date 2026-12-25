@@ -62,6 +62,28 @@ func (l *lease) Close() error {
 	_, err := l.apply(ctx, 0, l.external)
 	return err
 }
+func detectGateway(route func(net.IP) (*net.Interface, net.IP, net.IP, error)) (netip.Addr, error) {
+	// Route lookup only. No packet is sent to the documentation address.
+	// Split-TUN VPNs/proxies often hijack 1/8..128/1 with a non-private TUN
+	// address (such as 198.18.0.1) while leaving the physical LAN router on
+	// the IPv4 default route (0.0.0.0). Fall back to 0.0.0.0 when needed.
+	var lastErr error
+	for _, dst := range []net.IP{net.IPv4(192, 0, 2, 1), net.IPv4zero} {
+		_, ip, _, err := route(dst)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(ip.To4()); ok && (addr.IsPrivate() || addr.IsLoopback()) {
+			return addr, nil
+		}
+	}
+	if lastErr != nil {
+		return netip.Addr{}, lastErr
+	}
+	return netip.Addr{}, errors.New("qent: no local IPv4 gateway")
+}
+
 func (g Gateway) Map(ctx context.Context, network string, port uint16, ttl time.Duration) (Lease, error) {
 	if (network != "tcp" && network != "udp") || port == 0 || ttl < time.Second || ttl > 24*time.Hour {
 		return nil, errors.New("qent: invalid mapping request")
@@ -71,12 +93,10 @@ func (g Gateway) Map(ctx context.Context, network string, port uint16, ttl time.
 		if e != nil {
 			return nil, e
 		}
-		// Route lookup only. No packet is sent to the documentation address.
-		_, ip, _, e := r.Route(net.IPv4(192, 0, 2, 1))
+		g.Router, e = detectGateway(r.Route)
 		if e != nil {
 			return nil, e
 		}
-		g.Router, _ = netip.AddrFromSlice(ip.To4())
 	}
 	if !g.Router.Is4() || (!g.Router.IsPrivate() && !g.Router.IsLoopback()) {
 		return nil, errors.New("qent: no local IPv4 gateway")

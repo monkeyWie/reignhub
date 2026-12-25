@@ -12,10 +12,10 @@ import {
   type Decision,
 } from "@reignhub/protocol";
 import { devices, type DeviceRow } from "./schema";
-import { assignedRelays } from "./external-relay";
-import { id, issueGrant } from "./crypto";
+import { id } from "./crypto";
 import { unrestricted, type CoreEnv, type Policy } from "./types";
 import { body, canAccess, fail, json, routePlan } from "./index";
+const SIGNAL_RECHECK_SECONDS = 300;
 interface SocketState {
   protocol: number;
   role: Role;
@@ -25,12 +25,10 @@ interface SocketState {
   peer: string;
   generation: string;
   closed: boolean;
-  idleSignal?: boolean;
   directoryRevision?: string;
   holder?: string;
   usageUntil?: number;
-  grant: string;
-  expires: number;
+  checkedAt: number;
   allowRelay: boolean;
   window: number;
   count: number;
@@ -159,8 +157,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
   ): Promise<boolean> {
     const s = this.state(ws)!;
     const now = Math.floor(Date.now() / 1000);
-    if (!s.holder || s.closed || s.expires <= now || !s.allowRelay)
-      return false;
+    if (!s.holder || s.closed || !s.allowRelay) return false;
     if (!this.policy.useRelay || (s.usageUntil ?? 0) > now) return true;
     if (probe) {
       const minute = Math.floor(now / 60);
@@ -232,30 +229,25 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
     }
     return { ...decision, relayPin: host.relayPin };
   }
-  // Only negotiated P2P signaling may sleep. Check live ownership and policy
-  // before using an expired signaling leg, in either direction.
-  private async renewIdleSignal(ws: WebSocket, state: SocketState) {
-    if (state.route !== "signal" || state.allowRelay || !state.idleSignal)
-      throw new APIError("LEASE_EXPIRED", "连接授权已到期");
+  // Idle signaling sockets hibernate without periodic client renewals. Re-verify
+  // ownership and policy transparently before forwarding after an idle interval.
+  private async recheckSignal(ws: WebSocket, state: SocketState) {
     const decision = await this.decision(state, "renew");
-    if (decision.limits.allowRelay)
-      throw new APIError("RECONNECT_REQUIRED", "连接权益已更新", 409);
-    const next = await issueGrant(
-      this.env,
-      state.host,
-      state.device,
-      state.role,
-      decision,
-    );
     if (ws.readyState !== WebSocket.OPEN || this.state(ws)?.closed)
-      throw new APIError("LEASE_EXPIRED", "连接授权已到期");
+      throw new APIError("SIGNAL_CLOSED", "连接已关闭");
     if (decision.directoryRevision !== state.directoryRevision) {
       state.directoryRevision = decision.directoryRevision;
       this.send(ws, { kind: "directory-changed" });
     }
-    state.grant = next.ticket;
-    state.expires = next.expires;
+    state.allowRelay = decision.limits.allowRelay;
+    state.checkedAt = Math.floor(Date.now() / 1000);
     ws.serializeAttachment(state);
+    if (!state.allowRelay) {
+      for (const data of this.sockets(state.role, "relay")) {
+        if (this.state(data)?.peer === state.peer)
+          this.disconnect(data, 1008, "relay entitlement expired");
+      }
+    }
   }
   async fetch(request: Request): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.handle(request));
@@ -412,13 +404,6 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           decision,
           decision.relayPin,
         );
-        const grant = await issueGrant(
-          this.env,
-          hostID,
-          deviceID,
-          role,
-          decision,
-        );
         state = {
           protocol: PROTOCOL,
           role,
@@ -430,9 +415,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
             role === "host" ? peer : this.state(currentHost!)!.generation,
           closed: false,
           directoryRevision: decision.directoryRevision,
-          idleSignal: !decision.limits.allowRelay,
-          grant: grant.ticket,
-          expires: grant.expires,
+          checkedAt: Math.floor(Date.now() / 1000),
           allowRelay: decision.limits.allowRelay,
           window: 0,
           count: 0,
@@ -460,11 +443,9 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       this.send(server, {
         kind: "welcome",
         routePlan: initialPlan,
-        idleSignal: state.idleSignal,
         peer: state.peer,
         protocol: PROTOCOL,
         allowRelay: state.allowRelay,
-        grant: state.grant,
       });
       const protocols = (request.headers.get("Sec-WebSocket-Protocol") || "")
         .split(",")
@@ -525,76 +506,12 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
             .catch(() => {});
         return;
       }
-      if (state.route === "signal" && f.kind === "renew") {
-        const decision = await this.decision(state, "renew");
-        const next = await issueGrant(
-          this.env,
-          state.host,
-          state.device,
-          state.role,
-          decision,
-        );
-        if (decision.directoryRevision !== state.directoryRevision) {
-          state.directoryRevision = decision.directoryRevision;
-          this.send(ws, { kind: "directory-changed" });
-        }
-        state.grant = next.ticket;
-        state.expires = next.expires;
-        state.allowRelay = decision.limits.allowRelay;
-        ws.serializeAttachment(state);
-        this.send(ws, {
-          kind: "lease",
-          routePlan:
-            decision.limits.allowRelay &&
-            assignedRelays(
-              this.env,
-              state.host,
-              decision.limits.relayNodes ?? 3,
-            ).length
-              ? await routePlan(
-                  this.env,
-                  this.policy,
-                  state.host,
-                  state.device,
-                  state.role,
-                  decision,
-                  decision.relayPin,
-                )
-              : { grant: "" },
-          peer: state.peer,
-          grant: state.grant,
-          allowRelay: state.allowRelay,
-        });
-        if (state.role === "client") {
-          const host = this.host(state.generation);
-          if (host)
-            this.send(host, {
-              kind: "lease",
-              peer: state.peer,
-              device: state.device,
-              grant: state.grant,
-            });
-        }
-        for (const data of this.sockets(state.role, "relay")) {
-          const leg = this.state(data)!;
-          if (leg.peer !== state.peer) continue;
-          if (!state.allowRelay) {
-            this.disconnect(data, 1008, "relay entitlement expired");
-            continue;
-          }
-          leg.expires = state.expires;
-          leg.grant = state.grant;
-          leg.allowRelay = true;
-          data.serializeAttachment(leg);
-        }
-        return;
-      }
       if (
-        state.expires <= now &&
-        state.idleSignal &&
-        (f.kind === "hello" || f.kind === "signal")
+        state.route === "signal" &&
+        (f.kind === "hello" || f.kind === "signal") &&
+        now - (state.checkedAt ?? 0) >= SIGNAL_RECHECK_SECONDS
       ) {
-        await this.renewIdleSignal(ws, state);
+        await this.recheckSignal(ws, state);
       }
       const auth = state;
       if (
@@ -602,8 +519,6 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
         (state.route !== "signal" || !validChannel(f.channel))
       )
         throw new APIError("INVALID_FRAME", "无效的信令通道");
-      if (auth.expires <= now)
-        throw new APIError("LEASE_EXPIRED", "连接授权已到期");
       if (state.route === "signal") {
         if (!canForward(true, f.channel, f.kind))
           throw new APIError("SIGNAL_ONLY", "业务数据必须使用中继或直连");
@@ -651,11 +566,14 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
               ))
             )
               return;
-          } else if (targetAuth.expires <= now) {
+          } else if (
+            now - (targetAuth.checkedAt ?? 0) >=
+            SIGNAL_RECHECK_SECONDS
+          ) {
             try {
-              await this.renewIdleSignal(target, targetAuth);
+              await this.recheckSignal(target, targetAuth);
             } catch {
-              this.disconnect(target, 1008, "signaling authorization expired");
+              this.disconnect(target, 1008, "signaling authorization revoked");
               return;
             }
           }
@@ -694,7 +612,6 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
           channel: f.channel,
           kind: f.kind,
           body: f.body,
-          grant: auth.grant,
         });
       }
     } catch (e) {

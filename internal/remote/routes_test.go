@@ -64,7 +64,7 @@ func TestFirstUsableRouteDrainsPendingWriteOnUpgrade(t *testing.T) {
 	defer listener.Close()
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	direct := []packet.Endpoint{{Address: net.JoinHostPort("127.0.0.1", port), Pin: packet.Pin(key)}}
-	c, err := ConnectRoutes(ctx, p, opts, device, relay.Routes{Grant: "fixture-without-service-signer"}, direct)
+	c, err := ConnectRoutes(ctx, p, opts, device, relay.Routes{}, direct)
 	if err != nil {
 		t.Fatal(err)
 	}

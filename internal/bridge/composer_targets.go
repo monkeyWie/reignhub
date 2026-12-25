@@ -1,3 +1,5 @@
+//go:build !android && !ios
+
 package bridge
 
 import (
@@ -15,8 +17,7 @@ import (
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
-// Only an in-process composer can enumerate the controller's paired devices.
-// A remote composer asks its execution host directly for that host's Agents.
+// The execution desktop owns the directory for local and paired composers.
 func localComposerTargets(ctx context.Context, h *clienthub.Hub) ([]control.ComposerTarget, error) {
 	cliMu.Lock()
 	available := cliServers[h] != nil && cliIssues[h] == ""
@@ -111,7 +112,7 @@ func composerAgents(ctx context.Context, h agentcli.Controller, id, label string
 	// would still advertise Agents after Swarm was switched off.
 	method := "providers"
 	if id != control.LocalTarget {
-		method = "composer.targets"
+		method = "composer.agents"
 	}
 	result, err := h.Call(ctx, id, control.Request{Method: method, Fresh: true})
 	if err != nil {

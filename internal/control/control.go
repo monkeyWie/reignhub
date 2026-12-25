@@ -123,6 +123,7 @@ type Dispatcher struct {
 	operationHistory func(context.Context, string, string, string, bool) (any, error)
 	activityWatch    func(context.Context, string) (any, error)
 	profileAccess    ProfileAccess
+	composerTargets  func(context.Context) ([]ComposerTarget, error)
 	profileTargets   func(context.Context) ([]ComposerTarget, error)
 	delegationSkill  func() string
 }
@@ -290,7 +291,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		return d.profileRoutes(r.Params)
 	case "composer.profileCheck":
 		return d.checkProfile(ctx, r)
-	case "composer.files", "composer.targets", "composer.profiles", "composer.resources":
+	case "composer.files", "composer.targets", "composer.agents", "composer.profiles", "composer.resources":
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -360,7 +361,15 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 		status.HostFeatures = d.HostFeatures()
 		return status, nil
 	}
-	if r.Method == "providers" || r.Method == "composer.targets" || r.Method == "composer.profiles" {
+	if r.Method == "composer.targets" {
+		d.delegationMu.RLock()
+		list := d.composerTargets
+		d.delegationMu.RUnlock()
+		if list != nil {
+			return list(ctx)
+		}
+	}
+	if r.Method == "providers" || r.Method == "composer.targets" || r.Method == "composer.agents" || r.Method == "composer.profiles" {
 		if r.Method != "providers" && !d.HostFeatures().Delegation {
 			return []ComposerTarget{}, nil
 		}
@@ -385,9 +394,11 @@ func (d *Dispatcher) dispatch(ctx context.Context, r Request) (any, error) {
 			return a < b
 		})
 		if r.Method != "providers" {
-			// A remote controller may address Agents on this host, but must
-			// never enumerate the host's private pairings.
 			agents := ComposerAgents(LocalTarget, "", statuses)
+			// A peer probe is always one hop, even across mutual pairings.
+			if r.Method == "composer.agents" {
+				return agents, nil
+			}
 			profiles, err := d.profiles(ctx)
 			if err != nil {
 				return nil, err
@@ -810,7 +821,7 @@ func ReadOnly(method string) bool {
 	switch method {
 	case "quota.list":
 		return true
-	case "providers", "usage", "projects", "project.read", "project.match", "directory.list", "network", "sessions", "transcript", "approvals", "sync", "models", "composer.settings", "composer.files", "composer.targets", "composer.profiles", "composer.resources", "composer.profileCheck", "composer.profileRoutes", "turn.status", "attachment.resolve", OperationHistory, AgentActivityWatch:
+	case "providers", "usage", "projects", "project.read", "project.match", "directory.list", "network", "sessions", "transcript", "approvals", "sync", "models", "composer.settings", "composer.files", "composer.targets", "composer.agents", "composer.profiles", "composer.resources", "composer.profileCheck", "composer.profileRoutes", "turn.status", "attachment.resolve", OperationHistory, AgentActivityWatch:
 		return true
 	}
 	return false

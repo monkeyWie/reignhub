@@ -12,6 +12,7 @@ dev:
 build:
   output: dist
   installers: true
+  skip_installers: [windows]
   jobs: 1
   targets: [macos_arm64, windows_x64, linux_x64, ios, android_arm64, web]
 wasm:

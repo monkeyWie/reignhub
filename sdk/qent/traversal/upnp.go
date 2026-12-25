@@ -24,7 +24,17 @@ func (g Gateway) location(ctx context.Context) (string, error) {
 	if g.description != "" {
 		return g.description, nil
 	}
-	u, e := net.ListenUDP("udp4", nil)
+	var bind *net.UDPAddr
+	if probe, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(g.Router, 1900))); err == nil {
+		if ip := probe.LocalAddr().(*net.UDPAddr).IP.To4(); ip != nil {
+			bind = &net.UDPAddr{IP: ip}
+		}
+		_ = probe.Close()
+	}
+	u, e := net.ListenUDP("udp4", bind)
+	if e != nil && bind != nil {
+		u, e = net.ListenUDP("udp4", nil)
+	}
 	if e != nil {
 		return "", e
 	}
@@ -33,9 +43,14 @@ func (g Gateway) location(ctx context.Context) (string, error) {
 	defer stop()
 	u.SetDeadline(time.Now().Add(time.Second))
 	dest := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
-	_, e = u.WriteToUDP([]byte("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n"), dest)
-	if e != nil {
-		return "", e
+	for _, st := range []string{
+		"urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+		"urn:schemas-upnp-org:device:InternetGatewayDevice:2",
+	} {
+		req := "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: " + st + "\r\n\r\n"
+		if _, e = u.WriteToUDP([]byte(req), dest); e != nil {
+			return "", e
+		}
 	}
 	var b [4096]byte
 	for {
@@ -49,7 +64,9 @@ func (g Gateway) location(ctx context.Context) (string, error) {
 		res, e := http.ReadResponse(bufio.NewReader(bytes.NewReader(b[:n])), nil)
 		if e == nil {
 			res.Body.Close()
-			return res.Header.Get("Location"), nil
+			if loc := res.Header.Get("Location"); loc != "" {
+				return loc, nil
+			}
 		}
 	}
 }

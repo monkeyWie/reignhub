@@ -184,7 +184,6 @@ func TestAllFeaturesRestartAndGracefulSocketShutdown(t *testing.T) {
 	if _, _, err = ws.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
-	key := r.directory.Network.GrantPublicKey
 	sid := r.directory.ServiceID
 	done := make(chan struct{})
 	go func() { _ = r.Close(); close(done) }()
@@ -201,7 +200,7 @@ func TestAllFeaturesRestartAndGracefulSocketShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Close()
-	if next.directory.Network.GrantPublicKey != key || next.directory.ServiceID != sid {
+	if next.directory.ServiceID != sid {
 		t.Fatal("restart rotated service identity")
 	}
 	if _, ok := next.directory.Authenticate(identity.Token); !ok {

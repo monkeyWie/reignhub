@@ -64,7 +64,7 @@ func TestHostRegistrationAfterServiceReset(t *testing.T) {
 				t.Fatal(err)
 			}
 			old.Service, old.Token, old.ID = server.URL, "stale", "11111111111111111111111111111111"
-			if err = db.SaveIdentity(server.URL, "host", map[string]any{"identity": old, "policy": map[string]any{"serviceId": "old", "grantPublicKey": "obsolete", "deployment": "saas"}}); err != nil {
+			if err = db.SaveIdentity(server.URL, "host", map[string]any{"identity": old, "policy": map[string]any{"serviceId": "old", "deployment": "saas"}}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = db.Exec(`INSERT INTO host_grants VALUES(?, 'previous', CAST('{"client":"previous","name":"prior"}' AS BLOB))`, server.URL); err != nil {
@@ -95,10 +95,10 @@ func TestHostRegistrationAfterServiceReset(t *testing.T) {
 			}
 			var current struct {
 				Identity device.Identity
-				Policy   struct{ GrantPublicKey string }
+				Policy   struct{ ServiceID string }
 			}
-			if err = db.LoadIdentity(server.URL, "host", &current); err != nil || current.Identity.ID != info()["deviceId"] || current.Policy.GrantPublicKey == "" || current.Policy.GrantPublicKey == "obsolete" {
-				t.Fatal("new identity and service key not persisted", err)
+			if err = db.LoadIdentity(server.URL, "host", &current); err != nil || current.Identity.ID != info()["deviceId"] || current.Policy.ServiceID == "" || current.Policy.ServiceID == "old" {
+				t.Fatal("new identity and service id not persisted", err)
 			}
 		})
 	}

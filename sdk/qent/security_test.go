@@ -10,6 +10,7 @@ import (
 
 	q "github.com/monkeyWie/qent"
 	"github.com/monkeyWie/qent/provider"
+	"github.com/monkeyWie/qent/transport/quic"
 	"github.com/monkeyWie/qent/transport/tcp"
 	"github.com/monkeyWie/qent/transport/webrtc"
 )
@@ -73,6 +74,8 @@ func TestProtection(t *testing.T) {
 		host, client q.SecurityMode
 		want         provider.Protection
 	}{
+		{"quic", quic.Provider{}, 0, 0, provider.Reused},
+		{"quic-overlay", quic.Provider{}, q.AlwaysEncrypt, 0, provider.MutualTLS},
 		{"tcp", tcp.Provider{}, 0, 0, provider.MutualTLS},
 		{"webrtc", webrtc.Provider{}, 0, 0, provider.Reused},
 		{"host-overlay", webrtc.Provider{}, q.AlwaysEncrypt, 0, provider.MutualTLS},

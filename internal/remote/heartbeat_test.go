@@ -15,10 +15,10 @@ import (
 )
 
 func TestApplicationHeartbeatKeepsSignalAndRelayAliveWithoutControlPongs(t *testing.T) {
-	for _, renew := range []bool{false, true} {
-		for _, reply := range []string{"reign:pong", `{"kind":"lease"}`} {
+	for _, signal := range []bool{false, true} {
+		for _, reply := range []string{"reign:pong", `{"kind":"signal"}`} {
 			name := "relay"
-			if renew {
+			if signal {
 				name = "signal"
 			}
 			t.Run(name+"/"+reply, func(t *testing.T) {
@@ -63,23 +63,23 @@ func TestApplicationHeartbeatKeepsSignalAndRelayAliveWithoutControlPongs(t *test
 				stopped := make(chan struct{})
 				go func() {
 					defer close(stopped)
-					heartbeat.runWithPolicy(ctx, ws, renew, nil, 20*time.Millisecond, 120*time.Millisecond, time.Second)
+					heartbeat.runWithPolicy(ctx, ws, signal, nil, 20*time.Millisecond, 120*time.Millisecond, time.Second)
 				}()
 				deadline := time.NewTimer(3 * time.Second)
 				defer deadline.Stop()
 				poll := time.NewTicker(10 * time.Millisecond)
 				defer poll.Stop()
-				for pings.Load() < 10 || renew && renewals.Load() < 3 {
+				for pings.Load() < 10 {
 					select {
 					case err := <-reading:
 						t.Fatalf("healthy application heartbeat closed the %s: %v", name, err)
 					case <-deadline.C:
-						t.Fatal("heartbeat/renewal did not continue across the inactivity budget")
+						t.Fatal("heartbeat did not continue across the inactivity budget")
 					case <-poll.C:
 					}
 				}
-				if controlPings.Load() != 0 || !renew && renewals.Load() != 0 {
-					t.Fatal("wrong heartbeat or relay tried renewing the signal lease")
+				if controlPings.Load() != 0 || renewals.Load() != 0 {
+					t.Fatalf("unexpected control pings (%d) or legacy renewals (%d)", controlPings.Load(), renewals.Load())
 				}
 				cancel()
 				select {

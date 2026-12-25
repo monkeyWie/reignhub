@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"sync"
@@ -20,6 +21,22 @@ type controlPool struct {
 	mu      sync.Mutex
 	sockets map[string]*controlSocket
 	http    *http.Client
+	lastLog map[string]time.Time
+}
+
+func (p *controlPool) logf(key, format string, args ...any) {
+	p.mu.Lock()
+	if p.lastLog == nil {
+		p.lastLog = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if now.Sub(p.lastLog[key]) < 30*time.Second {
+		p.mu.Unlock()
+		return
+	}
+	p.lastLog[key] = now
+	p.mu.Unlock()
+	log.Printf("relay control: "+format, args...)
 }
 
 type controlSocket struct {
@@ -84,6 +101,7 @@ func (s *controlSocket) run(endpoint, pin string, signer ed25519.PrivateKey) {
 	conn, err := s.pool.dialControl(ctx, endpoint, pin, signer)
 	cancel()
 	if err != nil {
+		s.pool.logf("dial:"+endpoint, "connect %s failed: %v", endpoint, err)
 		return
 	}
 	conn.SetReadLimit(4096)
@@ -96,6 +114,9 @@ func (s *controlSocket) run(endpoint, pin string, signer ed25519.PrivateKey) {
 	for {
 		typ, data, err := conn.Read(context.Background())
 		if err != nil || typ != websocket.MessageText {
+			if err != nil {
+				s.pool.logf("read:"+endpoint, "control socket closed: %v", err)
+			}
 			return
 		}
 		var m controlMessage
@@ -127,7 +148,7 @@ func (s *controlSocket) watch() {
 
 func (s *controlSocket) armIdle() {
 	if len(s.slots) == 0 {
-		s.idle = time.AfterFunc(2*time.Minute, func() { s.stop(true) })
+		s.idle = time.AfterFunc(15*time.Minute, func() { s.stop(true) })
 	}
 }
 

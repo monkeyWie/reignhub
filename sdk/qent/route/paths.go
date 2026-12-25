@@ -18,9 +18,22 @@ type PathOps[T comparable] struct {
 	Select  func(context.Context, T, uint64) error
 	Closed  func(T) bool
 	Close   func(T)
+	// Recover starts a bounded replacement or P2P upgrade race into this pool.
+	// When directOnly is true, the caller only tries direct/P2P routes while
+	// leaving the active relay undisturbed. Recover must return once every
+	// attempt in that round finishes or ctx is canceled.
+	Recover func(ctx context.Context, directOnly bool)
+	// NetworkKey optionally returns a lightweight fingerprint of local network
+	// interfaces. A change immediately triggers health checks and upgrades.
+	NetworkKey func() string
 }
 
-const selectionWindow = 30 * time.Second
+const (
+	selectionWindow     = 30 * time.Second
+	initialUpgradeDelay = 30 * time.Second
+	maxUpgradeDelay     = 5 * time.Minute
+	networkCheckPeriod  = 3 * time.Second
+)
 
 type pathSample struct {
 	calls             int
@@ -43,24 +56,68 @@ type PathPool[T comparable] struct {
 	signalDials     int
 	active          T
 	generation      uint64
+	windowGen       uint64
 	sealed          bool
 	used            time.Time
 	ready           chan struct{}
+	recovered       chan struct{}
 	selectionEnd    time.Time
 	selectionTimer  *time.Timer
 	settled         bool
+	recovering      bool
+	recoveryFails   int
+	upgradeDelay    time.Duration
+	nextUpgrade     time.Time
+	lastNetwork     string
+	lastNetCheck    time.Time
 	wake            chan struct{}
 }
 
 func NewPathPool[T comparable](parent context.Context, ops PathOps[T]) *PathPool[T] {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	p := &PathPool[T]{ctx: ctx, cancel: cancel, ops: ops, paths: map[T]pathSample{}, candidates: map[string]routeCandidate{}, pending: map[string]int{}, ready: make(chan struct{}), wake: make(chan struct{}, 1)}
+	if ops.NetworkKey != nil {
+		p.lastNetwork = ops.NetworkKey()
+		p.lastNetCheck = time.Now()
+	}
 	go p.monitor()
 	return p
 }
 func (p *PathPool[T]) Context() context.Context { return p.ctx }
 func (p *PathPool[T]) Ready() <-chan struct{}   { return p.ready }
 func (p *PathPool[T]) Active() T                { p.mu.Lock(); defer p.mu.Unlock(); return p.active }
+func (p *PathPool[T]) Recovering() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.recovering && p.ctx.Err() == nil
+}
+
+// AcquireContext behaves like Acquire, but waits for an in-flight automatic
+// recovery round if the active path just dropped. It never replays an already
+// sent request; callers acquire before writing any bytes.
+func (p *PathPool[T]) AcquireContext(ctx context.Context) (T, func()) {
+	for {
+		c, release := p.Acquire()
+		var zero T
+		if c != zero {
+			return c, release
+		}
+		p.mu.Lock()
+		wait := p.recovered
+		recovering := p.recovering && p.ctx.Err() == nil
+		p.mu.Unlock()
+		if !recovering || wait == nil {
+			return zero, func() {}
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return zero, func() {}
+		case <-p.ctx.Done():
+			return zero, func() {}
+		}
+	}
+}
 
 // Acquire keeps the selected peer alive until this call has consumed its reply.
 func (p *PathPool[T]) Acquire() (T, func()) {
@@ -98,9 +155,14 @@ func (p *PathPool[T]) Acquire() (T, func()) {
 
 // finishSelection serializes with peer.select so local and remote agree on
 // the winner. Calls already sent on older paths own those peers until return.
-func (p *PathPool[T]) finishSelection() {
+func (p *PathPool[T]) finishSelectionGen(gen uint64) {
 	p.selection.Lock()
 	p.mu.Lock()
+	if gen != p.windowGen || p.ctx.Err() != nil {
+		p.mu.Unlock()
+		p.selection.Unlock()
+		return
+	}
 	p.settled = true
 	var idle []T
 	for peer, s := range p.paths {
@@ -119,11 +181,91 @@ func (p *PathPool[T]) finishSelection() {
 			p.paths[peer] = s
 		}
 	}
+	if active, ok := p.paths[p.active]; ok && active.failures < 2 && pathClass(active.name) == 1 && p.ops.Recover != nil && !p.recovering && p.nextUpgrade.IsZero() {
+		if p.upgradeDelay == 0 {
+			p.upgradeDelay = initialUpgradeDelay
+		}
+		p.nextUpgrade = time.Now().Add(p.upgradeDelay)
+	}
 	p.mu.Unlock()
 	p.selection.Unlock()
 	for _, peer := range idle {
 		p.ops.Close(peer)
 	}
+}
+
+func (p *PathPool[T]) startRecoveryLocked(directOnly bool) bool {
+	if p.ctx.Err() != nil || p.ops.Recover == nil || p.recovering {
+		return false
+	}
+	p.recovering = true
+	p.settled = false
+	p.nextUpgrade = time.Time{}
+	if p.selectionTimer != nil {
+		p.selectionTimer.Stop()
+	}
+	p.windowGen++
+	winGen := p.windowGen
+	p.selectionEnd = time.Now().Add(selectionWindow)
+	p.selectionTimer = time.AfterFunc(selectionWindow, func() { p.finishSelectionGen(winGen) })
+	if p.recovered == nil {
+		p.recovered = make(chan struct{})
+	}
+	go func() {
+		raceCtx, cancel := context.WithTimeout(p.ctx, StageTimeout)
+		defer cancel()
+		p.ops.Recover(raceCtx, directOnly)
+		p.finishRecovery(directOnly, winGen)
+	}()
+	return true
+}
+
+func (p *PathPool[T]) finishRecovery(directOnly bool, winGen uint64) {
+	p.mu.Lock()
+	if p.ctx.Err() != nil || p.windowGen != winGen {
+		p.mu.Unlock()
+		return
+	}
+	p.recovering = false
+	if p.recovered != nil {
+		close(p.recovered)
+		p.recovered = nil
+	}
+	activeSample, hasActive := p.paths[p.active]
+	activeClass := 0
+	if hasActive && activeSample.failures < 2 {
+		activeClass = pathClass(activeSample.name)
+	}
+	settleNow := false
+	if directOnly {
+		if activeClass >= 2 {
+			p.upgradeDelay = initialUpgradeDelay
+			p.nextUpgrade = time.Time{}
+		} else if activeClass == 1 {
+			if p.upgradeDelay == 0 {
+				p.upgradeDelay = initialUpgradeDelay
+			} else {
+				p.upgradeDelay = min(maxUpgradeDelay, p.upgradeDelay*2)
+			}
+			p.nextUpgrade = time.Now().Add(p.upgradeDelay)
+			settleNow = len(p.paths) <= 1
+		}
+	} else {
+		if activeClass > 0 {
+			p.recoveryFails = 0
+			if activeClass == 1 {
+				p.upgradeDelay = initialUpgradeDelay
+				p.nextUpgrade = time.Time{}
+			}
+		} else {
+			p.recoveryFails++
+		}
+	}
+	p.mu.Unlock()
+	if settleNow {
+		p.finishSelectionGen(winGen)
+	}
+	p.Check()
 }
 
 func (p *PathPool[T]) ObserveDial(id string, next func(Progress)) func(Progress) {
@@ -272,7 +414,7 @@ func (p *PathPool[T]) Add(ctx context.Context, c T, latency time.Duration) {
 }
 func (p *PathPool[T]) AddRoute(ctx context.Context, c T, latency time.Duration, id string) {
 	p.mu.Lock()
-	if p.ctx.Err() != nil || !p.selectionEnd.IsZero() && !time.Now().Before(p.selectionEnd) {
+	if p.ctx.Err() != nil || (!p.recovering && !p.selectionEnd.IsZero() && !time.Now().Before(p.selectionEnd)) {
 		p.mu.Unlock()
 		p.ops.Close(c)
 		return
@@ -298,6 +440,19 @@ func (s pathSample) timeout() time.Duration {
 	return min(StageTimeout, max(ResumeTimeout, 3*s.latency))
 }
 
+func relayTier(name string) int {
+	switch name {
+	case "Relay · QUIC":
+		return 3
+	case "Relay · TCP":
+		return 2
+	case "Relay · WSS":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func (s pathSample) prefers(old pathSample) bool {
 	rank, prior := pathClass(s.name), pathClass(old.name)
 	if rank == 0 || s.failures >= 2 {
@@ -309,7 +464,38 @@ func (s pathSample) prefers(old pathSample) bool {
 	if rank != prior {
 		return rank > prior
 	}
-	return s.samples >= 2 && s.latency > 0 && old.latency-s.latency > max(12*time.Millisecond, old.latency/5)
+	margin := max(12*time.Millisecond, old.latency/5)
+	if rank == 2 && s.name == "P2P · QUIC" && old.name == "P2P · WebRTC" && s.samples >= 1 && s.latency > 0 &&
+		(old.latency == 0 || s.latency <= old.latency+margin) {
+		return true
+	}
+	if rank == 1 && relayTier(s.name) > relayTier(old.name) && s.samples >= 1 && s.latency > 0 &&
+		(old.latency == 0 || s.latency <= old.latency+margin) {
+		return true
+	}
+	return s.samples >= 2 && s.latency > 0 && old.latency-s.latency > margin
+}
+
+func betterStandby(a, b pathSample) bool {
+	if pathClass(a.name) != pathClass(b.name) {
+		return pathClass(a.name) > pathClass(b.name)
+	}
+	if a.latency > 0 && b.latency > 0 {
+		margin := max(12*time.Millisecond, min(a.latency, b.latency)/5)
+		if a.latency+margin < b.latency {
+			return true
+		}
+		if b.latency+margin < a.latency {
+			return false
+		}
+	}
+	if pathClass(a.name) == 2 && (a.name == "P2P · QUIC") != (b.name == "P2P · QUIC") {
+		return a.name == "P2P · QUIC"
+	}
+	if pathClass(a.name) == 1 && relayTier(a.name) != relayTier(b.name) {
+		return relayTier(a.name) > relayTier(b.name)
+	}
+	return a.latency < b.latency
 }
 func (p *PathPool[T]) choose(ctx context.Context) {
 	p.selection.Lock()
@@ -331,8 +517,7 @@ func (p *PathPool[T]) choose(ctx context.Context) {
 			if s.draining || c == previous || !s.prefers(current) {
 				continue
 			}
-			if best == previous || pathClass(s.name) > pathClass(sample.name) ||
-				pathClass(s.name) == pathClass(sample.name) && s.latency < sample.latency {
+			if best == previous || betterStandby(s, sample) {
 				best, sample = c, s
 			}
 		}
@@ -366,9 +551,18 @@ func (p *PathPool[T]) choose(ctx context.Context) {
 		}
 		if err == nil {
 			p.active = best
+			if p.recovered != nil {
+				close(p.recovered)
+				p.recovered = nil
+			}
+			if pathClass(sample.name) >= 2 {
+				p.upgradeDelay = initialUpgradeDelay
+				p.nextUpgrade = time.Time{}
+			}
 			if p.selectionEnd.IsZero() {
+				winGen := p.windowGen
 				p.selectionEnd = time.Now().Add(selectionWindow)
-				p.selectionTimer = time.AfterFunc(selectionWindow, p.finishSelection)
+				p.selectionTimer = time.AfterFunc(selectionWindow, func() { p.finishSelectionGen(winGen) })
 				close(p.ready)
 			}
 			p.mu.Unlock()
@@ -406,9 +600,21 @@ func (p *PathPool[T]) monitor() {
 		case <-tick.C:
 		}
 		p.mu.Lock()
+		netChanged := false
+		if p.ops.NetworkKey != nil && (forced || time.Since(p.lastNetCheck) >= networkCheckPeriod) {
+			p.lastNetCheck = time.Now()
+			if cur := p.ops.NetworkKey(); cur != "" {
+				if p.lastNetwork != "" && cur != p.lastNetwork {
+					netChanged = true
+					p.recoveryFails = 0
+				}
+				p.lastNetwork = cur
+			}
+		}
 		peers := make([]T, 0, len(p.paths))
 		changed := false
 		repeat := false
+		hasHealthy := false
 		for c, s := range p.paths {
 			if s.draining {
 				continue
@@ -433,12 +639,31 @@ func (p *PathPool[T]) monitor() {
 			if name != "Disconnected" {
 				peers = append(peers, c)
 				repeat = repeat || s.failures == 1 || s.samples == 0
+				if pathClass(name) > 0 && s.failures < 2 {
+					hasHealthy = true
+				}
 			} else {
 				s.name = name
 				p.paths[c] = s
 			}
 		}
-		rank := forced || changed || repeat || len(peers) > 1 && time.Since(lastRanking) >= 8*time.Second
+		if p.ops.Recover != nil && p.sealed && !p.recovering {
+			activeSample, activeOK := p.paths[p.active]
+			activeClass := 0
+			if activeOK && activeSample.failures < 2 {
+				activeClass = pathClass(activeSample.name)
+			}
+			switch {
+			case !hasHealthy && p.recoveryFails == 0:
+				p.startRecoveryLocked(false)
+			case p.settled && activeClass == 1 && (netChanged || (!p.nextUpgrade.IsZero() && !time.Now().Before(p.nextUpgrade))):
+				if netChanged {
+					p.upgradeDelay = initialUpgradeDelay
+				}
+				p.startRecoveryLocked(true)
+			}
+		}
+		rank := forced || netChanged || changed || repeat || len(peers) > 1 && time.Since(lastRanking) >= 8*time.Second
 		need := rank
 		if !rank && p.used.After(last) && time.Since(last) >= 10*time.Second {
 			// A single half-open path has no standby to trigger ranking.
@@ -448,7 +673,7 @@ func (p *PathPool[T]) monitor() {
 				need = true
 			}
 		}
-		retire := p.sealed && len(p.paths) == 0
+		retire := p.sealed && len(p.paths) == 0 && !p.recovering
 		p.mu.Unlock()
 		if retire {
 			p.Close()
@@ -516,6 +741,11 @@ func (p *PathPool[T]) Close() {
 	if p.selectionTimer != nil {
 		p.selectionTimer.Stop()
 	}
+	if p.recovered != nil {
+		close(p.recovered)
+		p.recovered = nil
+	}
+	p.recovering = false
 	peers := p.paths
 	p.paths = nil
 	var zero T

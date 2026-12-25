@@ -85,7 +85,6 @@ func (n *Node) remember(ctx context.Context, peer, raw string) {
 type negotiation struct {
 	allowRelay bool
 	paths      map[string]bool
-	derp       string
 	web        bool
 }
 
@@ -100,9 +99,6 @@ func (n *Node) negotiate(ctx context.Context, c net.Conn, client bool, peer stri
 	defer c.SetDeadline(time.Time{})
 	offer := r.Frame{Op: "routes", Paths: map[string]bool{}}
 	for id, pr := range n.transports {
-		if check, ok := pr.(provider.Availability); ok && !check.Available(plan.derp) {
-			continue
-		}
 		offer.Paths[id] = pr.Features().Binding && n.cfg.Security == TransportSecurity
 	}
 	if n.cfg.Mode != DirectOnly {

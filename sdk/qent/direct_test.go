@@ -79,7 +79,7 @@ func TestAutomaticRace(t *testing.T) {
 }
 
 func TestDefaults(t *testing.T) {
-	expected := map[string]string{"tailcat": "udp", "tcp": "tcp", "webrtc": "webrtc"}
+	expected := map[string]string{"quic": "udp", "tcp": "tcp", "webrtc": "webrtc"}
 	for _, p := range q.DefaultTransports() {
 		f := p.Features()
 		if expected[f.ID] != f.Protocol || f.Protocol == "" {

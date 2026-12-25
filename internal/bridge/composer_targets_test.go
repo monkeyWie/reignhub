@@ -1,3 +1,5 @@
+//go:build !android && !ios
+
 package bridge
 
 import (
@@ -33,7 +35,7 @@ func TestComposerTargetsUseConnectedAgentsAndIndependentDeviceLinks(t *testing.T
 	}}
 	d.read = func(ctx context.Context, id string, req control.Request) (any, error) {
 		if id == peer || id == "worker" {
-			if req.Method != "composer.targets" || !req.Fresh {
+			if req.Method != "composer.agents" || !req.Fresh {
 				t.Error("expected live catalogue")
 			}
 			return []control.ComposerTarget{{Device: "local", Agent: "demo", Name: "Demo"}, {Device: "local", Agent: "demo", Profile: "private"}}, nil
@@ -99,4 +101,48 @@ func TestComposerTargetsHandleUnavailableAgentsAndCancellation(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled discovery returned stale targets", err)
 	}
+}
+
+func TestPairedComposerUsesExecutionDesktop(t *testing.T) {
+	peer := &control.Dispatcher{}
+	peer.SetDelegationEnabled(true)
+	peer.SetComposerTargets(func(context.Context) ([]control.ComposerTarget, error) {
+		t.Error("discovery followed a second hop")
+		return nil, nil
+	})
+	host := &control.Dispatcher{}
+	row := map[string]any{"id": "controller", "name": "Mac", "connected": true, "deviceLink": true, "key": "never export"}
+	directory := composerDirectory{rows: []map[string]any{row}, read: func(ctx context.Context, id string, r control.Request) (any, error) {
+		if id != "controller" || r.Method != "composer.agents" || !control.CancellableRead(r.Method) {
+			t.Error("not a bounded peer probe")
+		}
+		resp := peer.HandleRemote(ctx, r)
+		if resp.Error != "" {
+			t.Error(resp.Error)
+		}
+		return resp.Result, nil
+	}}
+	enabled := true
+	host.SetComposerTargets(func(ctx context.Context) ([]control.ComposerTarget, error) {
+		return discoverComposerTargets(ctx, directory, enabled)
+	})
+	check := func(want string) {
+		t.Helper()
+		for _, call := range []func(context.Context, control.Request) control.Response{host.HandleRequest, host.HandleRemote} {
+			got := call(t.Context(), control.Request{Method: "composer.targets", Fresh: true})
+			if got.Error != "" || string(got.Result) != want {
+				t.Fatalf("wrong host targets %s %s", got.Result, got.Error)
+			}
+		}
+	}
+	const visible = `[{"device":"controller","label":"Mac"}]`
+	host.SetDelegationEnabled(true)
+	check(visible)
+	enabled = false
+	host.SetDelegationEnabled(false)
+	check(visible)
+	row["deviceLink"] = false
+	check("[]")
+	row["deviceLink"], row["connected"] = true, false
+	check("[]")
 }

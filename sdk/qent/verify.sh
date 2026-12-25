@@ -2,7 +2,7 @@
 # Run from any directory with the repository's pinned JS tooling installed.
 set -euo pipefail
 cd "$(dirname "$0")"
-export GOWORK=off TS_DISABLE_PORTMAPPER=1 WRANGLER_SEND_METRICS=false
+export GOWORK=off WRANGLER_SEND_METRICS=false
 : "${QENT_CHROME:?Set QENT_CHROME to a local Chrome or Chromium executable}"
 go vet ./...
 go test -count=1 -timeout=120s ./...

@@ -24,18 +24,15 @@ import (
 type Enrollment struct {
 	Region string `json:"region,omitempty"`
 	packet.Endpoint
-	Namespace string `json:"namespace"`
-	Issuer    string `json:"issuer,omitempty"`
-	Grant     string `json:"grant,omitempty"`
-	Host      string `json:"host"`
-	Device    string `json:"device"`
-	Role      string `json:"role"`
-	Key       string `json:"key"`
+	Namespace  string `json:"namespace"`
+	ControlURL string `json:"controlUrl,omitempty"`
+	Host       string `json:"host"`
+	Device     string `json:"device"`
+	Role       string `json:"role"`
+	Key        string `json:"key"`
 }
 type Routes struct {
 	Alternates []*Enrollment `json:"alternates,omitempty"`
-	Grant      string        `json:"grant"`
-	Expires    int64         `json:"expires,omitempty"`
 	Node       *Enrollment   `json:"node,omitempty"`
 }
 
@@ -44,8 +41,8 @@ func signingMAC(key []byte, parts ...string) []byte {
 	m.Write([]byte(strings.Join(parts, ".")))
 	return m.Sum(nil)
 }
-func memberKey(secret []byte, namespace, issuer, host, device, role string) []byte {
-	return signingMAC(secret, "reign-member-v1", namespace, issuer, host, device, role)
+func memberKey(secret []byte, namespace, controlURL, host, device, role string) []byte {
+	return signingMAC(secret, "reign-member-v1", namespace, controlURL, host, device, role)
 }
 
 var regionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{0,32}$`)
@@ -117,23 +114,19 @@ func (s *Server) Enroll(namespace, host, device, role, authority string, key ed2
 	return result
 }
 
-// Hosts maintain assigned managed registrations even when no controller is online.
-func (r *Routes) HostRefreshAfter(now time.Time) time.Duration {
-	if len(r.Nodes()) == 0 || r.Expires == 0 {
-		return 6 * time.Hour
-	}
-	return max(5*time.Second, time.Unix(r.Expires, 0).Sub(now)-time.Minute)
+// Hosts refresh route plans periodically to discover updated relay assignments.
+func (r *Routes) HostRefreshAfter(_ time.Time) time.Duration {
+	return 6 * time.Hour
 }
 
 type RouteCredentials struct {
 	atomic.Pointer[Routes]
-	consumers atomic.Int32
 	Initial   chan *Routes
 	published atomic.Bool
 }
 
 // Push updates live node consumers immediately. Only the first plan may
-// schedule new candidates; a lease refresh cannot reopen a settled race.
+// schedule new candidates; a later update cannot reopen a settled race.
 func (s *RouteCredentials) Push(plan *Routes) {
 	if plan == nil || s == nil {
 		return
@@ -168,17 +161,11 @@ func (s *RouteCredentials) Bootstrap(ctx context.Context, fetch func(context.Con
 	return &r
 }
 
-// After the initial race only live managed node links consume new tickets.
-func (s *RouteCredentials) NeedsRenewal(now time.Time) bool {
-	r := s.Load()
-	return s.consumers.Load() > 0 && r != nil && r.Expires > 0 && r.Expires <= now.Add(90*time.Second).Unix()
-}
-
 func (e *Enrollment) SameNode(other *Enrollment) bool {
 	if e == nil || other == nil {
 		return e == other
 	}
-	return e.Endpoint == other.Endpoint && e.Namespace == other.Namespace && e.Issuer == other.Issuer && e.Key == other.Key && e.Role == other.Role && e.Host == other.Host && e.Device == other.Device
+	return e.Endpoint == other.Endpoint && e.Namespace == other.Namespace && e.ControlURL == other.ControlURL && e.Key == other.Key && e.Role == other.Role && e.Host == other.Host && e.Device == other.Device
 }
 
 // Nodes returns a bounded candidate set with one membership per node identity.
@@ -215,8 +202,6 @@ func (r *Routes) DiagnosticNodes(registered func(*Enrollment) bool) []map[string
 		state := "assigned"
 		if registered != nil && registered(n) {
 			state = "registered"
-		} else if r.Expires > 0 && r.Expires <= time.Now().Unix() {
-			state = "expired"
 		}
 		out = append(out, map[string]any{"udp": udp, "tcp": tcp, "wss": wss, "state": state, "region": n.Region})
 	}
@@ -237,39 +222,6 @@ func (s *RouteCredentials) Current(e *Enrollment) *Enrollment {
 		}
 	}
 	return e
-}
-func (s *RouteCredentials) Renew(ctx context.Context, l *packet.Link, e *Enrollment) {
-	if s == nil || e == nil || e.Issuer == "" {
-		return
-	}
-	s.consumers.Add(1)
-	go func() {
-		defer s.consumers.Add(-1)
-		tick := time.NewTicker(10 * time.Second)
-		defer tick.Stop()
-		last := e.Grant
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-l.Done():
-				return
-			case <-tick.C:
-			}
-			n := s.Load().member(e)
-			if n == nil {
-				l.Close()
-				return
-			}
-			if next := n.Grant; next != last {
-				if err := l.Send(ctx, packet.GrantLane, []byte(next)); err != nil {
-					l.Close()
-					return
-				}
-				last = next
-			}
-		}
-	}()
 }
 
 func relayWeight(host, pin string) uint32 {

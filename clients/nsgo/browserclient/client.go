@@ -41,7 +41,6 @@ type Pairing struct {
 }
 type frame struct {
 	RoutePlan  *relay.Routes `json:"routePlan,omitempty"`
-	IdleSignal bool          `json:"idleSignal,omitempty"`
 	Protocol   int           `json:"protocol"`
 	Probe      bool          `json:"probe,omitempty"`
 	AllowRelay bool          `json:"allowRelay"`
@@ -182,7 +181,7 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 		}()
 	}
 	go c.readLoop()
-	go c.keepAlive(welcome.IdleSignal)
+	go c.keepAlive()
 	if p.RelayOnly && c.dataWS.Load() == nil {
 		c.Close()
 		return nil, errors.New(l.BcNoRelayPermission())
@@ -493,11 +492,9 @@ func (c *Client) watchPaths() {
 	}
 }
 
-func (c *Client) keepAlive(idleSignal bool) {
+func (c *Client) keepAlive() {
 	tick := time.NewTicker(25 * time.Second)
 	defer tick.Stop()
-	pulses := 0
-	lastRenew := time.Now()
 	lastTick := time.Now()
 	for {
 		select {
@@ -519,11 +516,6 @@ func (c *Client) keepAlive(idleSignal bool) {
 			confirmed, err := pingSocket(ctx, c.ws)
 			if confirmed {
 				c.heartbeat.Store(time.Now().UnixNano())
-			}
-			pulses++
-			if err == nil && pulses%3 == 0 && (!idleSignal || time.Since(lastRenew) >= 6*time.Hour) {
-				lastRenew = time.Now()
-				err = c.ws.Write(ctx, websocket.MessageText, []byte(`{"kind":"renew"}`))
 			}
 			stop()
 			if err != nil {
@@ -600,10 +592,6 @@ func (c *Client) readLoop() {
 	}
 }
 func (c *Client) handleFrame(f frame) {
-	if f.Kind == "lease" && c.node == nil {
-		c.p.credentials.Push(f.RoutePlan)
-		return
-	}
 	c.mu.Lock()
 	crypto := c.crypto
 	c.mu.Unlock()

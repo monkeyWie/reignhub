@@ -94,7 +94,7 @@ func (w *wire) startTCP() {
 	if len(w.opts.TCPSTUN) == 0 {
 		w.progress("tcp-config", "tcp", "未配置 TCP 公网探测节点", "仍尝试局域网与 IPv6 TCP 直连", "info")
 	}
-	qtcp.Provider{STUN: w.opts.TCPSTUN}.Start(a)
+	qtcp.Provider{STUN: w.opts.TCPSTUN, Mapper: w.portMapper()}.Start(a)
 }
 func (w *wire) tcpSignal(raw []byte) {
 	if w.opts.RelayOnly || w.opts.DisableTCP {

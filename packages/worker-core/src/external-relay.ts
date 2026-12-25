@@ -183,11 +183,10 @@ export function assignedRelays(
 export async function enrollNodes(
   env: CoreEnv,
   namespace: string,
-  issuer: string,
+  controlUrl: string,
   host: string,
   device: string,
   role: string,
-  grant: string,
   maxNodes = 3,
   preferred = "",
 ) {
@@ -205,15 +204,16 @@ export async function enrollNodes(
         "HMAC",
         key,
         new TextEncoder().encode(
-          ["reign-member-v1", namespace, issuer, host, device, role].join("."),
+          ["reign-member-v1", namespace, controlUrl, host, device, role].join(
+            ".",
+          ),
         ),
       );
       return {
         ...node.endpoint,
         region: node.region || undefined,
         namespace,
-        issuer: issuer || undefined,
-        grant: issuer ? grant : undefined,
+        controlUrl: controlUrl || undefined,
         host,
         device,
         role,

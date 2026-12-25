@@ -2,6 +2,7 @@
 package packet
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
@@ -18,8 +19,6 @@ import (
 	"sync"
 	"time"
 )
-
-const GrantLane byte = 2
 
 const ALPN = "qent-packet/1"
 
@@ -88,6 +87,7 @@ func PinnedClientTLS(pin, protocol string) *tls.Config {
 type stream interface {
 	io.ReadWriter
 	SetDeadline(time.Time) error
+	SetReadDeadline(time.Time) error
 	SetWriteDeadline(time.Time) error
 }
 type Link struct {
@@ -95,16 +95,27 @@ type Link struct {
 	LocalAddress, PeerAddress string
 	done                      chan struct{}
 	lanes                     []stream
+	readers                   []*bufio.Reader
 	mu                        [2]sync.Mutex
 	once                      sync.Once
 	close                     func()
+}
+
+var framePool = sync.Pool{New: func() any {
+	b := make([]byte, 3+32768)
+	return &b
+}}
+
+func (l *Link) addLane(s stream) {
+	l.lanes = append(l.lanes, s)
+	l.readers = append(l.readers, bufio.NewReaderSize(s, 32*1024))
 }
 
 func (l *Link) Done() <-chan struct{} { return l.done }
 func (l *Link) Close()                { l.once.Do(func() { l.close(); close(l.done) }) }
 
 func (l *Link) Send(ctx context.Context, lane byte, body []byte) error {
-	if lane > GrantLane || len(body) == 0 || len(body) > 32768 {
+	if lane > 1 || len(body) == 0 || len(body) > 32768 {
 		return errors.New("invalid native record")
 	}
 	idx := int(lane) % len(l.lanes)
@@ -119,26 +130,31 @@ func (l *Link) Send(ctx context.Context, lane byte, body []byte) error {
 	}
 	s := l.lanes[idx]
 	_ = s.SetWriteDeadline(deadline)
-	frame := make([]byte, 3+len(body))
+	bufPtr := framePool.Get().(*[]byte)
+	frame := (*bufPtr)[:3+len(body)]
 	frame[0] = lane
 	binary.BigEndian.PutUint16(frame[1:], uint16(len(body)))
 	copy(frame[3:], body)
 	_, err := s.Write(frame)
+	framePool.Put(bufPtr)
 	return err
 }
-func (l *Link) read(idx int) (byte, []byte, error) {
+func (l *Link) read(idx int, idle time.Duration) (byte, []byte, error) {
 	var header [3]byte
-	s := l.lanes[idx]
-	if _, err := io.ReadFull(s, header[:]); err != nil {
+	if idle > 0 {
+		_ = l.lanes[idx].SetReadDeadline(time.Now().Add(idle))
+	}
+	r := l.readers[idx]
+	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return 0, nil, err
 	}
 	size := int(binary.BigEndian.Uint16(header[1:]))
 	lane := header[0]
-	if size == 0 || size > 32768 || lane > GrantLane || int(lane)%len(l.lanes) != idx {
+	if size == 0 || size > 32768 || lane > 1 || int(lane)%len(l.lanes) != idx {
 		return 0, nil, errors.New("invalid native record")
 	}
 	body := make([]byte, size)
-	_, err := io.ReadFull(s, body)
+	_, err := io.ReadFull(r, body)
 	return lane, body, err
 }
 
@@ -147,19 +163,24 @@ func (l *Link) Setup(ctx context.Context) ([]byte, error) {
 	d, _ := ctx.Deadline()
 	_ = l.lanes[0].SetDeadline(d)
 	defer l.lanes[0].SetDeadline(time.Time{})
-	lane, b, err := l.read(0)
+	lane, b, err := l.read(0, 0)
 	if lane != 0 {
 		return nil, errors.New("invalid setup lane")
 	}
 	return b, err
 }
 func (l *Link) Receive(fn func(byte, []byte) error) {
+	l.ReceiveIdle(0, fn)
+}
+
+// ReceiveIdle reads frames until an error occurs or no frame arrives within idle.
+func (l *Link) ReceiveIdle(idle time.Duration, fn func(byte, []byte) error) {
 	var workers sync.WaitGroup
 	for idx := range l.lanes {
 		workers.Go(func() {
 			defer l.Close()
 			for {
-				lane, b, err := l.read(idx)
+				lane, b, err := l.read(idx, idle)
 				if err != nil || fn(lane, b) != nil {
 					return
 				}
@@ -169,5 +190,7 @@ func (l *Link) Receive(fn func(byte, []byte) error) {
 	workers.Wait()
 }
 func TCPLink(c net.Conn) *Link {
-	return &Link{done: make(chan struct{}), Network: "TCP", LocalAddress: c.LocalAddr().String(), PeerAddress: c.RemoteAddr().String(), lanes: []stream{c}, close: func() { _ = c.Close() }}
+	l := &Link{done: make(chan struct{}), Network: "TCP", LocalAddress: c.LocalAddr().String(), PeerAddress: c.RemoteAddr().String(), close: func() { _ = c.Close() }}
+	l.addLane(c)
+	return l
 }

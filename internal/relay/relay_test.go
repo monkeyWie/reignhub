@@ -79,10 +79,9 @@ func TestLateReplyToClosedControllerDoesNotDisconnectHost(t *testing.T) {
 	}
 }
 
-func TestHostReplacementCannotRemoveNewRoomAndRenewAcknowledgesController(t *testing.T) {
+func TestHostReplacementCannotRemoveNewRoomAndBindsRelay(t *testing.T) {
 	s := New("token")
 	defer s.Close()
-	s.Grant = func(_, _, _ string) string { return "signed-test-lease" }
 	server := httptest.NewServer(s)
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -113,21 +112,13 @@ func TestHostReplacementCannotRemoveNewRoomAndRenewAcknowledgesController(t *tes
 	if !s.Online(host) {
 		t.Fatal("old socket cleanup removed replacement room")
 	}
-	client, cw := dial("client")
-	if err := client.Write(ctx, websocket.MessageText, []byte(`{"kind":"renew"}`)); err != nil {
+	client, _ := dial("client")
+	raw, _ := json.Marshal(Frame{Kind: "hello", Body: []byte("ready")})
+	if err := client.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err := client.Read(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var lease Frame
-	_ = json.Unmarshal(raw, &lease)
-	if lease.Kind != "lease" || lease.Peer != cw.Peer || lease.Grant != "signed-test-lease" {
-		t.Fatal(lease)
-	}
-	if _, _, err = replacement.Read(ctx); err != nil {
-		t.Fatal("new host lost its controller lease", err)
+	if _, _, err := replacement.Read(ctx); err != nil {
+		t.Fatal("new host lost its controller signal", err)
 	}
 	// Relay attachment must bind the exact live signal peer, even for the host.
 	data, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v1/relay?id="+host+"&role=host&peer="+welcome.Peer, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer token"}}})

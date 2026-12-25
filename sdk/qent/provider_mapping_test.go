@@ -11,6 +11,7 @@ import (
 
 	q "github.com/monkeyWie/qent"
 	"github.com/monkeyWie/qent/provider"
+	"github.com/monkeyWie/qent/transport/quic"
 	"github.com/monkeyWie/qent/transport/tcp"
 	"github.com/monkeyWie/qent/traversal"
 )
@@ -38,10 +39,13 @@ func (l mockLease) Endpoint() netip.AddrPort {
 func (l mockLease) Renew(context.Context) error { return nil }
 func (l mockLease) Close() error                { l.m.closes.Add(1); return nil }
 func TestMappedDirect(t *testing.T) {
-	for _, proto := range []string{"tcp"} {
+	for _, proto := range []string{"tcp", "udp"} {
 		t.Run(proto, func(t *testing.T) {
 			m := &countingMapper{want: proto, t: t}
 			var p provider.Transport = tcp.Provider{Mapper: m}
+			if proto == "udp" {
+				p = quic.Provider{Mapper: m}
+			}
 			run(t, q.Config{Server: control(t), Mode: q.DirectOnly, Providers: []provider.Transport{p}})
 			deadline := time.Now().Add(3 * time.Second)
 			for m.closes.Load() != 2 && time.Now().Before(deadline) {

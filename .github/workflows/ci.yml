@@ -33,7 +33,7 @@ jobs:
       - name: Validate build helpers
         run: |
           python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
-          python3 -m py_compile scripts/platform/package-server.py scripts/build-android-host.py
+          python3 -m py_compile scripts/platform/package-server.py scripts/build-android-host.py scripts/build-windows-installer.py
           sh -n scripts/build.sh scripts/go-toolexec.sh scripts/platform/install-server.sh
 
   test:
@@ -123,9 +123,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: desktop
+          - name: linux
             os: ubuntu-24.04
-            targets: linux_x64,linux_arm64,windows_x64,windows_arm64
+            targets: linux_x64,linux_arm64
+          - name: windows
+            os: windows-latest
+            targets: windows_x64,windows_arm64
           - name: apple
             os: macos-15-intel
             targets: macos_arm64,macos_x64,ios,ios_simulator
@@ -147,14 +150,28 @@ jobs:
             clients/nsgo/go.sum
             sdk/qent/go.sum
             scripts/build.sh
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.12"
+      - name: Ensure Inno Setup 6 is available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
       - name: Build native clients
+        shell: bash
         run: ./scripts/build.sh "$TARGETS" -version "$VERSION" -build-number "$BUILD_NUMBER"
       - name: Package public assets and checksums
+        shell: bash
         run: |
           python3 scripts/ci/release.py collect --source dist \
             --targets "$TARGETS" --version "$VERSION" --output dist/release
       - name: Validate native installer payloads
-        run: python3 scripts/ci/smoke-installers.py --directory dist/release --version "$VERSION" --targets "$TARGETS"
+        shell: bash
+        run: python3 scripts/ci/smoke-installers.py --directory dist/release --source dist --version "$VERSION" --targets "$TARGETS"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: clients-${{ matrix.name }}
@@ -210,6 +227,13 @@ jobs:
         run: |
           if [ "$REIGNHUB_ANDROID_STABLE_SIGNING" != "1" ]; then
             echo 'Configure ANDROID_SIGNING_PEM_BASE64 before publishing an installable release.'
+            exit 1
+          fi
+      - name: Keep desktop host packages out of mobile builds
+        working-directory: clients/nsgo
+        run: |
+          GOOS=android GOARCH=arm64 go list -deps . > "$RUNNER_TEMP/android-deps"
+          if grep -E '^(github[.]com/monkeyWie/reignhub/internal/(app|agents|codex|codexipc|agentcli|host|config|syncstate|events|system)|github[.]com/coder/acp-go-sdk)(/|$)' "$RUNNER_TEMP/android-deps"; then
             exit 1
           fi
       - name: Build APK including native QR host

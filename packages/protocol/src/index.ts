@@ -64,25 +64,9 @@ export interface Decision {
   quotaKey: string;
   revision: string;
 }
-export interface Grant {
-  aud: "reign-connect-v1";
-  namespace: string;
-  hostId: string;
-  deviceId: string;
-  role: Role;
-  scopes: string[];
-  products: string[] | null;
-  iat: number;
-  exp: number;
-  jti: string;
-  relayControlUrl?: string;
-}
 export interface Frame {
   channel?: import("../../../sdk/qent/worker/packet").DirectChannel;
-  idleSignal?: boolean;
   routePlan?: {
-    grant: string;
-    expires?: number;
     node?: unknown;
     alternates?: unknown[];
   };
@@ -91,7 +75,6 @@ export interface Frame {
   device?: string;
   kind: string;
   body?: string;
-  grant?: string;
   allowRelay?: boolean;
   protocol?: number;
   error?: string;
@@ -104,7 +87,6 @@ export interface ServiceConfig {
   publicStun: string[];
   selfStun: string[];
   tcpStun: string[];
-  grantPublicKey: string;
   serviceId: string;
 }
 export interface AgentUsageRequest {

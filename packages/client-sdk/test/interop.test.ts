@@ -72,7 +72,6 @@ test("browser SDK and Go host share handshake, AEAD, fragmentation, conditional 
       deployment: "self-hosted",
       accountRequired: false,
       loginProviders: [],
-      grantPublicKey: "",
       serviceId: "",
     } satisfies ServiceConfig;
     const steps: { id: string; message: string; detail?: string }[] = [];

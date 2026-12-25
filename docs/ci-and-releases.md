@@ -67,4 +67,4 @@ git push origin v0.1.0
 
 可选地为实际部署的 Worker 设置 `GITHUB_RELEASE_TOKEN` secret，提高 GitHub API 配额；公开仓库读取无需 token。token 仅在 Worker 使用，不进入浏览器或响应。下载目录仅在官网部署中启用，开源自部署不包含官网路由或下载缓存运行代码。
 
-桌面安装包使用 NSGo 的 `build.installers: true` 生成。CI 挂载 DMG 验证应用和签名，并使用对应 NSGo 版本的安装包读取器验证 Windows 安装程序、内置应用和卸载程序的架构。Linux 检查覆盖 DEB 架构、GTK 依赖、桌面入口、Arch 包和 AppImage 标识。缺失任何安装包都会阻止发布。
+macOS（`.dmg`）和 Linux（`.deb`、`.pkg.tar.gz`、`.AppImage`）安装包由 NSGo `build.installers: true` 生成；Windows（`-setup.exe`）在 `nsgo.yaml` 中配置 `skip_installers: [windows]`，统一由 `scripts/build-windows-installer.py` 调用 Inno Setup 6（LZMA2 固实压缩、支持中英文向导、Restart Manager 优雅关停与 `agent uninstall-skill` 卸载钩子）打包。CI 会挂载 DMG 验证应用和签名，在 Windows runner 上校验 Inno Setup 安装包与目标架构并执行 x64 真实静默安装/卸载冒烟检查，同时验证 Linux DEB 架构、GTK 依赖、桌面入口、Arch 包和 AppImage 标识。缺失任何安装包都会阻止发布。

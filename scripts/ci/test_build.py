@@ -60,13 +60,19 @@ if call['tool'] == 'go':
         index = len(call['args']) - 1 - call['args'][::-1].index('-output')
         return Path(call['args'][index + 1])
 
-    def test_default_build_uses_root_artifacts_and_android_host(self):
+    def test_default_build_uses_root_artifacts_and_post_packagers(self):
+        stale = self.repo / 'clients/nsgo/.nsgo/notices-deadbeef.go'
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text('// stale generated notices')
         calls = self.run_build([])
-        self.assertEqual([call['tool'] for call in calls], ['go', 'node', 'python3'])
+        self.assertFalse(stale.exists(), 'stale .nsgo/notices-*.go must be cleaned before build')
+        self.assertEqual([call['tool'] for call in calls], ['go', 'node', 'python3', 'python3'])
         self.assertEqual(self.output(calls[0]), self.repo / 'dist')
         self.check_sqlite(calls[1], self.repo / 'dist')
         self.assertEqual(Path(calls[2]['args'][-1]), self.repo / 'dist')
         self.assertEqual(Path(calls[2]['args'][0]), self.repo / 'scripts/build-android-host.py')
+        self.assertEqual(Path(calls[3]['args'][0]), self.repo / 'scripts/build-windows-installer.py')
+        self.assertEqual(Path(calls[3]['args'][-1]), self.repo / 'dist')
 
     def check_sqlite(self, call, output):
         self.assertEqual(call['tool'], 'node')
@@ -103,6 +109,18 @@ if call['tool'] == 'go':
         self.assertEqual(len(calls), 2)
         self.check_sqlite(calls[1], destination)
         self.assertEqual(self.output(calls[0]), destination)
+
+    def test_windows_inno_packaging_and_installers_flag(self):
+        calls = self.run_build(['windows_x64,windows_arm64', '-version', '1.2.3-rc.1', '-build-number', '9'])
+        self.assertEqual([call['tool'] for call in calls], ['go', 'python3'])
+        self.assertEqual(Path(calls[1]['args'][0]), self.repo / 'scripts/build-windows-installer.py')
+        self.assertIn('windows_x64,windows_arm64', calls[1]['args'])
+        self.assertEqual(calls[1]['version'], '1.2.3-rc.1')
+        self.assertEqual(calls[1]['number'], '9')
+
+        self.log.unlink(missing_ok=True)
+        calls = self.run_build(['windows_x64', '-installers=false'])
+        self.assertEqual([call['tool'] for call in calls], ['go'])
 
 
 if __name__ == '__main__':

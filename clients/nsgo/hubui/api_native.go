@@ -35,7 +35,7 @@ func platformAPI(cx *core.Scope) API {
 	}
 	return &nativeAPI{dir: dir, uiPath: uiPath}
 }
-func (*nativeAPI) CanHost() bool               { return runtime.GOOS != "ios" && runtime.GOOS != "android" }
+func (*nativeAPI) CanHost() bool               { return bridge.CanHost() }
 func (*nativeAPI) Close()                      { bridge.Shutdown() }
 func (*nativeAPI) PrepareDelegationQuit() bool { return bridge.PrepareDelegationQuit() }
 func (n *nativeAPI) Call(ctx context.Context, method string, params Object, target string, request Object) (any, error) {

@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/monkeyWie/reignhub/pkg/access"
 	"math/big"
 	"net"
 	"net/http"
@@ -75,7 +74,6 @@ type Server struct {
 	rates          map[string]bucket
 	nextCleanup    int64
 	relay          *relay.Server
-	signer         ed25519.PrivateKey
 	nativeKey      ed25519.PrivateKey
 	ServiceID      string
 	Network        connectivity.Policy
@@ -137,18 +135,9 @@ func NewWithDB(db *gorm.DB, origins []string) (*Server, error) {
 		return nil, err
 	}
 	s.nativeKey = relayTLSKey(seed)
-	private := ed25519.NewKeyFromSeed(seed)
-	s.signer = private
-	public := private.Public().(ed25519.PublicKey)
 	s.Network.ServiceID = s.ServiceID
-	s.Network.GrantPublicKey = base64.RawURLEncoding.EncodeToString(public)
 	s.Network.Deployment = "self-hosted"
 	s.relay.Plan = s.routePlan
-	s.relay.Grant = func(host, client, role string) string {
-		now := time.Now().Unix()
-		ticket, _ := access.Sign(private, access.Grant{Audience: access.Audience, Namespace: s.ServiceID, HostID: host, DeviceID: client, Role: role, Scopes: []string{"connect", "relay"}, IssuedAt: now, ExpiresAt: now + 180, ID: relay.ID()})
-		return ticket
-	}
 	s.relay.AuthorizeContext = func(ctx context.Context, token, host, role string) (string, bool) {
 		id := s.identity(token)
 		if id == "" {
@@ -558,13 +547,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Authenticate resolves a device credential without exposing its stored token hash.
+// routePlan returns assigned native relay enrollments for an authenticated role.
 func (s *Server) routePlan(host, device, role, authority string) *relay.Routes {
-	ticket, err := access.Sign(s.signer, access.Grant{Audience: access.Audience, Namespace: s.ServiceID, HostID: host, DeviceID: device, Role: role, Scopes: []string{"connect", "offline"}, IssuedAt: time.Now().Unix(), ID: relay.ID()})
-	if err != nil {
-		return nil
-	}
-	plan := &relay.Routes{Grant: ticket}
+	plan := &relay.Routes{}
 	if nodes := s.relay.Enroll(s.ServiceID, host, device, role, authority, s.nativeKey); len(nodes) > 0 {
 		plan.Node, plan.Alternates = nodes[0], nodes[1:]
 	}

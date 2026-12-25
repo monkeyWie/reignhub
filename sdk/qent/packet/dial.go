@@ -6,13 +6,25 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"github.com/quic-go/quic-go"
 	"io"
+	"net"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 func QUICConfig() *quic.Config {
-	return &quic.Config{MaxIncomingStreams: 2, MaxIncomingUniStreams: -1, KeepAlivePeriod: 15 * time.Second, MaxIdleTimeout: 45 * time.Second, DisablePathMTUDiscovery: true}
+	return &quic.Config{
+		MaxIncomingStreams:             2,
+		MaxIncomingUniStreams:          -1,
+		KeepAlivePeriod:                15 * time.Second,
+		MaxIdleTimeout:                 45 * time.Second,
+		InitialStreamReceiveWindow:     2 << 20,
+		MaxStreamReceiveWindow:         8 << 20,
+		InitialConnectionReceiveWindow: 4 << 20,
+		MaxConnectionReceiveWindow:     16 << 20,
+		DisablePathMTUDiscovery:        true,
+	}
 }
 func QUICLink(ctx context.Context, c *quic.Conn, accept bool) (*Link, error) {
 	l := &Link{done: make(chan struct{}), Network: "QUIC", LocalAddress: c.LocalAddr().String(), PeerAddress: c.RemoteAddr().String(), close: func() { _ = c.CloseWithError(0, "") }}
@@ -44,7 +56,7 @@ func QUICLink(ctx context.Context, c *quic.Conn, accept bool) (*Link, error) {
 			return nil, err
 		}
 		_ = s.SetDeadline(time.Time{})
-		l.lanes = append(l.lanes, s)
+		l.addLane(s)
 	}
 	return l, nil
 }
@@ -65,7 +77,7 @@ func Dial(ctx context.Context, endpoint Endpoint, network string) (*Link, error)
 		}
 		return QUICLink(ctx, c, false)
 	}
-	d := tls.Dialer{Config: cfg}
+	d := tls.Dialer{NetDialer: &net.Dialer{KeepAlive: 15 * time.Second}, Config: cfg}
 	c, err := d.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err

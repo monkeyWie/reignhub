@@ -170,7 +170,7 @@ func (h *Hub) List() ([]map[string]any, error) {
 				return c.Metrics()
 			}
 			return nil
-		}(), "relayNodes": s.Routes.DiagnosticNodes(nil), "independentRoutes": s.Routes.Grant != "" && (s.Routes.Node != nil || !s.RelayOnly && (len(s.Direct) > 0 || h.hints(s.ID, s.Key).Has(context.Background()))), "accountLinked": s.AccountBinding != "", "hasConnected": s.HasConnected, "reconnectDisabled": s.ReconnectDisabled, "autoReconnect": s.HasConnected && !s.ReconnectDisabled && s.Key != "" && (s.Expires == 0 || s.Expires > time.Now().Unix())})
+		}(), "relayNodes": s.Routes.DiagnosticNodes(nil), "independentRoutes": len(s.Routes.Nodes()) > 0 || !s.RelayOnly && (len(s.Direct) > 0 || h.hints(s.ID, s.Key).Has(context.Background())), "accountLinked": s.AccountBinding != "", "hasConnected": s.HasConnected, "reconnectDisabled": s.ReconnectDisabled, "autoReconnect": s.HasConnected && !s.ReconnectDisabled && s.Key != "" && (s.Expires == 0 || s.Expires > time.Now().Unix())})
 	}
 	return r, nil
 }

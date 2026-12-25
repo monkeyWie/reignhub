@@ -1,12 +1,9 @@
 package relay
 
 import (
-	"crypto/ed25519"
 	"testing"
-	"time"
 
 	"github.com/monkeyWie/qent/packet"
-	"github.com/monkeyWie/reignhub/pkg/access"
 )
 
 func TestRelayTransportAddresses(t *testing.T) {
@@ -50,37 +47,4 @@ func TestRelayTransportAddresses(t *testing.T) {
 			t.Errorf("accepted invalid relay addresses %v", entries)
 		}
 	}
-}
-
-func TestOperatorLeaseChecksDeviceRoleAndExpiry(t *testing.T) {
-	pub, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	n := nodeLease{key: pub, namespace: ID(), host: ID(), device: ID(), role: "client", close: func() {}}
-	defer n.stop()
-	g := access.Grant{Namespace: n.namespace, HostID: n.host, DeviceID: n.device, Role: n.role, ID: ID(), Audience: access.Audience, IssuedAt: now.Unix(), ExpiresAt: now.Unix() + 180, Scopes: []string{"connect", "offline", "relay"}}
-	check := func(grant access.Grant, valid bool) {
-		t.Helper()
-		ticket, err := access.Sign(key, grant)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if (n.renew(ticket) == nil) != valid {
-			t.Fatal("incorrect lease admission", grant.Role, grant.Scopes)
-		}
-	}
-	check(g, true)
-	g.Role = "host"
-	check(g, false)
-	g.Role = n.role
-	g.ExpiresAt = 0
-	check(g, false)
-	g.ExpiresAt = now.Unix() + 180
-	g.DeviceID = ID()
-	check(g, false)
-	g.DeviceID = n.device
-	g.Scopes = []string{"connect", "offline"}
-	check(g, false)
 }
