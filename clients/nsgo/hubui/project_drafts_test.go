@@ -281,17 +281,26 @@ func TestProjectFirstMessageKeepsRouteThroughNavigation(t *testing.T) {
 }
 
 func TestUnknownProjectCreationStaysBlockedAfterReopen(t *testing.T) {
+	testUnconfirmedDraft(t, 1100, core.Environment{Locale: "zh-CN", OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+}
+
+func TestUnknownProjectCreationOnPhone(t *testing.T) {
+	testUnconfirmedDraft(t, 360, core.Environment{Locale: "zh-CN", OS: core.OSAndroid, Idiom: core.IdiomPhone, Dark: true})
+}
+
+func testUnconfirmedDraft(t *testing.T, width core.Points, env core.Environment) {
 	f := &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 3)}
 	var s *State
 	var previous Object
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
+		s.setAppearance(choose(env.Dark, "dark", "light"))
 		s.api = f
 		previous = s.selected
 		return s.workspaceView(cx)
-	}, nsgotest.Size(1024, 800), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	}, nsgotest.Size(width, 800), nsgotest.Environment(env))
 	app.Post(func() {
-		s.selectSession(s.newProjectDraft(projectLocation{Target: "remote", Provider: "pi", Path: "/fixture/project"}))
+		s.selectSession(s.newProjectDraft(projectLocation{Target: "remote", Provider: "pi", Path: "/fixture/project", Title: "Workspace"}))
 	})
 	app.WaitUntil(time.Second, func() bool { return s.projectDraft(s.selected) != nil && s.canSubmitMessage() })
 	app.Type("id:chat-input", "keep after disconnect")
@@ -299,18 +308,247 @@ func TestUnknownProjectCreationStaysBlockedAfterReopen(t *testing.T) {
 	app.Press("id:send-message")
 	app.WaitUntil(time.Second, func() bool { return len(f.writes) == 1 })
 	w := <-f.writes
+	if app.Exists("id:draft-creation-status") {
+		t.Fatal("in-flight creation was reported as unconfirmed")
+	}
 	w.result <- context.DeadlineExceeded
-	app.WaitFor("id:error-banner", time.Second)
+	app.WaitFor("id:draft-creation-status", time.Second)
+	app.Settle()
+	status := globalBounds(app.Find("id:draft-creation-status"))
+	heading := globalBounds(app.Find("id:start-heading"))
+	card := globalBounds(app.Find("id:composer-card"))
+	if app.Exists("id:error-banner") || status.Origin.Y < heading.Origin.Y+heading.Size.Height || status.Origin.Y+status.Size.Height > card.Origin.Y || status.Origin.X < 0 || status.Origin.X+status.Size.Width > width {
+		t.Fatalf("expected only inline feedback between heading and editor: %v %v %v", heading, status, card)
+	}
+	app.Screenshot(choose(width < 650, "unconfirmed-draft-phone", "unconfirmed-draft-desktop"))
+	row := s.selected
+	app.Post(func() { s.selectSession(previous) })
+	app.Settle()
+	if app.Exists("id:error-banner") || app.Exists("id:draft-creation-status") {
+		t.Fatal("draft feedback leaked into another conversation")
+	}
 	app.Post(func() {
-		row := s.selected
-		s.selectSession(previous)
 		s.loadProjectDrafts()
 		s.selectSession(row)
 		s.send("send")
 	})
+	app.WaitFor("id:draft-creation-status", time.Second)
 	app.Settle()
 	d := s.projectDraft(s.selected)
-	if d == nil || !d.Creating || s.canSend() || len(f.writes) != 0 || app.Find("id:chat-input").Text != "keep after disconnect" {
+	if d == nil || !d.Creating || s.canSend() || len(f.writes) != 0 || app.Exists("id:error-banner") || app.Find("id:chat-input").Text != "keep after disconnect" {
 		t.Fatal("lost unknown-create fence or draft on reopen")
+	}
+}
+
+func TestRejectedProjectCreationFeedbackStaysWithDraft(t *testing.T) {
+	f := &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 2)}
+	var s *State
+	var previous, draft Object
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.api = f
+		previous = s.selected
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1080, 800))
+	app.Post(func() {
+		draft = s.newProjectDraft(projectLocation{Target: "remote", Provider: "pi", Path: "/fixture/project"})
+		s.selectSession(draft)
+	})
+	app.WaitUntil(time.Second, func() bool { return s.projectDraft(s.selected) != nil && s.canSubmitMessage() })
+	app.Type("id:chat-input", "keep after rejection")
+	app.Press("id:send-message")
+	app.WaitUntil(time.Second, func() bool { return len(f.writes) == 1 })
+	(<-f.writes).result <- errors.New("project unavailable")
+	app.WaitFor("id:error-banner", time.Second)
+	if !s.errorAtComposer() || !s.canSend() || app.Exists("id:draft-creation-status") {
+		t.Fatal("definitive rejection must allow manual retry at the composer")
+	}
+	app.Post(func() { s.selectSession(previous) })
+	app.Settle()
+	if app.Exists("id:error-banner") {
+		t.Fatal("navigating away promoted a creation failure to a global error")
+	}
+	app.Post(func() { s.selectSession(draft) })
+	app.WaitUntil(time.Second, func() bool { return s.canSend() })
+	if app.Exists("id:error-banner") || app.Find("id:chat-input").Text != "keep after rejection" || len(f.writes) != 0 {
+		t.Fatal("reopening repeated the error, discarded the draft or retried creation")
+	}
+}
+
+type agyFirstPermissionAPI struct {
+	*projectCreationAPI
+	configureStarted chan struct{}
+	configureRelease chan error
+	configured       atomic.Bool
+	settingsReads    atomic.Int32
+	sends            atomic.Int32
+}
+
+func (f *agyFirstPermissionAPI) permissionControl(selected string) Object {
+	mode := "ask"
+	if selected == "reignhub:full-access" {
+		mode = "full"
+	}
+	return Object{
+		"id": "acp:mode", "kind": "permission", "label": "权限",
+		"selected": selected, "selectedPermission": mode,
+		"choices": []Object{
+			{"id": "default", "label": "请求批准", "permissionMode": "ask"},
+			{"id": "reignhub:full-access", "label": "完全访问", "permissionMode": "full", "fullAccess": true},
+		},
+	}
+}
+
+func (f *agyFirstPermissionAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.call" && str(r, "provider") == "antigravity" {
+		session := str(r, "session")
+		switch str(r, "method") {
+		case "models":
+			return []Object{{"id": "gemini-neon", "name": "Gemini Neon", "default": true}}, nil
+		case "composer.settings":
+			if session == "" {
+				return []Object{f.permissionControl("")}, nil
+			}
+			f.settingsReads.Add(1)
+			selected := "default"
+			if f.configured.Load() {
+				selected = "reignhub:full-access"
+			}
+			return []Object{f.permissionControl(selected)}, nil
+		case "composer.configure":
+			select {
+			case f.configureStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case err := <-f.configureRelease:
+				if err == nil {
+					f.configured.Store(true)
+				}
+				return nil, err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		case "send":
+			f.sends.Add(1)
+			return Object{"turn": Object{"id": "t1"}}, nil
+		}
+	}
+	return f.projectCreationAPI.Call(ctx, method, p, target, r)
+}
+
+func TestFirstMessagePreservesFullAccessPermissionWhileConfiguring(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width         core.Points
+		failConfigure bool
+	}{
+		{"phone-success-keeps-full-access", 390, false},
+		{"desktop-success-keeps-warning-color", 1024, false},
+		{"phone-failure-reverts-to-host", 390, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &agyFirstPermissionAPI{
+				projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 2)},
+				configureStarted:   make(chan struct{}, 1),
+				configureRelease:   make(chan error, 1),
+			}
+			var s *State
+			var warningColor core.Color
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN", Dark: true}
+			if tc.width < 650 {
+				env.OS, env.Idiom = core.OSAndroid, core.IdiomPhone
+			}
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
+				s = workspaceLayoutFixture(cx)
+				s.api = f
+				s.setAppearance("dark")
+				w := s.workspaces["remote"]
+				w.providers = append(w.providers, Object{
+					"id": "antigravity", "name": "Antigravity", "enabled": true, "state": "ready",
+					"capabilities": Object{"create": true, "send": true, "composerSettings": true},
+				})
+				s.workspaces["remote"] = w
+				warningColor = cx.Palette().Warning
+				return s.workspaceView(cx)
+			}, nsgotest.Size(tc.width, 844), nsgotest.Environment(env))
+
+			assertFullAccess := func(stage string) {
+				t.Helper()
+				const sel = "id:composer-setting-acp:mode"
+				if !app.Exists(sel) || !app.Exists("id:permission-glyph") {
+					t.Fatalf("%s: permission trigger disappeared", stage)
+				}
+				if got := app.Find(sel).Props.Label; got != "完全访问" {
+					t.Fatalf("%s: permission trigger reverted to %q", stage, got)
+				}
+				if tc.width >= 650 {
+					if got := app.Find(sel + " >> text:完全访问").TextStyle.Color; got != warningColor {
+						t.Fatalf("%s: desktop full-access label color=%v want=%v", stage, got, warningColor)
+					}
+				}
+			}
+
+			app.Post(func() {
+				s.selectSession(s.newProjectDraft(projectLocation{Target: "remote", Provider: "antigravity", Path: "/remote/reignhub"}))
+			})
+			app.WaitFor("id:chat-input", time.Second)
+			app.Type("id:chat-input", "检查权限图标是否会闪烁")
+			app.WaitFor("id:composer-setting-acp:mode", time.Second)
+			app.Post(func() {
+				d := s.projectDraft(s.selected)
+				d.PermissionControl, d.Permission = "acp:mode", "reignhub:full-access"
+				s.updateProjectEffort(d)
+				s.changed()
+			})
+			app.WaitUntil(time.Second, func() bool {
+				return app.Exists("id:composer-setting-acp:mode") && app.Find("id:composer-setting-acp:mode").Props.Label == "完全访问"
+			})
+			assertFullAccess("before-send")
+
+			app.Press("id:send-message")
+			app.WaitUntil(time.Second, func() bool { return len(f.writes) == 1 })
+			(<-f.writes).result <- nil
+
+			app.WaitUntil(time.Second, func() bool { return len(f.configureStarted) == 1 })
+			<-f.configureStarted
+			// Simulate a stream settings notice arriving while full-access relaunch is still in flight.
+			app.Post(func() {
+				s.composerControlsRevision++
+				s.changed()
+			})
+			app.Settle()
+
+			if f.settingsReads.Load() != 0 {
+				t.Fatalf("watchComposerControls polled unconfigured session %d times during first-settings", f.settingsReads.Load())
+			}
+			assertFullAccess("during-configure")
+			if got := s.loadSessionPermissions("remote", "antigravity", "created"); len(got) != 0 {
+				t.Fatal("persisted unconfirmed full-access permissions before host confirmation")
+			}
+
+			if tc.failConfigure {
+				f.configureRelease <- errors.New("full access launch failed")
+				app.WaitUntil(time.Second, func() bool {
+					return app.Exists("id:composer-setting-acp:mode") && app.Find("id:composer-setting-acp:mode").Props.Label == "请求批准"
+				})
+				if f.sends.Load() != 0 {
+					t.Fatal("failed permission setup still sent the first message")
+				}
+				return
+			}
+
+			f.configureRelease <- nil
+			app.WaitUntil(time.Second, func() bool { return f.sends.Load() == 1 })
+			app.Settle()
+			if tc.width < 650 {
+				app.Press("id:chat-input")
+				app.WaitFor("id:composer-setting-acp:mode", time.Second)
+			}
+			assertFullAccess("after-send")
+			if saved := s.loadSessionPermissions("remote", "antigravity", "created"); len(saved) == 0 || str(saved[0], "selected") != "reignhub:full-access" {
+				t.Fatalf("confirmed permission was not persisted: %+v", saved)
+			}
+		})
 	}
 }

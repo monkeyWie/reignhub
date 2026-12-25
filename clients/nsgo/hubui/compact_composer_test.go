@@ -185,13 +185,21 @@ func checkPhoneStartComposer(t *testing.T, project bool) {
 		t.Helper()
 		app.Settle()
 		box, input := bounds(card), bounds(field)
-		bottom := box.Origin.Y + box.Size.Height
+		cardBottom := box.Origin.Y + box.Size.Height
+		bottom := cardBottom
+		if project {
+			row := bounds("id:draft-destination")
+			if row.Origin.Y <= cardBottom || row.Origin.X != box.Origin.X || row.Size.Width != box.Size.Width {
+				t.Fatalf("destination row %v must sit below and align with card %v", row, box)
+			}
+			bottom = row.Origin.Y + row.Size.Height
+		}
 		window := state.cx.Env().Window()
 		inset := max(core.Insets(state.cx).Bottom, state.cx.Env().KeyboardHeight())
 		if gap := window.Height - inset - bottom; gap < 0 || gap > 22 || box.Size.Width < min(window.Width-30, startComposerWidth) {
 			t.Fatalf("bottom gap %v card %v", gap, box)
 		}
-		if input.Origin.Y < box.Origin.Y || input.Origin.Y+input.Size.Height > bottom || input.Origin.X < box.Origin.X || input.Origin.X+input.Size.Width > box.Origin.X+box.Size.Width {
+		if input.Origin.Y < box.Origin.Y || input.Origin.Y+input.Size.Height > cardBottom || input.Origin.X < box.Origin.X || input.Origin.X+input.Size.Width > box.Origin.X+box.Size.Width {
 			t.Fatalf("editor outside card %v %v", input, box)
 		}
 		if app.Exists("id:start-heading") {

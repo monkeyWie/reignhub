@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/nsgo-dev/nsgo/core"
@@ -34,7 +35,7 @@ func (n networkOverview) sideAddresses(side string, m locales.Messages, host boo
 	}
 	items := map[string]*entry{}
 	add := func(addr, protocol, kind, server string, current bool) {
-		addr = connectivity.CandidateEndpoint(addr)
+		addr = qroute.CandidateEndpoint(addr)
 		if addr == "" {
 			return
 		}

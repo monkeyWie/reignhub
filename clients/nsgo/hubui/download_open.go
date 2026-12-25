@@ -5,6 +5,7 @@ package hubui
 import (
 	"errors"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
@@ -16,7 +17,7 @@ func openSavedDownload(cx *core.Scope, file savedDownload, folder bool, done fun
 	}
 	cx.OpenFile(core.SharedFile{Path: file.path}, func(opened bool, err error) {
 		if err == nil && !opened {
-			err = errors.New("系统没有可打开此文件的应用")
+			err = errors.New(locales.For(cx).NoAppToOpenFile())
 		}
 		done(err)
 	})

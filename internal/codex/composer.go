@@ -105,6 +105,14 @@ func (p *Provider) rememberComposerSettingsLocked(id string, s codexSettings) {
 	p.composerSettings[id] = s
 }
 
+func (p *Provider) ProjectPermissions(ctx context.Context, _ string) ([]provider.ComposerControl, error) {
+	choices, err := p.permissionChoices(ctx)
+	if err != nil || len(choices) == 0 {
+		return nil, err
+	}
+	return []provider.ComposerControl{{ID: "permission", Kind: "permission", Label: "权限", Choices: choices}}, nil
+}
+
 func (p *Provider) permissionChoices(ctx context.Context) ([]provider.ComposerChoice, error) {
 	var page struct {
 		Data []struct {
@@ -251,7 +259,9 @@ func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]pr
 		selected, label = storedThreadPermission(ctx, codexProjectHome(), id)
 	}
 	if len(choices) > 0 || label != "" {
-		controls = append(controls, provider.ComposerControl{ID: "permission", Kind: "permission", DuringTurn: true, SelectedPermission: provider.PermissionMode(selected), Label: "权限", Selected: selected, SelectedLabel: label, Choices: choices})
+		perm := provider.ComposerControl{ID: "permission", Kind: "permission", DuringTurn: true, SelectedPermission: provider.PermissionMode(selected), Label: "权限", Selected: selected, SelectedLabel: label, Choices: choices}
+		provider.NormalizePermissionControl(&perm)
+		controls = append(controls, perm)
 	}
 	models, err := p.modelCatalogue(ctx)
 	if err != nil && len(controls) == 0 {
@@ -268,7 +278,9 @@ func (p *Provider) ComposerControls(ctx context.Context, id, model string) ([]pr
 		if settings.Model == "" || settings.Model == m.ID {
 			effort = settings.Effort
 		}
-		controls = append(controls, provider.ComposerControl{ID: "effort", Label: "推理级别", Selected: effort, Choices: m.Efforts})
+		effortControl := provider.ComposerControl{ID: "effort", Kind: "effort", Label: "推理级别", Selected: effort, Choices: m.Efforts}
+		provider.NormalizeEffortControl(&effortControl)
+		controls = append(controls, effortControl)
 		break
 	}
 	if len(controls) == 0 && permErr != nil {
@@ -282,9 +294,11 @@ func (p *Provider) ConfigureComposer(ctx context.Context, id string, change prov
 	if err != nil {
 		return err
 	}
-	if err = provider.ValidateComposerChoice(controls, change); err != nil {
+	resolved, err := provider.ResolveComposerChange(controls, change)
+	if err != nil {
 		return err
 	}
+	change = resolved
 	params := map[string]any{}
 	switch change.Control {
 	case "effort":
@@ -337,6 +351,26 @@ func (p *Provider) ConfigureComposer(ctx context.Context, id string, change prov
 		if err = p.threadWrite(ctx, c, "thread/settings/update", params, nil); err != nil {
 			return err
 		}
+		p.mu.Lock()
+		next := p.composerSettings[id]
+		switch change.Control {
+		case "effort":
+			next.Effort = change.Value
+			if change.Model != "" {
+				next.Model = change.Model
+			}
+		case "permission":
+			for _, v := range permissionPresets {
+				if v.id == change.Value {
+					next.ActivePermissionProfile.ID = v.profile
+					next.ApprovalPolicy = rawJSON(v.policy)
+					next.ApprovalsReviewer = v.reviewer
+					break
+				}
+			}
+		}
+		p.rememberComposerSettingsLocked(id, next)
+		p.mu.Unlock()
 	}
 	return nil
 }

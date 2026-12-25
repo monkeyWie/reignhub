@@ -83,17 +83,13 @@ func TestBitmapPreviewBeforeUploadAndRetryRecovery(t *testing.T) {
 	app.Press("id:preview-close")
 	f.fail.Store(true)
 	close(f.writes)
-	app.WaitFor("id:retry-upload-clipboard.png", 4*time.Second)
-	if app.Exists("id:upload-progress-clipboard.png") || app.Exists("id:upload-bar-clipboard.png") {
-		t.Fatal("failure still shows upload progress")
+	app.WaitFor("id:upload-failed-clipboard.png", 4*time.Second)
+	if app.Exists("id:upload-progress-clipboard.png") || app.Exists("id:retry-upload-clipboard.png") {
+		t.Fatal("failure retains a progress role or manual retry action")
 	}
-	card, retry := globalBounds(app.Find("id:preview-upload-clipboard.png")), globalBounds(app.Find("id:retry-upload-clipboard.png"))
-	if retry.Origin.X+retry.Size.Width/2 != card.Origin.X+card.Size.Width/2 {
-		t.Fatalf("retry not centered beneath image: %v %v", card, retry)
-	}
-	app.Screenshot("upload-failed-centered-retry")
+	app.Screenshot("upload-failed")
 	f.fail.Store(false)
-	app.Press("id:retry-upload-clipboard.png")
+	app.Advance(2200 * time.Millisecond)
 	waitForReadyUploads(app, s, 1)
 	if app.Find("id:upload-image-clipboard.png").ID != image.ID {
 		t.Fatal("upload retry remounted its image")

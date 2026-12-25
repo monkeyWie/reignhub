@@ -30,13 +30,13 @@ func TestReconnectSingleAdmissionAndRecovery(t *testing.T) {
 	transport := relay.New(token)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/p2p/v3/routes":
+		case "/p2p/v1/routes":
 			routes.Add(1)
 			json.NewEncoder(w).Encode(relay.Routes{})
-		case "/p2p/v3/devices/resolve":
+		case "/p2p/v1/devices/resolve":
 			resolves.Add(1)
 			json.NewEncoder(w).Encode(map[string]any{"online": true, "device": map[string]any{"id": host, "public": "host-public", "connectionId": "654321", "name": "test host"}})
-		case "/p2p/v3/signal":
+		case "/p2p/v1/signal":
 			if r.URL.Query().Get("role") == "client" {
 				admissions.Add(1)
 			}

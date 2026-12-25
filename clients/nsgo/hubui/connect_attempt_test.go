@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -17,7 +17,7 @@ const pairingInput = "id:connection-code >> label:/.+/"
 
 type pairingFixture struct {
 	*demoAPI
-	steps           chan connectivity.Progress
+	steps           chan qroute.Progress
 	finish          chan error
 	calls, canceled atomic.Int32
 }
@@ -28,14 +28,14 @@ func (f *pairingFixture) Call(ctx context.Context, method string, p Object, targ
 		return f.demoAPI.Call(ctx, method, p, target, r)
 	}
 	f.calls.Add(1)
-	connectivity.Report(ctx, "approval", "请在被控电脑的 ReignHub 中允许此次连接", 125*time.Second)
+	qroute.Report(ctx, "approval", "请在被控电脑的 ReignHub 中允许此次连接", 125*time.Second)
 	for {
 		select {
 		case <-ctx.Done():
 			f.canceled.Add(1)
 			return nil, ctx.Err()
 		case step := <-f.steps:
-			connectivity.Observer(ctx)(step)
+			qroute.Observer(ctx)(step)
 		case err := <-f.finish:
 			if err != nil {
 				return nil, err
@@ -46,8 +46,8 @@ func (f *pairingFixture) Call(ctx context.Context, method string, p Object, targ
 }
 func startPairing(t *testing.T) (*nsgotest.App, *pairingFixture) {
 	t.Helper()
-	f := &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 2), finish: make(chan error, 1)}
-	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	f := &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan qroute.Progress, 2), finish: make(chan error, 1)}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.PendingAlerts(), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("id:connect-device", time.Second)
@@ -61,7 +61,7 @@ func startPairing(t *testing.T) (*nsgotest.App, *pairingFixture) {
 func TestPairingProgressStaysVisibleAndCanBeCanceled(t *testing.T) {
 	app, f := startPairing(t)
 	spinner := app.Find("id:connection-loading").ID
-	f.steps <- connectivity.Progress{ID: "tcp1", Stage: "candidate", Path: "P2P · TCP", State: "running"}
+	f.steps <- qroute.Progress{ID: "tcp1", Stage: "candidate", Path: "P2P · TCP", State: "running"}
 	app.WaitFor("id:network-state-P2P-TCP", time.Second)
 	if app.Find("id:connection-loading").ID != spinner {
 		t.Fatal("progress remounted the dialog")
@@ -102,7 +102,7 @@ func TestPairingFailureEditKeepsServiceAndDeviceID(t *testing.T) {
 
 type retryProgressFixture struct {
 	*demoAPI
-	steps  chan connectivity.Progress
+	steps  chan qroute.Progress
 	finish chan error
 	calls  atomic.Int32
 }
@@ -113,13 +113,13 @@ func (f *retryProgressFixture) Call(ctx context.Context, method string, p Object
 		return f.demoAPI.Call(ctx, method, p, target, r)
 	}
 	f.calls.Add(1)
-	connectivity.Report(ctx, "signal", "正在建立信令连接", 12*time.Second)
+	qroute.Report(ctx, "signal", "正在建立信令连接", 12*time.Second)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case step := <-f.steps:
-			if observe := connectivity.Observer(ctx); observe != nil {
+			if observe := qroute.Observer(ctx); observe != nil {
 				observe(step)
 			}
 		case err := <-f.finish:
@@ -131,8 +131,8 @@ func (f *retryProgressFixture) Call(ctx context.Context, method string, p Object
 	}
 }
 func TestRetryKeepsStatusPanelAndShowsActualTransportSteps(t *testing.T) {
-	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 8), finish: make(chan error, 1)}
-	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan qroute.Progress, 8), finish: make(chan error, 1)}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
 	openDemoChat(t, app)
 	app.Type("id:chat-input", "重试时保留草稿")
 	app.Press("id:connection-status-demo-device")
@@ -142,17 +142,17 @@ func TestRetryKeepsStatusPanelAndShowsActualTransportSteps(t *testing.T) {
 		t.Fatal("retry opened a separate progress panel")
 	}
 	spinner := app.Find("id:connection-loading").ID
-	f.steps <- connectivity.Progress{ID: "stun:cf", Stage: "udp", Message: "公共 STUN 节点", Detail: "stun:stun.cloudflare.com:3478 · 并行探测", State: "info"}
-	f.steps <- connectivity.Progress{ID: "stun:self", Stage: "udp", Message: "自建 STUN 节点", Detail: "stun:probe.example.com:26331 · 并行探测", State: "info"}
-	f.steps <- connectivity.Progress{ID: "tcp", Stage: "tcp", Message: "探测 TCP 公网映射", Detail: "probe.example.com:26331", State: "running"}
-	f.steps <- connectivity.Progress{ID: "path", Stage: "relay", Message: "正在使用加密中继", Detail: "wss://reignhub.app/p2p/v3/relay", State: "success"}
-	f.steps <- connectivity.Progress{ID: "relay1", Stage: "candidate", Path: "Relay · WebSocket", State: "running"}
+	f.steps <- qroute.Progress{ID: "stun:cf", Stage: "udp", Message: "公共 STUN 节点", Detail: "stun:stun.cloudflare.com:3478 · 并行探测", State: "info"}
+	f.steps <- qroute.Progress{ID: "stun:self", Stage: "udp", Message: "自建 STUN 节点", Detail: "stun:probe.example.com:26331 · 并行探测", State: "info"}
+	f.steps <- qroute.Progress{ID: "tcp", Stage: "tcp", Message: "探测 TCP 公网映射", Detail: "probe.example.com:26331", State: "running"}
+	f.steps <- qroute.Progress{ID: "path", Stage: "relay", Message: "正在使用加密中继", Detail: "wss://reignhub.app/p2p/v1/relay", State: "success"}
+	f.steps <- qroute.Progress{ID: "relay1", Stage: "candidate", Path: "Relay · WebSocket", State: "running"}
 	app.WaitFor("id:network-state-Relay-WebSocket", time.Second)
-	if app.Exists("text:stun:stun.cloudflare.com:3478 · 并行探测") || app.Exists("text:wss://reignhub.app/p2p/v3/relay") {
+	if app.Exists("text:stun:stun.cloudflare.com:3478 · 并行探测") || app.Exists("text:wss://reignhub.app/p2p/v1/relay") {
 		t.Fatal("raw endpoints visible")
 	}
 	app.Press("id:copy-connection-log")
-	app.WaitFor("role:button 已复制", time.Second)
+	app.WaitFor("role:button 日志已复制", time.Second)
 	if !strings.Contains(app.Clipboard, "stun:probe.example.com:26331") || !strings.Contains(app.Clipboard, "ReignHub connection diagnostics") {
 		t.Fatalf("incomplete connection report: %s", app.Clipboard)
 	}
@@ -183,8 +183,8 @@ func TestRetryKeepsStatusPanelAndShowsActualTransportSteps(t *testing.T) {
 	}
 }
 func TestCanceledRetryStopsTimerAndAllowsAnotherRetry(t *testing.T) {
-	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 8), finish: make(chan error, 1)}
-	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan qroute.Progress, 8), finish: make(chan error, 1)}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	openDemoChat(t, app)
 	app.Press("id:connection-status-demo-device")
 	app.Press("id:connection-retry")
@@ -210,7 +210,7 @@ func TestCanceledRetryStopsTimerAndAllowsAnotherRetry(t *testing.T) {
 }
 
 func TestManualRetryReplacesStuckAttemptAndIgnoresOldCompletion(t *testing.T) {
-	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 8), finish: make(chan error, 1)}
+	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan qroute.Progress, 8), finish: make(chan error, 1)}
 	app, s := conversationFixture(t, f, 390, Object{}, false)
 	old := make(chan *connectAttempt, 1)
 	app.Post(func() {
@@ -257,9 +257,23 @@ func TestManualRetryReplacesStuckAttemptAndIgnoresOldCompletion(t *testing.T) {
 	waitCompactConnection(app, "连接正常")
 }
 
+func answerRelayChange(t *testing.T, app *nsgotest.App, selector string, confirm bool) {
+	t.Helper()
+	before := app.Find(selector).Props.Checked
+	app.Press(selector)
+	app.WaitUntil(time.Second, func() bool { return len(app.Alerts()) == 1 })
+	alert := app.Alerts()[0]
+	if app.Find(selector).Props.Checked != before || len(alert.Actions) != 2 || alert.Actions[0].Role != core.AlertCancel {
+		t.Fatal("relay mode changed before confirmation or cancel was unavailable")
+	}
+	app.Answer(choose(confirm, 1, 0))
+	app.WaitUntil(time.Second, func() bool { return app.Find(selector).Props.Checked == (before != confirm) })
+}
+
 func TestSwitchRelayWhileAwaitingPairingApproval(t *testing.T) {
 	app, f := startPairing(t)
-	app.Press("id:connection-relay-only")
+	answerRelayChange(t, app, "id:connection-relay-only", false)
+	answerRelayChange(t, app, "id:connection-relay-only", true)
 	app.WaitUntil(time.Second, func() bool { return app.Find("id:connection-relay-only").Props.Checked })
 	app.Find("text:请在被控电脑的 ReignHub 中允许此次连接")
 	if f.calls.Load() != 1 || f.canceled.Load() != 0 {
@@ -271,19 +285,25 @@ func TestSwitchRelayWhileAwaitingPairingApproval(t *testing.T) {
 	if !app.Find("id:relay-only").Props.Checked {
 		t.Fatal("editing reset forced relay")
 	}
+	answerRelayChange(t, app, "id:relay-only", false)
+	answerRelayChange(t, app, "id:relay-only", true)
 }
 func TestDeviceCanChangeRelayDuringReconnect(t *testing.T) {
-	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 4), finish: make(chan error, 1)}
-	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844))
+	f := &retryProgressFixture{demoAPI: newDemoAPI(), steps: make(chan qroute.Progress, 4), finish: make(chan error, 1)}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node { return RootWithAPI(cx, f, true) }, nsgotest.Size(390, 844), nsgotest.PendingAlerts())
 	openDemoChat(t, app)
 	app.Press("id:connection-status-demo-device")
-	app.Press("id:connection-relay-only")
+	answerRelayChange(t, app, "id:connection-relay-only", false)
+	if f.calls.Load() != 0 {
+		t.Fatal("cancelling restarted the connection")
+	}
+	answerRelayChange(t, app, "id:connection-relay-only", true)
 	app.WaitFor("id:connection-loading", time.Second)
 	if !app.Find("id:connection-relay-only").Props.Checked {
 		t.Fatal("new mode was not applied")
 	}
-	app.Press("id:connection-relay-only")
-	app.WaitUntil(time.Second, func() bool { return !app.Find("id:connection-relay-only").Props.Checked })
+	answerRelayChange(t, app, "id:connection-relay-only", false)
+	answerRelayChange(t, app, "id:connection-relay-only", true)
 	f.finish <- nil
 	app.WaitFor("id:connection-retry", time.Second)
 	if f.calls.Load() != 1 {

@@ -34,11 +34,21 @@ func (d *DB) Execute(r control.Request, run func() control.Response) control.Res
 			return control.Response{ID: r.ID, Error: "commandId reused with different request"}
 		}
 		if state != "done" {
-			return control.Response{ID: r.ID, Error: "outcomeUnknown: 请刷新原会话，不要重复提交"}
+			return control.Response{ID: r.ID, Code: control.WriteOutcomeUnknown, Error: "outcomeUnknown: 请刷新原会话，不要重复提交"}
 		}
 		var out control.Response
 		if json.Unmarshal(response, &out) != nil {
 			return control.Response{ID: r.ID, Error: "invalid saved command response"}
+		}
+		if r.Method == "quota.schedule" && out.Error == "" {
+			// The digest and authenticated caller already match. Reconstruct
+			// the preview without keeping prompts in permanent receipts.
+			var item control.QuotaItem
+			if json.Unmarshal(out.Result, &item) != nil {
+				return control.Response{ID: r.ID, Error: "invalid saved schedule response"}
+			}
+			item.Text, item.Model = r.QuotaPreview(), r.Model
+			out.Result, _ = json.Marshal(item)
 		}
 		return out
 	}
@@ -52,9 +62,18 @@ func (d *DB) Execute(r control.Request, run func() control.Response) control.Res
 		return control.Response{ID: r.ID, Error: e.Error()}
 	}
 	out := run()
-	b, _ := json.Marshal(out)
+	receipt := out
+	if r.Method == "quota.schedule" && out.Error == "" {
+		var item control.QuotaItem
+		if json.Unmarshal(out.Result, &item) != nil {
+			return control.Response{ID: r.ID, Code: control.WriteOutcomeUnknown, Error: "预约结果未确认，请刷新后检查"}
+		}
+		item.Text, item.Model = "", ""
+		receipt.Result, _ = json.Marshal(item)
+	}
+	b, _ := json.Marshal(receipt)
 	if _, e = d.Exec("UPDATE command_receipts SET response=?,state='done' WHERE owner=? AND id=?", b, owner, r.ID); e != nil {
-		return control.Response{ID: r.ID, Error: fmt.Sprintf("outcomeUnknown: %v", e)}
+		return control.Response{ID: r.ID, Code: control.WriteOutcomeUnknown, Error: fmt.Sprintf("outcomeUnknown: %v", e)}
 	}
 	return out
 }

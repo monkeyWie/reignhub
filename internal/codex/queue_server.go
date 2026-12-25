@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/assets"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
 
 // Desktop broadcasts contain only locally staged messages. The durable server
-// queue is a separate read-only source, joined by explicit client message IDs.
+// queue is a separate source, joined by explicit client message IDs.
 type serverQueue struct {
 	queue     *provider.MessageQueue
 	clientIDs map[string]string
@@ -119,6 +120,15 @@ func normalizeServerQueue(raw json.RawMessage) (*serverQueue, error) {
 						}
 					}
 				}
+				if files, ok := strings.CutPrefix(value, "\n"+assets.UploadHeader); ok {
+					for _, line := range strings.Split(files, "\n") {
+						name, _, ok := strings.Cut(strings.TrimPrefix(line, "- ["), "](<")
+						if ok {
+							attachments = append(attachments, map[string]any{"type": "file", "name": name})
+						}
+					}
+					continue
+				}
 				text = append(text, value)
 			case "image", "localImage":
 				attachments = append(attachments, map[string]any{"type": "image", "path": input["path"]})
@@ -160,7 +170,10 @@ func combineQueues(desktop *provider.MessageQueue, server *serverQueue) *provide
 		}
 	}
 	if desktop != nil {
-		out.Messages = append(out.Messages, desktop.Messages...)
+		for _, m := range desktop.Messages {
+			m.ReadOnly = true
+			out.Messages = append(out.Messages, m)
+		}
 	}
 	return out
 }
@@ -170,13 +183,23 @@ func (p *Provider) serverQueueChanged(raw json.RawMessage) {
 	if json.Unmarshal(raw, &params) != nil || params.ThreadID == "" {
 		return
 	}
+	p.queueSnapshot(params.ThreadID, false)
+}
+
+// Invalidate the selected snapshot without polling on the RPC receive loop.
+// Local writes also refresh a session without an established IPC subscription.
+func (p *Provider) queueSnapshot(id string, local bool) {
+	publish := func() { p.stream().log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: id}) }
+	if local {
+		defer publish()
+	}
 	b := p.appBridge()
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	f, o := b.followed[params.ThreadID], b.owned[params.ThreadID]
+	f, o := b.followed[id], b.owned[id]
 	if f == nil && o == nil {
 		return
 	}
@@ -192,7 +215,8 @@ func (p *Provider) serverQueueChanged(raw json.RawMessage) {
 			o.serverQueue = retainServerQueue(o.serverQueue, &serverQueue{queue: &provider.MessageQueue{State: "unknown"}})
 		}
 	}
-	// Notifications contain no queue data. Reuse the selected session's snapshot
-	// reconciliation rather than reading on the RPC receive loop or adding polls.
-	p.stream().log.Publish(provider.StreamEvent{Kind: "snapshot", SessionID: params.ThreadID})
+	if !local {
+		publish()
+	}
+
 }

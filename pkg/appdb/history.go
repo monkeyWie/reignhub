@@ -128,10 +128,13 @@ func (h *Handle) ForgetHistory(ctx context.Context, env string) error {
 	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO forgotten VALUES(?)", env); err != nil {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM qent_state WHERE scope=?", DirectScope(env)); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM environment_routes WHERE env=?", env); err != nil {
 		return err
 	}
-	for _, table := range []string{"environments", "outgoing_messages", "queued_messages", "outgoing_matches", "messages", "turns", "history_heads", "sessions", "directory_heads", "providers", "models", "approval_previews", "read_state", "draft_files", "draft_blobs", "drafts"} {
+	for _, table := range []string{"environments", "device_operations", "delegation_tasks", "swarm_profiles", "outgoing_messages", "queued_messages", "outgoing_matches", "messages", "turns", "history_heads", "sessions", "directory_heads", "providers", "models", "approval_previews", "read_state", "draft_references", "draft_files", "draft_blobs", "drafts"} {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE env=?", env); err != nil {
 			return err
 		}

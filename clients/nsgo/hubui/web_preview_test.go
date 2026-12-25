@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,8 +37,8 @@ func TestNativePreviewSnapshotPixels(t *testing.T) {
 		page := "<body style='background:#169258'></body>"
 		visual := &visualizationPreview{page: visualizationPage(page, false), desktop: core.NewSignal(cx, false), views: make(map[*core.Ref]bool)}
 		return core.View{Style: fill, Children: []core.Node{
-			core.WebView{TestID: "service", Ref: &service, Style: fill, Source: core.WebHTML(page, ""), DataStore: previewProfile("fixture")},
-			visual.webView(cx, &prototype, true, func(err error) { t.Error(err) }),
+			core.WebView{TestID: "service", Ref: &service, Style: fill, Source: core.WebHTML(page, ""), DataStore: devicePreviewStore(cx, "fixture")},
+			visual.webView(cx, &prototype, true, nil, func(err error) { t.Error(err) }),
 		}}
 	}, nsgotest.Size(390, 720))
 	for _, isVisual := range []bool{false, true} {
@@ -144,7 +145,7 @@ func TestServiceLinksAndLocalWebView(t *testing.T) {
 	app.Press("text:" + link)
 	app.WaitFor("id:service-webview", time.Second)
 	p := state.webPreview
-	if mobile := state.mobilePreview.GetUntracked(); mobile != nil {
+	if mobile := previewValue(app, state.mobilePreview.GetUntracked); mobile != nil {
 		p = *mobile
 	}
 	if len(state.portMappings) != 0 || p.source.String() != "http://"+link {
@@ -195,10 +196,12 @@ func TestPortMappingSurvivesChatSwitchAndStopsFromPanel(t *testing.T) {
 		s.sessionGeneration++ // Leave the initiating chat before setup finishes.
 		close(api.release)
 	})
-	app.WaitFor("id:copy-port", 3*time.Second)
-	if len(s.portMappings) != 1 || s.mobilePreview.GetUntracked() != nil || len(s.previewWindows) != 0 {
+	app.WaitFor("id:port-more", 3*time.Second)
+	if len(s.portMappings) != 1 || previewValue(app, s.mobilePreview.GetUntracked) != nil || len(s.previewWindows) != 0 {
 		t.Fatal("background mapping lost or opened over the new chat")
 	}
+	app.Press("id:port-more")
+	app.WaitFor("id:copy-port", time.Second)
 	app.Press("id:copy-port")
 	address := app.Clipboard
 	if address != s.portMappings[0].mapping.Origin {
@@ -214,6 +217,8 @@ func TestPortMappingSurvivesChatSwitchAndStopsFromPanel(t *testing.T) {
 	if err != nil || string(data) != "forwarded" {
 		t.Fatal("copied address did not reach the service")
 	}
+	app.Press("id:port-more")
+	app.WaitFor("id:stop-port", time.Second)
 	app.Press("id:stop-port")
 	if resp, err := client.Get(address); err == nil {
 		resp.Body.Close()
@@ -327,6 +332,7 @@ func TestRemoteMessageOpensDevicePreview(t *testing.T) {
 		open(browser, mapping.Origin+path, http.StatusOK)
 		var external string
 		app.OpenURL = func(address string) bool { external = address; return true }
+		app.Press("id:web-preview-menu")
 		app.Press("id:web-preview-browser")
 		if external != launch {
 			t.Fatal("external browser changed the mapped address")
@@ -341,12 +347,13 @@ func TestRemoteMessageOpensDevicePreview(t *testing.T) {
 		t.Fatal("message list did not move below preview", initial)
 	}
 	app.Pan("id:web-preview-divider", core.Point{Y: 1}, core.Point{Y: 800})
-	if s.previewFraction.GetUntracked() != 1 {
-		t.Fatal("drag did not expand preview", s.previewFraction.GetUntracked())
+	if previewValue(app, s.previewFraction.GetUntracked) != 1 {
+		t.Fatal("drag did not expand preview", previewValue(app, s.previewFraction.GetUntracked))
 	}
+	app.Press("id:web-preview-menu")
 	app.Press("id:hide-web-preview")
 	app.Press("id:restore-web-preview")
-	if app.FindMounted("id:service-webview").ID != original.ID || s.previewFraction.GetUntracked() != initialPreviewFraction || pageRequests.Load() != 1 && target != "" {
+	if app.FindMounted("id:service-webview").ID != original.ID || previewValue(app, s.previewFraction.GetUntracked) != initialPreviewFraction || pageRequests.Load() != 1 && target != "" {
 		t.Fatal("restoring reloaded the page")
 	}
 	app.Press("id:close-web-preview")
@@ -354,6 +361,203 @@ func TestRemoteMessageOpensDevicePreview(t *testing.T) {
 	app.WaitFor("id:service-webview", time.Second)
 	if len(s.portMappings) != 1 || launch != app.FindMounted("id:service-webview").Web.Source.Src {
 		t.Error("second visit must reuse the same mapped address")
+	}
+}
+
+func TestMessageServiceCloseDuringCheck(t *testing.T) {
+	if target := nsgotest.Target(); target != "" && target != "android" && target != "ios_simulator" {
+		t.Skip("mobile WebView")
+	}
+	var started, canceled atomic.Bool
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started.Store(true)
+		<-r.Context().Done()
+		canceled.Store(true)
+	}))
+	defer service.Close()
+	defer service.CloseClientConnections()
+	api := &previewAPI{newDemoAPI(), webpreview.NewHost(t.Context())}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, api)
+		s.target = "preview-device"
+		s.devices = []Object{{"id": s.target, "webPreview": true, "connected": true}}
+		m := Message{ID: "pending", Role: "assistant", Text: "[打开服务](" + service.URL + ")"}
+		return s.withMobilePreview(cx, s.message(cx, func() Message { return m }))
+	}, nsgotest.Size(360, 780), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app.PressAt("text:打开服务", core.Point{X: 10, Y: 12})
+	app.WaitUntil(3*time.Second, started.Load)
+	app.Press("id:close-web-preview")
+	app.WaitUntil(2*time.Second, canceled.Load)
+	if app.Exists("id:web-preview") || !app.Exists("text:打开服务") {
+		t.Fatal("closing a pending check must return to the conversation")
+	}
+}
+
+type stoppedPreviewAPI struct {
+	*previewAPI
+	service *httptest.Server
+	stopped atomic.Bool
+}
+
+func (a *stoppedPreviewAPI) Call(ctx context.Context, method string, p Object, target string, req Object) (any, error) {
+	// Hold the source port until the controller has chosen a different one.
+	// The fixture runs the two devices in a single network namespace.
+	if str(req, "method") == "preview.request" && a.stopped.CompareAndSwap(false, true) {
+		a.service.Close()
+	}
+	return a.previewAPI.Call(ctx, method, p, target, req)
+}
+
+func checkPreviewFailureCenter(t *testing.T, app *nsgotest.App, frameID string) {
+	t.Helper()
+	frame := globalBounds(app.Find(frameID))
+	bar := globalBounds(app.Find("id:web-preview-toolbar"))
+	top, bottom := bar.Origin.Y+bar.Size.Height, frame.Origin.Y+frame.Size.Height
+	if app.Exists("id:web-preview-divider") {
+		top, bottom = frame.Origin.Y, bar.Origin.Y
+	}
+	message := globalBounds(app.Find("id:web-preview-error"))
+	retry := globalBounds(app.Find("id:web-preview-retry"))
+	centerX := frame.Origin.X + frame.Size.Width/2
+	for _, b := range []core.Bounds{message, retry} {
+		if math.Abs(float64(b.Origin.X+b.Size.Width/2-centerX)) > 1 || b.Origin.Y < top || b.Origin.Y+b.Size.Height > bottom {
+			t.Fatalf("failure control outside center of preview: %+v in %+v", b, frame)
+		}
+	}
+	if message.Origin.Y+message.Size.Height >= retry.Origin.Y || math.Abs(float64((message.Origin.Y+retry.Origin.Y+retry.Size.Height-top-bottom)/2)) > 1 {
+		t.Fatalf("message and retry not centered between %v and %v: %+v, %+v", top, bottom, message, retry)
+	}
+}
+
+func TestWebPreviewFailedPageRetry(t *testing.T) {
+	target := nsgotest.Target()
+	if target != "" && target != "macos" && target != "ios_simulator" && target != "android" {
+		t.Skip("native WebView fixture")
+	}
+	service := httptest.NewServer(http.NotFoundHandler())
+	service.Close()
+	u, err := webpreview.Parse(service.URL + "/preview?q=1#section")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s *State
+	var page core.WebView
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, newDemoAPI())
+		s.applyColors()
+		cx.SetAppearance(core.AppearanceDark)
+		nodes := s.previewContent(cx, servicePreview{source: u, device: control.LocalTarget}, nil, nil)
+		if target == "" {
+			page = nodes[len(nodes)-1].(core.WebView)
+		}
+		return core.View{TestID: "preview-frame", Style: fill, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: nodes}
+	}, nsgotest.Size(820, 560), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	if target == "" {
+		app.Post(func() { page.OnError(errors.New("Could not connect to the server.")) })
+	}
+	app.WaitFor("id:web-preview-retry", 8*time.Second)
+	checkPreviewFailureCenter(t, app, "id:preview-frame")
+	if app.Exists("id:service-webview") || app.Exists("id:web-preview-loading") || app.Exists("text:Could not connect to the server.") {
+		t.Fatal("failed native page, loading spinner or raw error still visible")
+	}
+	app.Screenshot("browser-error-dark")
+	app.Post(func() { s.cx.SetAppearance(core.AppearanceLight) })
+	app.Settle()
+	app.Screenshot("browser-error-light")
+	old := app.FindMounted("id:service-webview").ID
+	var served atomic.Bool
+	if target != "" {
+		listener, err := net.Listen("tcp4", service.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RequestURI() == "/preview?q=1" {
+				served.Store(true)
+			}
+			io.WriteString(w, "<html><title>Page recovered</title></html>")
+		})}
+		defer server.Close()
+		go server.Serve(listener)
+	}
+	app.Press("id:web-preview-retry")
+	if target == "" {
+		app.WaitFor("id:web-preview-loading", time.Second)
+		app.Navigate("id:service-webview", core.WebNavigation{URL: u.String(), Title: "Page recovered"})
+	} else {
+		app.WaitUntil(6*time.Second, served.Load)
+	}
+	app.WaitFor("text:Page recovered", 5*time.Second)
+	if app.Find("id:service-webview").ID != old || app.Exists("id:web-preview-retry") || app.Exists("id:web-preview-loading") {
+		t.Fatal("retry did not restore the existing browser")
+	}
+}
+
+func TestMessageServiceUnavailable(t *testing.T) {
+	target := nsgotest.Target()
+	if target != "" && target != "android" && target != "ios_simulator" {
+		t.Skip("mobile WebView")
+	}
+	service := httptest.NewServer(http.NotFoundHandler())
+	defer service.Close()
+	api := &stoppedPreviewAPI{previewAPI: &previewAPI{newDemoAPI(), webpreview.NewHost(t.Context())}, service: service}
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, api)
+		s.applyColors()
+		cx.SetAppearance(core.AppearanceLight)
+		s.target = "preview-device"
+		s.devices = []Object{{"id": s.target, "webPreview": true, "connected": true}}
+		m := Message{ID: "closed", Role: "assistant", Text: "[打开服务](" + service.URL + "/page?tab=1#part)"}
+		return s.withMobilePreview(cx, core.View{Style: fill, Children: []core.Node{s.message(cx, func() Message { return m }), s.restorePreviewButton(cx)}})
+	}, nsgotest.Size(360, 780), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app.PressAt("text:打开服务", core.Point{X: 10, Y: 12})
+	app.WaitFor("id:web-preview-retry", 5*time.Second)
+	if app.Exists("id:service-webview") || !api.stopped.Load() || len(s.portMappings) != 1 {
+		t.Fatal("expected a retryable panel without a WebView for a stopped service")
+	}
+	checkPreviewFailureCenter(t, app, "id:web-preview")
+	app.Screenshot("service-unavailable")
+	app.Post(func() { s.cx.SetAppearance(core.AppearanceDark) })
+	app.Settle()
+	app.Screenshot("service-unavailable-dark")
+	mapping := s.portMappings[0].mapping
+	listener, err := net.Listen("tcp4", service.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages atomic.Int32
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "HEAD" && r.URL.RequestURI() == "/" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Method == "GET" && r.URL.RequestURI() == "/page?tab=1" {
+			pages.Add(1)
+			io.WriteString(w, "<html><body>Recovered</body></html>")
+			return
+		}
+		http.NotFound(w, r)
+	})}
+	defer server.Close()
+	go server.Serve(listener)
+	app.Press("id:web-preview-retry")
+	app.WaitFor("id:service-webview", 5*time.Second)
+	launch := app.FindMounted("id:service-webview").Web.Source.Src
+	if launch != mapping.Origin+"/page?tab=1#part" || len(s.portMappings) != 1 {
+		t.Fatal("retry lost the mapped address or original route")
+	}
+	if target != "" {
+		app.WaitUntil(6*time.Second, func() bool { return pages.Load() == 1 })
+	}
+	app.Press("id:close-web-preview")
+	app.WaitFor("text:打开服务", time.Second)
+	server.Close()
+	app.PressAt("text:打开服务", core.Point{X: 10, Y: 12})
+	app.WaitFor("id:web-preview-retry", 5*time.Second)
+	app.Press("id:close-web-preview")
+	if app.Exists("id:web-preview") || pages.Load() > 1 {
+		t.Fatal("closing the unavailable preview must preserve the conversation")
 	}
 }
 

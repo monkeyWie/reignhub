@@ -114,7 +114,7 @@ func readSwitchHistory(ctx context.Context, api API, target, agent, session stri
 					continue
 				}
 				seen[id] = true
-				text := displayText(Message{Role: role, Text: str(item, "text"), Attachments: objects(item["attachments"])})
+				text := displayText(Message{Role: role, Text: str(item, "text"), PromptSpans: messageSpans(item), Attachments: objects(item["attachments"])})
 				var previous *switchHistory
 				if role == "user" {
 					text, previous = splitHistoryPrompt(text)
@@ -150,11 +150,6 @@ func (s *State) switchAgentDialog(cx *core.Scope, id string) core.Node {
 	key, target, source := s.key(), s.target, copyObject(s.selected)
 	pick := s.switchSelection
 	generation := s.sessionGeneration
-	draft := s.projectDraft(source)
-	description := l.SwitchAgentHint()
-	if draft != nil {
-		description = l.SwitchDraftAgentHint()
-	}
 	dir := projectDirectory(source)
 	path := cmp.Or(str(source, "cwd"), dir.Path, str(object(s.transcript["session"]), "cwd"))
 	ctx, cancel := context.WithCancel(s.ctx)
@@ -178,26 +173,6 @@ func (s *State) switchAgentDialog(cx *core.Scope, id string) core.Node {
 		if ref := object(object(source["project"])["origin"]); str(ref, "id") != "" {
 			owner, projectID = str(ref, "provider"), str(ref, "id")
 		}
-		if draft != nil {
-			owner, projectID = draft.ProjectAgent, draft.ProjectID
-		}
-		finishDraft := func(d *projectDraft, project Object) {
-			if project != nil {
-				if d.NativeProjects == nil {
-					d.NativeProjects = map[string]string{}
-				}
-				d.NativeProjects[id] = str(project, "id")
-				d.ProjectName, d.Path, d.ProjectRoots = str(project, "name"), str(project, "root"), projectRoots(Object{"project": project})
-			}
-			s.selectProjectAgent(d, id)
-			s.setDraftBrowseChoice(d, pick)
-			close()
-			s.changed()
-		}
-		if draft != nil && projectID == "" {
-			finishDraft(draft, nil)
-			return
-		}
 		feedback.Set("")
 		type switchResult struct {
 			history *switchHistory
@@ -205,13 +180,11 @@ func (s *State) switchAgentDialog(cx *core.Scope, id string) core.Node {
 		}
 		s.runActionResult(ctx, action, false, func(ctx context.Context) (any, error) {
 			var result switchResult
-			var err error
-			if draft == nil {
-				result.history, err = readSwitchHistory(ctx, s.api, target, str(source, "providerId"), str(source, "id"))
-				if err != nil {
-					return nil, errors.New(l.SwitchHistoryUnavailable() + " " + err.Error())
-				}
+			history, err := readSwitchHistory(ctx, s.api, target, str(source, "providerId"), str(source, "id"))
+			if err != nil {
+				return nil, errors.New(l.SwitchHistoryUnavailable() + " " + err.Error())
 			}
+			result.history = history
 			if projectID != "" {
 				result.project, err = syncProject(ctx, s.api, target, id, owner, projectID)
 			}
@@ -225,10 +198,6 @@ func (s *State) switchAgentDialog(cx *core.Scope, id string) core.Node {
 				return
 			}
 			result := v.(switchResult)
-			if draft != nil {
-				finishDraft(draft, result.project)
-				return
-			}
 			loc := projectLocation{Target: target, Provider: id, Path: path, Title: dir.Title, RepositoryKey: str(source, "projectKey"), History: result.history, Owner: owner, OwnerID: projectID}
 			var roots []string
 			if project := result.project; project != nil {
@@ -242,11 +211,12 @@ func (s *State) switchAgentDialog(cx *core.Scope, id string) core.Node {
 				return
 			}
 			// The source keeps its draft. This branch owns fresh upload references.
-			text := s.draft.GetUntracked()
+			text, refs := s.draft.GetUntracked(), s.references(false)
 			files := slices.Clone(s.uploads)
 			close()
 			s.selectSession(draft)
 			s.setDraftBrowseChoice(s.projectDraft(draft), pick)
+			s.setReferences(false, refs)
 			s.changeDraft(text)
 			for _, u := range files {
 				s.uploads = append(s.uploads, &Upload{Name: u.Name, MIME: u.MIME, Data: u.Data, Target: target, Provider: projectDraftProvider, Session: str(draft, "id"), Status: "ready"})
@@ -257,7 +227,7 @@ func (s *State) switchAgentDialog(cx *core.Scope, id string) core.Node {
 		})
 	}).(core.View)
 	confirm.Disabled = func() bool { s.read(); return !current() || path == "" || !s.draftReady() || s.actionPending(action) }
-	return modalDialog(cx, ui.Dialog{TestID: "dialog-switch-agent", Title: l.SwitchAgentTitle(s.providerName(target, id)), Description: description, Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
+	return modalDialog(cx, ui.Dialog{TestID: "dialog-switch-agent", Title: l.SwitchAgentTitle(s.providerName(target, id)), Description: l.SwitchAgentHint(), Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
 		if !open {
 			close()
 		}

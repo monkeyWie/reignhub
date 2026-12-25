@@ -69,7 +69,19 @@ func TestSessionListExcludesSDKAndPreservesPagination(t *testing.T) {
 			case "initialized":
 				continue
 			case "project/list":
-				result = json.RawMessage(`{"data":[{"id":"project","name":"Project","roots":[{"path":"/project"}]}]}`)
+				var params map[string]any
+				if err := json.Unmarshal(m.Params, &params); err != nil {
+					t.Error(err)
+					return
+				}
+				switch cursor, present := params["cursor"]; {
+				case !present:
+					result = json.RawMessage(`{"data":[],"nextCursor":"project-page-2"}`)
+				case cursor == "project-page-2":
+					result = json.RawMessage(`{"data":[{"id":"project","name":"Project","roots":[{"path":"/project"},{"path":"/helper"}]}]}`)
+				default:
+					t.Errorf("invalid project cursor: %v", cursor)
+				}
 			case "thread/turns/list":
 				result = json.RawMessage(`{"data":[]}`)
 			case "thread/list":
@@ -123,8 +135,8 @@ func TestSessionListExcludesSDKAndPreservesPagination(t *testing.T) {
 			t.Fatalf("split Codex route: %+v", session)
 		}
 	}
-	if first.Sessions[0].Project == nil || first.Sessions[0].Project.Name != "Project" {
-		t.Fatal("project metadata missing from session page")
+	if project := first.Sessions[0].Project; project == nil || project.Name != "Project" || strings.Join(project.Roots, ",") != "/project,/helper" {
+		t.Fatal("project metadata missing from session page", project)
 	}
 	second, err := p.Sessions(ctx, first.NextCursor)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"syscall/js"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -19,12 +20,12 @@ func writeClipboardImage(cx *core.Scope, ctx context.Context, load func() ([]byt
 	clipboard := js.Global().Get("navigator").Get("clipboard")
 	item := js.Global().Get("ClipboardItem")
 	if !clipboard.Truthy() || !clipboard.Get("write").Truthy() || !item.Truthy() {
-		done(errors.New("浏览器不支持图片剪贴板或未使用安全连接"))
+		done(errors.New(locales.Current().BrowserClipboardUnsupported()))
 		return
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			done(fmt.Errorf("浏览器无法写入剪贴板：%v", recovered))
+			done(fmt.Errorf("%s", locales.Current().BrowserClipboardWriteError(fmt.Sprint(recovered))))
 		}
 	}()
 	var loadErr error
@@ -64,7 +65,7 @@ func writeClipboardImage(cx *core.Scope, ctx context.Context, load func() ([]byt
 	failure = js.FuncOf(func(_ js.Value, args []js.Value) any {
 		err := loadErr
 		if err == nil {
-			err = fmt.Errorf("浏览器未能写入剪贴板：%s", args[0].Get("message").String())
+			err = fmt.Errorf("%s", locales.Current().BrowserClipboardWriteError(args[0].Get("message").String()))
 		}
 		finish(err)
 		return nil
@@ -78,7 +79,7 @@ func clipboardPNG(ctx context.Context, data []byte) ([]byte, error) {
 		return nil, err
 	}
 	if int64(cfg.Width)*int64(cfg.Height) > 32_000_000 {
-		return nil, errors.New("图片尺寸过大")
+		return nil, errors.New(locales.Current().ImageDimensionsTooLarge())
 	}
 	img, _, err := image.Decode(&imageInputReader{ctx: ctx, Reader: bytes.NewReader(data)})
 	if err != nil {

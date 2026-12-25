@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
@@ -58,7 +59,7 @@ func readDisplayedPage(ctx context.Context, dao historyStorage, route persistenc
 			break
 		}
 		if forward && !query.After.Less(page.Start) || !forward && query.Before != nil && !page.End.Less(*query.Before) {
-			return persistence.HistoryPage{}, errors.New("消息的分页位置未更新，请重试")
+			return persistence.HistoryPage{}, errors.New(locales.Current().HistoryPageNotUpdated())
 		}
 		last := forward && page.After == nil || !forward && page.Before == nil
 		remoteBoundary := !forward && last && str(page.Transcript, "nextCursor") != ""
@@ -346,7 +347,7 @@ func (s *State) olderPage(owner context.Context, fill bool, current func() bool)
 			return readBefore(ctx)
 		}
 		if !connected {
-			return nil, errors.New("更早的消息尚未缓存，请连接设备后加载")
+			return nil, errors.New(locales.Current().OlderMessagesNotCached())
 		}
 		options := Object{"cursor": remote}
 		if route.Env != control.LocalTarget {
@@ -358,7 +359,7 @@ func (s *State) olderPage(owner context.Context, fill bool, current func() bool)
 		}
 		page := object(v)
 		if str(page, "nextCursor") == remote {
-			return nil, errors.New("更早消息的分页位置未更新，请重试")
+			return nil, errors.New(locales.Current().OlderHistoryPageNotUpdated())
 		}
 		latest, e := dao.ReadPage(ctx, route, persistence.PageQuery{Limit: 1})
 		if e != nil {
@@ -599,7 +600,7 @@ func (s *State) openLandmark(a persistence.Landmark, navigate func(int)) {
 				}
 			}
 		}
-		return nil, errors.New("消息位置已变化，请刷新会话")
+		return nil, errors.New(locales.Current().HistoryPositionChanged())
 	}, func(v any) {
 		if s.key() != key || generation != s.sessionGeneration {
 			return

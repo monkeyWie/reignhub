@@ -4,40 +4,56 @@ import (
 	"context"
 	"errors"
 
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/pkg/appdb"
 )
 
-// ACP v1 and Pi have no portable native deletion command. Remove from this
-// Provider's durable directory and retain the Agent's history. Tombstones also
-// prevent native discovery from reimporting a removed conversation on restart.
-func (p *Provider) RemoveSession(ctx context.Context, id string) error {
+type removalOutcomeUnknown struct{ error }
+
+func (*removalOutcomeUnknown) OutcomeUnknown() bool { return true }
+
+type nativeSessionDeleter interface {
+	deleteSession(context.Context, string) error
+}
+
+func (p *Provider) RemoveSession(ctx context.Context, id string, opts provider.RemovalOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	p.removeMu.Lock()
-	defer p.removeMu.Unlock()
 	p.mu.Lock()
 	s := p.sessions[id]
-	if s == nil {
+	if s == nil || p.removed[id] || s.nativeMissing {
 		p.mu.Unlock()
 		return errors.New("会话不存在")
 	}
-	if p.removed[id] {
+	if len(s.pending) > 0 {
 		p.mu.Unlock()
-		return nil
+		return errors.New("请先处理待发送消息")
 	}
-	if s.sending || s.opening || s.configuring {
+	if s.sending || s.opening || s.configuring || s.removing || provider.SessionBusy(s.Session) {
 		p.mu.Unlock()
 		return errors.New("会话正在执行或恢复，请结束后再移除")
 	}
-	// Block a concurrent send/restore while persistence is in flight, without
-	// holding the Provider lock over disk or process operations.
+	deleter, ok := p.probe.(nativeSessionDeleter)
+	native := s.NativeID
+	if opts.DeleteOriginal && (!ok || !p.caps.SessionDelete || native == "" || !p.probe.Alive()) {
+		p.mu.Unlock()
+		return errors.New("此 Agent 不支持删除原会话")
+	}
+	// Keep the session listed but prevent a send or restore until the write settles.
 	s.removing = true
 	p.mu.Unlock()
-	db, err := appdb.Open(p.path())
+
+	var err error
+	if opts.DeleteOriginal {
+		err = deleter.deleteSession(ctx, native)
+	}
 	if err == nil {
-		_, err = db.ExecContext(ctx, "INSERT INTO removed_sessions(provider,session) VALUES(?,?) ON CONFLICT DO NOTHING", p.id, id)
-		db.Close()
+		err = appdb.DetachSession(ctx, p.path(), p.id, id)
+		if err != nil && opts.DeleteOriginal {
+			// The Agent already acknowledged deletion. Never offer to replay it.
+			err = &removalOutcomeUnknown{err}
+		}
 	}
 	p.mu.Lock()
 	s.removing = false

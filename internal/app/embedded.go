@@ -29,6 +29,7 @@ import (
 // dispatcher; there is no helper executable or local HTTP control listener.
 type Embedded struct {
 	Dispatcher *control.Dispatcher
+	Directory  *syncstate.Index
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
@@ -90,18 +91,26 @@ func startEmbeddedWithTerminals(ctx context.Context, c config.Config, providers 
 	}
 	d := &control.Dispatcher{Providers: providers, Execute: db.Execute, Assets: attachments, Preview: webpreview.NewHost(life)}
 	index := &syncstate.Index{DB: db, Epoch: device.Random()[:16]}
+	d.Directory = index
 	d.Sync = func(ctx context.Context, p provider.Provider, req control.Request) (any, error) {
 		return index.Sync(ctx, p, req.Provider, req.Epoch, req.After)
 	}
 	manager := host.New(c, d, ICE)
+	d.SetQuotaStore(db)
 	d.Local = manager.Local
 	d.Network = manager.Network
-	r := &Embedded{Dispatcher: d, ctx: life, cancel: cancel, done: make(chan struct{}), db: db}
+	r := &Embedded{Dispatcher: d, Directory: index, ctx: life, cancel: cancel, done: make(chan struct{}), db: db}
 	if factory != nil {
 		d.Terminals = terminal.New(life, factory)
 		r.closers = append(r.closers, d.Terminals.Close)
 	}
-	go func() { defer close(r.done); manager.Run(life) }()
+	go func() {
+		defer close(r.done)
+		var workers sync.WaitGroup
+		workers.Go(func() { d.RunQuota(life) })
+		manager.Run(life)
+		workers.Wait()
+	}()
 	return r, nil
 }
 

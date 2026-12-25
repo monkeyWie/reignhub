@@ -44,7 +44,7 @@ func (s *State) downloadButton(cx *core.Scope) core.Node {
 			c := palette(cx)
 			return core.Style{Background: c.elevated, BorderColor: c.border, Width: core.Pt(width())}
 		},
-		Children: []core.Node{label(cx, "下载", 14, false), s.downloadList(cx, func() core.Length { return core.Pt(width() - 2*inset) })},
+		Children: []core.Node{label(cx, title, 14, false), s.downloadList(cx, func() core.Length { return core.Pt(width() - 2*inset) })},
 	}
 	return core.View{Ref: ref, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{FlexShrink: core.Shrink(0)}, Children: []core.Node{trigger}}
 }
@@ -68,11 +68,12 @@ func (s *State) downloadList(cx *core.Scope, width func() core.Length) core.Node
 			}),
 		}}
 	}, Else: func(cx *core.Scope) core.Node {
-		return core.View{Style: core.Style{Padding: core.Symmetric(16, 0), AlignItems: core.AlignCenter}, Children: []core.Node{label(cx, "暂无下载记录", 13, true)}}
+		return core.View{Style: core.Style{Padding: core.Symmetric(16, 0), AlignItems: core.AlignCenter}, Children: []core.Node{label(cx, locales.For(cx).DownloadsEmpty(), 13, true)}}
 	}}
 }
 
 func (s *State) downloadRow(cx *core.Scope, task *attachmentDownload) core.Node {
+	l := locales.For(cx)
 	touch := ui.Touch(cx)
 	name := func() string {
 		if saved := task.status.Get().saved.name; saved != "" {
@@ -82,16 +83,23 @@ func (s *State) downloadRow(cx *core.Scope, task *attachmentDownload) core.Node 
 	}
 	title := singleLine(cx, name, 14, false)
 	title.MaxLines, title.Style.FontWeight, title.Style.WhiteSpace = 2, core.FontWeightMedium, core.WhiteSpaceNormal
+	detail := singleLine(cx, func() string {
+		status := task.status.Get()
+		if status.total < 0 {
+			return status.label(l)
+		}
+		return formatFileSize(status.total) + " · " + status.label(l)
+	}, 12, true)
+	detail.StyleFunc = func() core.Style {
+		if p := task.status.Get(); p.phase == "error" || p.actionError != "" {
+			return core.Style{Color: ui.ColorsOf(cx).Now().Danger}
+		}
+		return core.Style{Color: palette(cx).mutedText}
+	}
 	info := core.View{Style: fill.Merge(core.Style{Gap: 2}), Children: []core.Node{
-		title, singleLine(cx, func() string {
-			status := task.status.Get()
-			if status.total < 0 {
-				return status.label()
-			}
-			return formatFileSize(status.total) + " · " + status.label()
-		}, 12, true),
+		title, detail,
 		core.Show{When: func() bool { return task.status.Get().phase == "downloading" }, Then: func(cx *core.Scope) core.Node {
-			return ui.Progress{Label: "下载进度", Value: func() float32 { p := task.status.Get(); return float32(p.received) * 100 / float32(max(1, p.total)) }, Indeterminate: func() bool { return task.status.Get().total <= 0 }}
+			return ui.Progress{Label: l.DownloadProgressLabel(), Value: func() float32 { p := task.status.Get(); return float32(p.received) * 100 / float32(max(1, p.total)) }, Indeterminate: func() bool { return task.status.Get().total <= 0 }}
 		}},
 	}}
 	if !touch {
@@ -110,33 +118,40 @@ func (s *State) downloadRow(cx *core.Scope, task *attachmentDownload) core.Node 
 		}
 		return v
 	}
-	resume := core.Show{When: func() bool { return task.status.Get().phase == "error" && task.run != nil }, Then: func(cx *core.Scope) core.Node {
-		return action("resume-download", "继续下载", lucide.Play, func() { s.retryDownload(task) })
+	selectDirectory := core.Show{When: func() bool { return task.status.Get().phase == "error" && task.run != nil && task.directory == "" }, Then: func(cx *core.Scope) core.Node {
+		return action("choose-download-directory", l.ChooseDownloadDir(), lucide.FolderOpen, func() { s.chooseDownloadDirectory(task) })
 	}}
 	open := core.Show{When: func() bool { return task.status.Get().saved.path != "" }, Then: func(cx *core.Scope) core.Node {
 		saved := task.status.GetUntracked().saved
-		buttons := core.Group{action("open-download", "打开文件", lucide.ExternalLink, func() { s.openDownload(saved, false) })}
+		buttons := core.Group{action("open-download", l.OpenDownloadedFile(), lucide.ExternalLink, func() { s.openDownload(task, saved, false) })}
 		if cx.Env().OS() != core.OSIOS {
-			buttons = append(buttons, action("reveal-download", "打开所在文件夹", lucide.FolderOpen, func() { s.openDownload(saved, true) }))
+			buttons = append(buttons, action("reveal-download", openInFileManagerLabel(cx), lucide.FolderOpen, func() { s.openDownload(task, saved, true) }))
 		}
 		return buttons
 	}}
-	remove := action("remove-download", "删除下载记录", lucide.Trash, func() { s.removeDownload(task) })
+	remove := action("remove-download", l.RemoveDownloadRecord(), lucide.Trash, func() { s.removeDownload(task) })
 	// A file already handed to the system writer must finish before its record can be removed.
 	remove.Disabled = func() bool { return task.status.Get().phase == "saving" }
 	removeStyle := remove.StyleFunc
 	remove.StyleFunc = func() core.Style { st := removeStyle(); st.Disabled = &core.Style{Opacity: core.Alpha(.35)}; return st }
 	return core.View{TestID: "download-row", Style: core.Style{Width: core.Pct(100), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(58), Padding: core.Symmetric(7, 0)},
 		Children: []core.Node{attachmentFileIcon(cx, task.name, 20), info,
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.Shrink(0)}, Children: []core.Node{resume, open, remove}},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.Shrink(0)}, Children: []core.Node{selectDirectory, open, remove}},
 		}}
 }
 
-func (s *State) openDownload(file savedDownload, folder bool) {
+func (s *State) openDownload(task *attachmentDownload, file savedDownload, folder bool) {
 	openSavedDownload(s.cx, file, folder, func(err error) {
-		if err != nil {
-			s.showNotice(choose(folder, "无法打开所在文件夹：", "无法打开文件：") + err.Error())
+		p := task.status.GetUntracked()
+		if p.phase != "complete" {
+			return
 		}
+		p.actionError = ""
+		if err != nil {
+			l := s.messages()
+			p.actionError = choose(folder, l.CannotOpenFolder(), l.CannotOpenFile())
+		}
+		task.status.Set(p)
 	})
 }
 

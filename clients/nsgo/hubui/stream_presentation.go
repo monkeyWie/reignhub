@@ -5,6 +5,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/monkeyWie/reignhub/pkg/messagecontent"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -40,7 +42,13 @@ func smoothReply(cx *core.Scope, text func() string, animate func() bool) func()
 			shown.Set(target)
 			return
 		}
-		suffix := []rune(strings.TrimPrefix(target, current))
+		// A visual reference must reach the embed renderer atomically.
+		added := strings.TrimPrefix(target, current)
+		if strings.Contains(added, messagecontent.VisualizationPrefix) {
+			shown.Set(target)
+			return
+		}
+		suffix := []rune(added)
 		duration := min(180*time.Millisecond, time.Duration(len(suffix))*18*time.Millisecond)
 		if duration <= 0 {
 			shown.Set(target)
@@ -80,6 +88,6 @@ func (s *State) syncIndicator(cx *core.Scope) core.Node {
 				return core.Style{Background: palette(cx).mutedText, Animated: &core.AnimatedStyle{Opacity: opacity}}
 			}})
 		}
-		return core.View{TestID: "transcript-syncing", Role: core.RoleGroup, Label: "正在同步消息", PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Bottom: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(22), ZIndex: 2, Direction: core.Row, Gap: 5, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: dots}
+		return core.View{TestID: "transcript-syncing", Role: core.RoleGroup, Label: locales.For(cx).SyncingMessages(), PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Bottom: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(22), ZIndex: 2, Direction: core.Row, Gap: 5, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: dots}
 	}}
 }

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/qent/punch"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
@@ -32,7 +32,7 @@ func main() {
 	expect := flag.String("expect", "tcp", "expected path: tcp or relay")
 	flag.Parse()
 	if *mode == "server" {
-		s, err := connectivity.ListenTCPSTUN(":26331")
+		s, err := punch.ListenTCPSTUN(":26331")
 		if err != nil {
 			log.Fatal(err)
 		}

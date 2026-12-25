@@ -1,33 +1,17 @@
 ---
-title: ACP agents
-description: Connect Claude Code, Cursor, DeepSeek Harness and other ACP agents.
+title: Custom ACP agents
+description: Configure a local launch command for an agent outside the built-in list.
 ---
 
-[Agent Client Protocol](https://agentclientprotocol.com/) gives local agents a shared conversation interface. ReignHub uses the [Go ACP SDK](https://github.com/coder/acp-go-sdk) over standard input/output and negotiates ACP v1.
+For Antigravity, Claude Code or another built-in agent, choose its [installation guide](/docs/agents). ReignHub already includes a preset for each one.
 
-## Install and sign in
+## Prepare the program
 
-Install the agent on the host computer and complete its own CLI sign-in. ReignHub connects automatically when the agent is ready. Its switch defaults on; use **Settings → Agent** to turn it off or adjust setup. Installing ReignHub does not install agents or model subscriptions.
-
-| Agent            | Executable         | Arguments                                 | Environment                          |
-| ---------------- | ------------------ | ----------------------------------------- | ------------------------------------ |
-| Claude Code      | `claude-agent-acp` | None                                      | `CLAUDE_AGENT_ACP_EXPERIMENTAL_V2=0` |
-| Cursor           | `cursor-agent`     | `acp`                                     | Agent defaults                       |
-| OpenCode         | `opencode`         | `acp`                                     | Agent defaults                       |
-| Grok Build       | `grok`             | `--permission-mode default agent stdio`   | Agent defaults                       |
-| Antigravity      | `agy`              | `acp`                                     | Agent defaults                       |
-| Kiro             | `kiro-cli`         | `acp --agent-engine=v3 --auth-method=cli` | Agent defaults                       |
-| Muse Code        | `muse`             | `acp`                                     | `MUSE_EXPERIMENTAL_ACP=on`           |
-| DeepSeek Harness | `dsh`              | `--profile acp`                           | Agent defaults                       |
-| Gemini CLI       | `gemini`           | `--acp`                                   | Agent defaults                       |
-
-Claude Code uses the [Claude Agent ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp). Install it with `npm install -g @agentclientprotocol/claude-agent-acp` if you do not have its standalone executable. The preset selects ACP v1 explicitly.
-
-Use a current agent version that provides the listed entry point. Muse's ACP entry point is experimental and requires the environment flag shown above. Official commands and distribution details are also listed in the [ACP Registry](https://agentclientprotocol.com/get-started/registry).
+Install the agent on the computer that will run it and sign in. Confirm that the agent supports [ACP](https://agentclientprotocol.com/) over standard input and output. Find the executable and arguments in its documentation.
 
 ## Custom agents
 
-Choose **Add ACP Agent** in **Settings → Agent** on the host. Enter a unique instance ID and a configuration:
+In **Settings → Agent Management**, choose **Add Agent**. Enter a unique ID such as `my-agent`. Replace the executable path and arguments below with the ones you found.
 
 ```json
 {
@@ -39,9 +23,30 @@ Choose **Add ACP Agent** in **Settings → Agent** on the host. Enter a unique i
 }
 ```
 
-Save and restart ReignHub; the instance connects automatically when configured. Existing presets have a **Configure** action for changing executable paths, arguments and environment variables. Multiple IDs can launch the same agent with different settings. Account isolation follows the agent's own configuration.
+Save and restart ReignHub to connect. Existing presets have a **Configure** action for changing executable paths, arguments and environment variables. Multiple IDs can launch the same agent with different settings. Account isolation follows the agent's own configuration.
 
-Arguments are literal array elements. There is no shell expansion: use an executable path, separate arguments and the `env` map, rather than a shell command string. On Windows, use an `.exe`, or `node.exe` with the JavaScript entry point in `args`, for npm-based agents. Keep credentials in the agent's own login store or host environment. Agent launch settings stay on the host and cannot be edited by remote controllers.
+Use a separate array element for each argument. ReignHub passes arguments literally and reads environment variables from `env`. On Windows, use an `.exe`, or `node.exe` with the JavaScript entry point in `args`, for npm-based agents. Keep credentials in the agent's own login store or host environment. Agent launch settings stay on the host and cannot be edited by remote controllers.
+
+## Windows npm
+
+If PowerShell can run a command but ReignHub rejects a `.cmd` launcher, use Node.js to run the package’s JavaScript file directly. In PowerShell, find Node.js and the global package directory.
+
+```powershell
+(Get-Command node.exe).Source
+npm root -g
+```
+
+In **Settings → Agent Management**, right-click the agent and edit its configuration. Keep other fields. Set `command` to the first result. Join the second result to the script path in your agent’s guide. Put that full path first in `args`, followed by the original arguments. Use forward slashes in JSON. Replace the sample paths in this Gemini CLI example, save and restart ReignHub.
+
+```json
+{
+  "command": "C:/Program Files/nodejs/node.exe",
+  "args": [
+    "C:/Users/Alex/AppData/Roaming/npm/node_modules/@google/gemini-cli/bundle/gemini.js",
+    "--acp"
+  ]
+}
+```
 
 ## Sessions, models and approvals
 

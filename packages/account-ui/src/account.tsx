@@ -1,5 +1,6 @@
 "use client";
 import { BrandMark } from "./brand-mark";
+import icons from "../../../internal/brandicons/paths.json";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "./ui";
 import { EmailSignIn } from "./email-sign-in";
@@ -165,6 +166,22 @@ export function AccountPage({
       setBusy(false);
     }
   }
+  const social = (["github", "google"] as const)
+    .filter((p) => providers.includes(p))
+    .map((p) => (
+      <Button key={p} disabled={busy} onClick={() => login(p)}>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path d={icons[p]} />
+        </svg>
+        {p === "github" ? "GitHub" : "Google"}
+      </Button>
+    ));
   return (
     <main className="account-page">
       <nav>
@@ -371,25 +388,21 @@ export function AccountPage({
         </>
       ) : (
         <section className="sign-in-panel">
-          <h1>登录 ReignHub</h1>
-          {(providers.includes("email") || providers.includes("password")) && (
+          {providers.includes("email") || providers.includes("password") ? (
             <EmailSignIn
               methods={providers}
               busy={busy}
               setBusy={setBusy}
               request={emailLogin}
+              social={social}
             />
-          )}
-          {providers.some((p) => p === "google" || p === "github") && (
-            <div className="login-actions">
-              {providers
-                .filter((p) => p === "google" || p === "github")
-                .map((p) => (
-                  <Button key={p} disabled={busy} onClick={() => login(p)}>
-                    {p === "github" ? "GitHub" : "Google"} 登录
-                  </Button>
-                ))}
-            </div>
+          ) : (
+            <>
+              <h1>登录 ReignHub</h1>
+              {social.length > 0 && (
+                <div className="sign-in-methods">{social}</div>
+              )}
+            </>
           )}
           {error && (
             <p className="account-message" role="status">

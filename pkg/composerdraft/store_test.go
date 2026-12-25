@@ -86,3 +86,30 @@ func TestDraftFailedCommitRecoveryAndValidation(t *testing.T) {
 		t.Fatal("removed attachments leaked")
 	}
 }
+
+func TestDraftReferencesValidateAndClearWithText(t *testing.T) {
+	ctx := t.Context()
+	store := &memoryStore{values: map[string]json.RawMessage{}}
+	p := map[string]any{"provider": "p", "session": "s"}
+	save := func(d Draft) error {
+		p["draft"] = d
+		_, err := Call(ctx, store, "client.draft.put", "target", p)
+		return err
+	}
+	refs := json.RawMessage(`[{"agent":"fixture"}]`)
+	if err := save(Draft{Text: "with reference", References: refs}); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`null`, `{}`, `[42`, `["` + strings.Repeat("x", 1<<20) + `"]`} {
+		if err := save(Draft{Text: "invalid", References: json.RawMessage(raw)}); err == nil {
+			t.Fatal("accepted invalid references")
+		}
+	}
+	value, err := Call(ctx, store, "client.draft.get", "target", p)
+	if err != nil || string(value.(Draft).References) != string(refs) || value.(Draft).Text != "with reference" {
+		t.Fatal(value, err)
+	}
+	if err = save(Draft{References: json.RawMessage(` [ ] `)}); err != nil || len(store.values) != 0 {
+		t.Fatal("empty reference array kept draft alive", err)
+	}
+}

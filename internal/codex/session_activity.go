@@ -12,6 +12,64 @@ import (
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
+// ScheduledSessionReady handles the Codex states left by a failed or unloaded
+// thread. The scheduler has already checked the last turn and queue. A private
+// reader can see notLoaded even while another writer is running the thread.
+func (p *Provider) ScheduledSessionReady(ctx context.Context, history provider.Transcript) bool {
+	s := history.Session
+	if s.Status != "notLoaded" && s.Status != "systemError" {
+		return false
+	}
+	b := p.appBridge()
+	if b == nil || !safeThreadID(s.ID) || ctx.Err() != nil || history.Queue == nil || len(history.Turns) == 0 {
+		return false
+	}
+	observed := history.Turns[len(history.Turns)-1]
+	if observed.ID == "" {
+		return false
+	}
+	p.mu.Lock()
+	for _, request := range p.pending {
+		if request.approval.SessionID == s.ID {
+			p.mu.Unlock()
+			return false
+		}
+	}
+	p.mu.Unlock()
+	locked, err := codexipc.WriterLocked(filepath.Join(b.home, "thread-writer-locks", s.ID+".lock"))
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	if !locked {
+		return true
+	}
+	if s.Status != "systemError" {
+		return false
+	}
+	if b.owns(s.ID) {
+		return true
+	}
+	// A held external writer must confirm the same terminal turn over IPC.
+	b.mu.Lock()
+	f := b.followed[s.ID]
+	if b.conn == nil || !b.conn.Alive() || f == nil || f.owner == "" || f.err != nil || f.refreshErr != nil || f.refresh != nil || f.refreshGeneration != f.refreshedGeneration {
+		b.mu.Unlock()
+		return false
+	}
+	raw := f.state
+	b.mu.Unlock()
+	state := decodeObject(raw)
+	if stringValue(state["id"]) != s.ID || stringValue(object(state["threadRuntimeStatus"])["type"]) != "systemError" || len(array(state["requests"])) != 0 {
+		return false
+	}
+	turns, _, err := stateTurns(state)
+	if err != nil || len(turns) == 0 {
+		return false
+	}
+	last := turns[len(turns)-1]
+	return stringValue(last["id"]) == observed.ID && stringValue(last["status"]) == observed.Status
+}
+
 // The private reader's notLoaded status is not the App owner's runtime status.
 // Probe only OS-locked threads, follow their existing owner without resuming,
 // and return metadata to the controller. No history RPC is issued for the list.

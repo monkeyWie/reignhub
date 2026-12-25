@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,9 +13,14 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/monkeyWie/qent/packet"
+	qframe "github.com/monkeyWie/qent/packet/frame"
+	"github.com/monkeyWie/qent/packet/secure"
+	"github.com/monkeyWie/qent/punch"
+	qroute "github.com/monkeyWie/qent/route"
+	qrtc "github.com/monkeyWie/qent/transport/webrtc"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/device"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/transport"
 	"github.com/pion/ice/v4"
@@ -31,18 +35,19 @@ type Options struct {
 	DirectoryChanged  func()                       `json:"-"`
 	AccountRemoved    func(client, binding string) `json:"-"`
 	directOnly        bool
+	tailcat           bool
 	channel           string
 	group             *signalGroup
 	nodeEndpoint      string
 	logicalID         string
 	status            *HostStatus
-	DirectAddresses   func() []nativepath.Endpoint                `json:"-"`
-	RememberAddresses func([]nativepath.Endpoint)                 `json:"-"`
+	DirectAddresses   func() []packet.Endpoint                    `json:"-"`
+	RememberAddresses func([]packet.Endpoint)                     `json:"-"`
 	Credentials       *relay.RouteCredentials                     `json:"-"`
 	FetchRoutes       func(context.Context) (relay.Routes, error) `json:"-"`
 	SaveRoutes        func(context.Context, relay.Routes) error   `json:"-"`
 	OnClientInfo      func(string, device.ClientInfo) error       `json:"-"`
-	Progress          func(connectivity.Progress)                 `json:"-"`
+	Progress          func(qroute.Progress)                       `json:"-"`
 	PublicSTUN        []string
 	SelfSTUN          []string
 	GrantRequired     bool
@@ -51,7 +56,7 @@ type Options struct {
 	RelayName         string
 	TCPTrace          func(string, ...any) `json:"-"`
 	ICEServers        []webrtc.ICEServer
-	TCPSTUN           []string // TCP STUN host:port endpoints, discovered via /p2p/v3/config
+	TCPSTUN           []string // TCP STUN host:port endpoints, discovered via /p2p/v1/config
 	DisableNative     bool
 	DisableQUIC       bool
 	DisableTCP        bool
@@ -64,21 +69,21 @@ type wire struct {
 	logicalID         string
 	independent       *independentPath
 	native            nativeState
-	addresses         connectivity.CandidateAddresses
+	addresses         qroute.CandidateAddresses
 	meter             transport.Meter
 	progressMu        sync.Mutex
-	progressLast      map[string]connectivity.Progress
+	progressLast      map[string]qroute.Progress
 	ws                *websocket.Conn
 	signalLost        atomic.Bool
 	relayLink         *relayLink
 	grantMu           sync.RWMutex
 	grant             string
-	crypto            *cryptor
-	base              *cryptor
+	crypto            *secure.Cipher
+	base              *secure.Cipher
 	key, clientNonce  string
 	ready             chan struct{}
 	handshakeError    error
-	advertised        []nativepath.Endpoint
+	advertised        []packet.Endpoint
 	device            string
 	peer              string
 	host              bool
@@ -87,35 +92,43 @@ type wire struct {
 	cancel            context.CancelFunc
 	mu                sync.Mutex
 	mappingNet        *iceMappingNet
-	remoteMappings    connectivity.CandidateMappings
-	pc                *webrtc.PeerConnection
+	remoteMappings    qroute.CandidateMappings
+	pc                *qrtc.Trickle
 	dc                *webrtc.DataChannel
+	dcLowCh           chan struct{}
 	direct            bool
 	chunks            map[string]*assembly
 	chunkBytes        int
 	sender            transport.Sender
 	quicBulkSender    transport.Sender
+	flowMu            sync.Mutex
+	flowGates         map[string]*flowGate
 	signalMu          sync.Mutex
-	candidates        []webrtc.ICECandidateInit
 	tcpMu             sync.Mutex
 	tcpSelectMu       sync.Mutex
-	tcpLocalCandidate connectivity.TCPCandidate
-	tcpAgent          *connectivity.TCPAgent
+	tcpLocalCandidate punch.TCPCandidate
+	tcpAgent          *punch.TCPAgent
 	tcpStarted        bool
 	tcpKey            [32]byte
 	tcp               *tcpPath
 	onData            func([]byte)
 	wantsResponse     func(string) bool
 }
-type chunk = transport.Chunk
+type chunk = qframe.Chunk
 type assembly struct {
 	encoding string
 	rawSize  int
 	request  string
 	parts    [][]byte
 	count    int
+	size     int
 	updated  time.Time
 }
+
+const (
+	maxAssemblies = 128
+	maxChunkBytes = 20 << 20
+)
 
 // A WebSocket-only relay can be verified eagerly in relay-only mode. With a
 // native listener, both fallback setups belong to the live peer instead.
@@ -124,7 +137,7 @@ func dialService(ctx context.Context, p Pairing, role string, timeout time.Durat
 	if err != nil || !opts.RelayOnly || !welcome.AllowRelay {
 		return ws, nil, welcome, err
 	}
-	connectivity.Report(ctx, "relay-ready", "准备备用中继通道", timeout)
+	qroute.Report(ctx, "relay-ready", "准备备用中继通道", timeout)
 	setup, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
 	data, err := openRelaySocket(setup, relayEndpoint(p, role, welcome.Peer), p.RelayToken, welcome.Peer)
@@ -139,12 +152,12 @@ func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Durati
 		return nil, relay.Frame{}, err
 	}
 	u, _ := url.Parse(p.Relay)
-	u.Path = "/p2p/v3/signal"
+	u.Path = "/p2p/v1/signal"
 	q := u.Query()
 	q.Set("role", role)
 	q.Set("id", p.Host)
 	u.RawQuery = q.Encode()
-	connectivity.Report(ctx, "signal", "正在建立信令连接", timeout)
+	qroute.Report(ctx, "signal", "正在建立信令连接", timeout)
 	signalCtx, stopSignal := context.WithTimeout(ctx, timeout)
 	defer stopSignal()
 	ws, resp, err := dialWebSocket(signalCtx, u.String(), p.RelayToken, "signal")
@@ -163,17 +176,17 @@ func dialSignal(ctx context.Context, p Pairing, role string, timeout time.Durati
 		ws.CloseNow()
 		return nil, relay.Frame{}, errors.New("invalid relay handshake")
 	}
-	if f.Protocol != 3 {
+	if f.Protocol != 1 {
 		ws.CloseNow()
 		return nil, relay.Frame{}, errors.New("unsupported service protocol")
 	}
-	connectivity.Note(ctx, "signal", "signal", "信令连接已建立", u.Scheme+"://"+u.Host+"/p2p/v3/signal", "success")
+	qroute.Note(ctx, "signal", "signal", "信令连接已建立", u.Scheme+"://"+u.Host+"/p2p/v1/signal", "success")
 	return ws, f, nil
 }
 
 func relayEndpoint(p Pairing, role, peer string) string {
 	u, _ := url.Parse(p.Relay)
-	u.Path = "/p2p/v3/relay"
+	u.Path = "/p2p/v1/relay"
 	q := u.Query()
 	q.Set("id", p.Host)
 	q.Set("role", role)
@@ -188,24 +201,98 @@ func newWire(ctx context.Context, ws *websocket.Conn, peer, key string, host boo
 		opts.ICEServers = policy.Servers()
 		opts.PublicSTUN, opts.SelfSTUN, opts.TCPSTUN = policy.PublicSTUN, policy.SelfSTUN, policy.TCPSTUN
 	}
-	derived := sha256.Sum256([]byte("reign/p2p/peer/" + peer + "/" + key))
-	crypto, err := newCryptor(hex.EncodeToString(derived[:]))
+	crypto, err := secure.Handshake(key, peer)
 	if err != nil {
 		return nil, err
 	}
-	// Handshake packets use random nonces under the long-term PSK. Data keys
-	// additionally bind fresh randomness from both ends, even if relay IDs repeat.
-	crypto.random = true
 	life, cancel := context.WithCancel(ctx)
-	return &wire{ws: ws, peer: peer, base: crypto, key: key, clientNonce: relay.ID() + relay.ID(), ready: make(chan struct{}), host: host, opts: opts, ctx: life, cancel: cancel, chunks: make(map[string]*assembly), onData: onData}, nil
+	w := &wire{native: nativeState{pin: make(chan string, 1), hello: make(chan []byte, 1)}, ws: ws, peer: peer, base: crypto, key: key, clientNonce: relay.ID() + relay.ID(), ready: make(chan struct{}), host: host, opts: opts, ctx: life, cancel: cancel, chunks: make(map[string]*assembly), dcLowCh: make(chan struct{}, 1), onData: onData}
+	w.sender.DeferBulk = w.webrtcBulkBackpressured
+	return w, nil
+}
+
+const (
+	webrtcBulkHighIdle   = 512 << 10
+	webrtcBulkLowIdle    = 256 << 10
+	webrtcBulkHighActive = 128 << 10
+	webrtcBulkLowActive  = 64 << 10
+	webrtcInteractiveWin = 500 * time.Millisecond
+)
+
+type flowGate struct {
+	ch   chan struct{}
+	refs int
+}
+
+// acquireFlowGate serializes multi-chunk Bulk responses that intentionally
+// share one transfer flow (for example parallel range reads of the same
+// attachment) so each response finishes contiguously instead of interleaving
+// 4 KiB chunks N-ways. Independent files, other groups, and higher priority
+// frames still interleave/preempt at every 4 KiB chunk boundary in Sender.
+func (w *wire) acquireFlowGate(ctx context.Context, flow string) (func(), error) {
+	w.flowMu.Lock()
+	if w.flowGates == nil {
+		w.flowGates = make(map[string]*flowGate)
+	}
+	g := w.flowGates[flow]
+	if g == nil {
+		g = &flowGate{ch: make(chan struct{}, 1)}
+		w.flowGates[flow] = g
+	}
+	g.refs++
+	w.flowMu.Unlock()
+
+	releaseRef := func() {
+		w.flowMu.Lock()
+		g.refs--
+		if g.refs == 0 && w.flowGates[flow] == g {
+			delete(w.flowGates, flow)
+		}
+		w.flowMu.Unlock()
+	}
+
+	select {
+	case g.ch <- struct{}{}:
+		return func() {
+			<-g.ch
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	case <-w.ctx.Done():
+		releaseRef()
+		return nil, w.ctx.Err()
+	}
+}
+
+func (w *wire) webrtcBulkLimits() (high, low uint64) {
+	if w.sender.HighPriorityActive(webrtcInteractiveWin) {
+		return webrtcBulkHighActive, webrtcBulkLowActive
+	}
+	return webrtcBulkHighIdle, webrtcBulkLowIdle
+}
+
+func (w *wire) webrtcBulkBackpressured() bool {
+	if w.native.direct.Load() != nil {
+		return false
+	}
+	w.mu.Lock()
+	dc, direct := w.dc, w.direct
+	w.mu.Unlock()
+	if !direct || dc == nil {
+		return false
+	}
+	high, low := w.webrtcBulkLimits()
+	if dc.BufferedAmount() > high {
+		dc.SetBufferedAmountLowThreshold(low)
+		return true
+	}
+	return false
 }
 
 func (w *wire) aad(kind string, out bool) string {
-	direction := "c2h"
-	if w.host == out {
-		direction = "h2c"
-	}
-	return "reign/p2p/" + w.peer + "/" + direction + "/" + kind
+	return secure.AAD(w.peer, kind, w.host == out)
 }
 func (w *wire) relaySend(kind string, data []byte) error {
 	return w.relaySendContext(w.ctx, kind, data)
@@ -215,7 +302,7 @@ func (w *wire) relaySendContext(parent context.Context, kind string, data []byte
 	if crypto == nil {
 		return errors.New("handshake not ready")
 	}
-	sealed, err := crypto.seal(w.aad(kind, true), data)
+	sealed, err := crypto.Seal(w.aad(kind, true), data)
 	if err != nil {
 		return err
 	}
@@ -225,7 +312,7 @@ func (w *wire) relaySendContext(parent context.Context, kind string, data []byte
 		f.Peer = strings.TrimSuffix(w.peer, "/"+f.Channel)
 	}
 	raw, _ := json.Marshal(f)
-	ctx, cancel := context.WithTimeout(parent, connectivity.StageTimeout)
+	ctx, cancel := context.WithTimeout(parent, qroute.StageTimeout)
 	defer cancel()
 	if w.independent != nil {
 		return w.independent.link.Send(ctx, 0, append([]byte{2}, raw...))
@@ -244,16 +331,12 @@ func (w *wire) receive(f relay.Frame) {
 	if crypto == nil {
 		return
 	}
-	plain, err := crypto.open(w.aad(f.Kind, false), f.Body)
+	plain, err := crypto.Open(w.aad(f.Kind, false), f.Body)
 	if err != nil {
 		return
 	}
 	if f.Kind == "hello" {
 		w.hello(plain)
-		return
-	}
-	if f.Kind == "data" {
-		w.onData(plain)
 		return
 	}
 	if f.Kind == "signal" && !w.opts.RelayOnly {
@@ -272,7 +355,10 @@ func (w *wire) path() string {
 	direct := w.direct
 	w.mu.Unlock()
 	if w.native.direct.Load() != nil {
-		return "P2P · QUIC"
+		if addr := w.native.outer.Load(); addr != nil && *addr != "" {
+			return "P2P · Tailcat"
+		}
+		return "Relay · DERP"
 	}
 	if direct {
 		return "P2P · WebRTC"
@@ -301,6 +387,8 @@ func (w *wire) close() {
 	w.mu.Lock()
 	pc := w.pc
 	w.direct = false
+	w.chunks = nil
+	w.chunkBytes = 0
 	w.mu.Unlock()
 	if pc != nil {
 		_ = pc.Close()
@@ -310,7 +398,7 @@ func (w *wire) waitPath(ctx context.Context) error {
 	if routeRank(w.path()) > 0 {
 		return nil
 	}
-	deadline := time.NewTimer(connectivity.StageTimeout)
+	deadline := time.NewTimer(qroute.StageTimeout)
 	defer deadline.Stop()
 	tick := time.NewTicker(15 * time.Millisecond)
 	defer tick.Stop()
@@ -340,20 +428,34 @@ func (w *wire) sendContext(ctx context.Context, request string, data []byte) err
 	if len(data) > 16<<20 {
 		return errors.New("response exceeds 16 MiB")
 	}
+	if transport.FlowFor(ctx) == "" {
+		ctx = transport.WithFlow(ctx, request)
+	}
+	flow := transport.FlowFor(ctx)
 	priority := transport.PriorityFor(ctx, len(data))
 	rawSize := len(data)
-	data, encoding, err := transport.Encode(data)
+	data, encoding, err := qframe.Encode(data)
 	if err != nil {
 		return err
 	}
 	id := relay.ID()
-	total := max(1, (len(data)+transport.ChunkSize-1)/transport.ChunkSize)
+	total := max(1, (len(data)+qframe.ChunkSize-1)/qframe.ChunkSize)
+	if total > 1 && priority == transport.Bulk && flow != "" && flow != request {
+		release, err := w.acquireFlowGate(ctx, flow)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	for i := 0; i < total; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		start, end := i*transport.ChunkSize, min((i+1)*transport.ChunkSize, len(data))
-		part, _ := json.Marshal(chunk{Request: request, ID: id, Index: i, Total: total, Encoding: encoding, RawSize: rawSize, Data: data[start:end]})
+		start, end := i*qframe.ChunkSize, min((i+1)*qframe.ChunkSize, len(data))
+		part, err := (chunk{Request: request, ID: id, Index: i, Total: total, Encoding: encoding, RawSize: rawSize, Data: data[start:end]}).MarshalBinary()
+		if err != nil {
+			return err
+		}
 		sender := &w.sender
 		// Independent QUIC flow control lets a small live RPC pass a bulk
 		// stream whose write is currently blocked by the remote window.
@@ -377,7 +479,7 @@ func (w *wire) sendPart(ctx context.Context, part []byte, priority transport.Pri
 		return err
 	}
 	w.mu.Lock()
-	dc, direct, crypto := w.dc, w.direct, w.crypto
+	dc, direct, crypto, lowCh := w.dc, w.direct, w.crypto, w.dcLowCh
 	w.mu.Unlock()
 	if crypto == nil {
 		return errors.New("handshake not ready")
@@ -393,7 +495,7 @@ func (w *wire) sendPart(ctx context.Context, part []byte, priority transport.Pri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	sealed, err := crypto.seal(w.aad("chunk", true), part)
+	sealed, err := crypto.Seal(w.aad("chunk", true), part)
 	if err != nil {
 		return err
 	}
@@ -445,17 +547,28 @@ func (w *wire) sendPart(ctx context.Context, part []byte, priority transport.Pri
 		}
 		return nil
 	}
+	maxBuffered := uint64(512 << 10)
+	lowThreshold := uint64(webrtcBulkLowIdle)
+	if priority == transport.Bulk {
+		maxBuffered, lowThreshold = w.webrtcBulkLimits()
+	}
 	deadline := time.Now().Add(8 * time.Second)
-	for dc.BufferedAmount() > 512<<10 {
+	for dc.BufferedAmount() > maxBuffered {
+		dc.SetBufferedAmountLowThreshold(lowThreshold)
 		if time.Now().After(deadline) {
 			return errors.New("P2P backpressure timeout")
 		}
+		timer := time.NewTimer(5 * time.Millisecond)
 		select {
+		case <-lowCh:
+			timer.Stop()
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
 		case <-w.ctx.Done():
+			timer.Stop()
 			return w.ctx.Err()
-		case <-time.After(10 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 	if err = dc.Send(sealed); err != nil {
@@ -471,12 +584,12 @@ func (w *wire) onChunk(data []byte) {
 	if crypto == nil {
 		return
 	}
-	plain, err := crypto.open(w.aad("chunk", false), data)
+	plain, err := crypto.Open(w.aad("chunk", false), data)
 	if err != nil {
 		return
 	}
 	var c chunk
-	if json.Unmarshal(plain, &c) != nil || !c.Valid() {
+	if c.UnmarshalBinary(plain) != nil {
 		return
 	}
 	w.meter.Received(len(plain))
@@ -484,20 +597,34 @@ func (w *wire) onChunk(data []byte) {
 		w.discardResponse(c.Request)
 		return
 	}
+	// Single-chunk control, cancel and live replies bypass the multi-chunk
+	// reassembly table so heavy transfer backlogs can never drop them.
+	if c.Total == 1 && c.Index == 0 {
+		decoded, err := qframe.Decode(c.Data, c.Encoding, c.RawSize)
+		if err == nil {
+			w.onData(decoded)
+		}
+		return
+	}
 	w.mu.Lock()
+	if w.chunks == nil {
+		if w.ctx != nil && w.ctx.Err() != nil {
+			w.mu.Unlock()
+			return
+		}
+		w.chunks = make(map[string]*assembly)
+	}
 	for id, a := range w.chunks {
 		// Expire abandoned fragments by inactivity, never by total transfer
 		// duration: a large snapshot may legitimately take minutes to arrive.
 		if time.Since(a.updated) > 2*time.Minute {
-			for _, p := range a.parts {
-				w.chunkBytes -= len(p)
-			}
+			w.chunkBytes -= a.size
 			delete(w.chunks, id)
 		}
 	}
 	a := w.chunks[c.ID]
 	if a == nil {
-		if len(w.chunks) >= 64 || w.chunkBytes > 20<<20 {
+		if len(w.chunks) >= maxAssemblies || w.chunkBytes+len(c.Data) > maxChunkBytes {
 			w.mu.Unlock()
 			return
 		}
@@ -508,39 +635,45 @@ func (w *wire) onChunk(data []byte) {
 		w.mu.Unlock()
 		return
 	}
+	if a.size+len(c.Data) > qframe.MaxPayload || w.chunkBytes+len(c.Data) > maxChunkBytes {
+		w.chunkBytes -= a.size
+		delete(w.chunks, c.ID)
+		w.mu.Unlock()
+		return
+	}
 	a.updated = time.Now()
 	a.parts[c.Index] = c.Data
 	a.count++
+	a.size += len(c.Data)
 	w.chunkBytes += len(c.Data)
 	if a.count != c.Total {
 		w.mu.Unlock()
 		return
 	}
-	var full []byte
+	full := make([]byte, 0, a.size)
 	for _, part := range a.parts {
 		full = append(full, part...)
-		w.chunkBytes -= len(part)
 	}
+	w.chunkBytes -= a.size
 	delete(w.chunks, c.ID)
 	w.mu.Unlock()
-	decoded, err := transport.Decode(full, a.encoding, a.rawSize)
+	decoded, err := qframe.Decode(full, a.encoding, a.rawSize)
 	if err == nil {
 		w.onData(decoded)
 	}
 }
-func (w *wire) setup() (*webrtc.PeerConnection, error) {
+func (w *wire) setup() (*qrtc.Trickle, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.pc != nil {
 		return w.pc, nil
 	}
 	w.mappingNet = newICEMappingNet()
-	var setting webrtc.SettingEngine
+	p := qrtc.Provider{STUN: w.stunURLs()}
 	if w.mappingNet != nil {
-		setting.SetNet(w.mappingNet)
+		p.Net = w.mappingNet
 	}
-	api := webrtc.NewAPI(webrtc.WithSettingEngine(setting))
-	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: connectivity.STUNOnly(w.opts.ICEServers)})
+	pc, err := p.NewTrickle(func(raw []byte) error { return w.relaySend("signal", raw) })
 	if err != nil {
 		return nil, err
 	}
@@ -560,7 +693,7 @@ func (w *wire) setup() (*webrtc.PeerConnection, error) {
 			} else {
 				w.progress("ice", "udp", "UDP 候选地址收集结束", fmt.Sprintf("共 %d 个候选，正在检查可用直连路径", candidateCount.Load()), "success")
 			}
-			go w.reportSTUNStats(pc)
+			go w.reportSTUNStats(pc.PeerConnection)
 			return
 		}
 		candidateCount.Add(1)
@@ -601,13 +734,25 @@ func (w *wire) setup() (*webrtc.PeerConnection, error) {
 	return pc, nil
 }
 func (w *wire) attach(dc *webrtc.DataChannel) {
-	if dc.Label() != "reign.p2p" {
+	if dc.Label() != packet.DataChannel {
 		_ = dc.Close()
 		return
 	}
 	w.mu.Lock()
 	w.dc = dc
+	if w.dcLowCh == nil {
+		w.dcLowCh = make(chan struct{}, 1)
+	}
+	lowCh := w.dcLowCh
 	w.mu.Unlock()
+	dc.SetBufferedAmountLowThreshold(webrtcBulkLowIdle)
+	dc.OnBufferedAmountLow(func() {
+		w.sender.Wake()
+		select {
+		case lowCh <- struct{}{}:
+		default:
+		}
+	})
 	dc.OnOpen(func() {
 		w.mu.Lock()
 		w.direct = true
@@ -628,8 +773,9 @@ func (w *wire) offer() {
 	if w.opts.RelayOnly {
 		return
 	}
-	if w.native.quicEnabled.Load() {
-		go w.startQUIC(quicSignal{})
+	if w.native.enabled.Load() {
+		w.startTailcat()
+		return
 	}
 	w.startTCP()
 	if w.opts.DisableWebRTC {
@@ -640,33 +786,21 @@ func (w *wire) offer() {
 		w.progress("ice", "udp", "无法初始化 WebRTC 直连", err.Error(), "warning")
 		return
 	}
-	dc, err := pc.CreateDataChannel("reign.p2p", nil)
+	dc, err := pc.CreateDataChannel(packet.DataChannel, nil)
 	if err != nil {
 		w.progress("ice", "udp", "无法创建 WebRTC 数据通道", err.Error(), "warning")
 		return
 	}
 	w.attach(dc)
-	offer, err := pc.CreateOffer(nil)
-	if err != nil {
-		w.progress("ice", "udp", "无法创建 WebRTC 协商请求", err.Error(), "warning")
-		return
-	}
-	if err := w.local(pc, offer); err != nil {
+	if err := pc.Offer(); err != nil {
 		w.progress("ice", "udp", "WebRTC 候选收集或信令发送失败", err.Error(), "warning")
 	}
 }
-func (w *wire) local(pc *webrtc.PeerConnection, sdp webrtc.SessionDescription) error {
-	if err := pc.SetLocalDescription(sdp); err != nil {
-		return err
+func (w *wire) stunURLs() (urls []string) {
+	for _, server := range connectivity.STUNOnly(w.opts.ICEServers) {
+		urls = append(urls, server.URLs...)
 	}
-	// Trickle ICE: exchange SDP immediately. Public and self-hosted STUN
-	// candidates follow as they arrive; an unreachable server cannot stall LAN
-	// or IPv6 connectivity behind a full gathering timeout.
-	raw, err := json.Marshal(pc.LocalDescription())
-	if err != nil {
-		return err
-	}
-	return w.relaySend("signal", raw)
+	return
 }
 func (w *wire) signal(raw []byte) {
 	w.signalMu.Lock()
@@ -679,10 +813,36 @@ func (w *wire) signal(raw []byte) {
 	if json.Unmarshal(raw, &signal) != nil {
 		return
 	}
-	if signal.Type == "native-quic" {
-		var s quicSignal
-		if json.Unmarshal(raw, &s) == nil {
-			w.startQUIC(s)
+	if signal.Type == "tailcat" || signal.Type == "tailcat-path" {
+		if !w.native.enabled.Load() {
+			return
+		}
+		var msg struct {
+			Offer  json.RawMessage
+			Direct bool
+		}
+		if json.Unmarshal(raw, &msg) != nil {
+			return
+		}
+		if signal.Type == "tailcat-path" {
+			if w.host {
+				addr := ""
+				if msg.Direct {
+					addr = "direct"
+				}
+				w.native.outer.Store(&addr)
+			}
+			return
+		}
+		if len(msg.Offer) == 0 || len(msg.Offer) > 32768 {
+			return
+		}
+		select {
+		case w.native.hello <- msg.Offer:
+		default:
+		}
+		if w.host {
+			w.startTailcat()
 		}
 		return
 	}
@@ -709,13 +869,7 @@ func (w *wire) signal(raw []byte) {
 		if err != nil {
 			return
 		}
-		if pc.RemoteDescription() == nil {
-			if len(w.candidates) < 256 {
-				w.candidates = append(w.candidates, *signal.Candidate)
-			}
-		} else {
-			_ = pc.AddICECandidate(*signal.Candidate)
-		}
+		_ = pc.Candidate(*signal.Candidate)
 		return
 	}
 	var sdp webrtc.SessionDescription
@@ -729,34 +883,22 @@ func (w *wire) signal(raw []byte) {
 	if err != nil {
 		return
 	}
-	if err = pc.SetRemoteDescription(sdp); err != nil {
-		return
-	}
-	for _, candidate := range w.candidates {
-		_ = pc.AddICECandidate(candidate)
-	}
-	w.candidates = nil
-	if w.host {
-		answer, err := pc.CreateAnswer(nil)
-		if err == nil {
-			_ = w.local(pc, answer)
-		}
-	}
+	_ = pc.Description(sdp)
 }
 
 var nextRequest atomic.Uint64
 
 type helloMessage struct {
-	Logical     string                `json:"connection,omitempty"`
-	Direct      []nativepath.Endpoint `json:"direct,omitempty"`
-	Native      bool                  `json:"native,omitempty"`
-	QUIC        bool                  `json:"quic,omitempty"`
-	RPC         int                   `json:"rpc"`
-	ClientNonce string                `json:"clientNonce"`
-	HostNonce   string                `json:"hostNonce,omitempty"`
+	Logical     string            `json:"connection,omitempty"`
+	Direct      []packet.Endpoint `json:"direct,omitempty"`
+	Native      bool              `json:"native,omitempty"`
+	Tailcat     bool              `json:"tailcat,omitempty"`
+	RPC         int               `json:"rpc"`
+	ClientNonce string            `json:"clientNonce"`
+	HostNonce   string            `json:"hostNonce,omitempty"`
 }
 
-func (w *wire) cipher(kind string) *cryptor {
+func (w *wire) cipher(kind string) *secure.Cipher {
 	if kind == "hello" {
 		return w.base
 	}
@@ -765,7 +907,7 @@ func (w *wire) cipher(kind string) *cryptor {
 	return w.crypto
 }
 func (w *wire) handshake(ctx context.Context) error {
-	raw, _ := json.Marshal(helloMessage{Logical: w.opts.logicalID, RPC: transport.Version, ClientNonce: w.clientNonce, Native: !w.opts.DisableNative, QUIC: !w.opts.DisableQUIC && !w.opts.RelayOnly})
+	raw, _ := json.Marshal(helloMessage{Logical: w.opts.logicalID, RPC: qframe.Version, ClientNonce: w.clientNonce, Native: !w.opts.DisableNative, Tailcat: w.opts.tailcat && w.nodeTunnel()})
 	if err := w.relaySendContext(ctx, "hello", raw); err != nil {
 		return err
 	}
@@ -789,12 +931,12 @@ func (w *wire) hello(raw []byte) {
 	if json.Unmarshal(raw, &hello) != nil {
 		return
 	}
-	if hello.RPC != transport.Version {
+	if hello.RPC != qframe.Version {
 		err := errors.New("设备协议版本不一致，请同时更新控制端和被控端")
 		w.mu.Lock()
 		w.handshakeError = err
 		w.mu.Unlock()
-		w.progress("protocol-mismatch", "handshake", err.Error(), "当前加密 RPC 协议为第 4 版", "warning")
+		w.progress("protocol-mismatch", "handshake", err.Error(), fmt.Sprintf("RPC %d", qframe.Version), "warning")
 		w.close()
 		return
 	}
@@ -842,14 +984,14 @@ func (w *wire) hello(raw []byte) {
 		return
 	}
 	hello.Native = hello.Native && !w.opts.DisableNative
-	hello.QUIC = hello.Native && hello.QUIC && !w.opts.DisableQUIC && !w.opts.RelayOnly
-	w.native.quicEnabled.Store(hello.QUIC)
+	hello.Tailcat = hello.Native && hello.Tailcat && w.nodeTunnel()
+	w.native.enabled.Store(hello.Tailcat)
 	if !w.host {
 		w.advertised = hello.Direct[:min(len(hello.Direct), 8)]
 	}
 	w.crypto = crypto
 	w.tcpMu.Lock()
-	w.tcpKey = sha256.Sum256([]byte("reign/p2p/tcp/" + w.key + "/" + w.peer + "/" + hello.ClientNonce + "/" + hello.HostNonce))
+	w.tcpKey = secure.TransportKey(w.key, w.peer, hello.ClientNonce, hello.HostNonce)
 	w.tcpMu.Unlock()
 	close(w.ready)
 	w.mu.Unlock()
@@ -864,27 +1006,18 @@ func (w *wire) hello(raw []byte) {
 	}
 
 }
-func sessionCryptor(key, peer string, hello helloMessage, host bool) (*cryptor, error) {
-	derived := sha256.Sum256([]byte("reign/p2p/session/" + key + "/" + peer + "/" + hello.ClientNonce + "/" + hello.HostNonce))
-	crypto, err := newCryptor(hex.EncodeToString(derived[:]))
-	if err != nil {
-		return nil, err
-	}
-	crypto.prefix = [4]byte{1}
-	if host {
-		crypto.prefix = [4]byte{2}
-	}
-	return crypto, nil
+func sessionCryptor(key, peer string, hello helloMessage, host bool) (*secure.Cipher, error) {
+	return secure.Session(key, peer, hello.ClientNonce, hello.HostNonce, host)
 }
 
 func (w *wire) progress(id, stage, message, detail, state string) {
 	if w.opts.Progress == nil || w.ctx.Err() != nil {
 		return
 	}
-	event := connectivity.Progress{ID: id, Stage: stage, Message: message, Detail: detail, State: state}
+	event := qroute.Progress{ID: id, Stage: stage, Message: message, Detail: detail, State: state}
 	w.progressMu.Lock()
 	if w.progressLast == nil {
-		w.progressLast = map[string]connectivity.Progress{}
+		w.progressLast = map[string]qroute.Progress{}
 	}
 	if prior, ok := w.progressLast[id]; ok && prior == event {
 		w.progressMu.Unlock()

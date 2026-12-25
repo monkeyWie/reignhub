@@ -3,10 +3,11 @@ package clienthub
 import (
 	"context"
 	"encoding/json"
-	"github.com/monkeyWie/reignhub/pkg/persistence"
 	"testing"
 
 	"github.com/monkeyWie/reignhub/internal/control"
+	"github.com/monkeyWie/reignhub/pkg/composerdraft"
+	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
 type createdSessionHost struct{ localHost }
@@ -31,7 +32,8 @@ func TestCreatedSessionSurvivesControllerRestartBeforeSync(t *testing.T) {
 	if err = h.DB.WriteDirectory(ctx, k, persistence.DirectoryHead{}, persistence.DirectoryBatch{Reset: true, Head: head}); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"create", "session.fork"} {
+	methods := []string{"create", "session.createMatched", "session.fork"}
+	for _, method := range methods {
 		if _, err := h.Call(ctx, k.Env, control.Request{Method: method, Provider: k.Provider}); err != nil {
 			t.Fatal(err)
 		}
@@ -43,7 +45,7 @@ func TestCreatedSessionSurvivesControllerRestartBeforeSync(t *testing.T) {
 	}
 	defer reopened.Close()
 	v, err := reopened.Cached(k.Env, control.Request{})
-	if err != nil || len(v.(map[string]any)["sessions"].([]map[string]any)) != 2 {
+	if err != nil || len(v.(map[string]any)["sessions"].([]map[string]any)) != len(methods) {
 		t.Fatal("lost created session before first sync", err)
 	}
 	if got, err := reopened.DB.DirectoryPosition(ctx, k); err != nil || got != head {
@@ -91,7 +93,15 @@ func TestLocalSnapshotsAndDirectoriesAreIndependentOfConnection(t *testing.T) {
 	if _, err = h.Call(context.Background(), "one", control.Request{Method: "send"}); err == nil {
 		t.Fatal("offline cache enabled a write")
 	}
-	if err = h.Forget("one"); err != nil {
+	h.busy["one"] = true
+	if err = h.ForgetDisconnected("one"); err == nil {
+		t.Fatal("removed a route during a handshake")
+	}
+	delete(h.busy, "one")
+	if v, err = h.Cached("one", control.Request{Method: "transcript", Provider: "codex-app", Session: "chat"}); v == nil || err != nil {
+		t.Fatal("rejected cleanup lost the cached transcript", err)
+	}
+	if err = h.ForgetDisconnected("one"); err != nil {
 		t.Fatal(err)
 	}
 	if v, err = h.Cached("one", control.Request{Method: "transcript", Provider: "codex-app", Session: "chat"}); v != nil || err != nil {
@@ -99,6 +109,43 @@ func TestLocalSnapshotsAndDirectoriesAreIndependentOfConnection(t *testing.T) {
 	}
 	if v, err = h.Cached("two", control.Request{Method: "transcript", Provider: "codex-app", Session: "chat"}); v == nil || err != nil {
 		t.Fatal("forget removed other device", v, err)
+	}
+}
+
+func TestForgetDisconnectedKeepsReplacementData(t *testing.T) {
+	ctx := context.Background()
+	h, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	session := func(id string) persistence.Session {
+		return persistence.Session{Env: id, Provider: "codex-app", ID: "chat"}
+	}
+	for _, id := range []string{"old", "new"} {
+		if err := h.DB.SaveEnvironment(id, Saved{ID: id, Name: "Studio PC", Public: "same-key", HasConnected: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.DB.SaveDraft(ctx, session(id), composerdraft.Draft{Text: id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Assets.Put(id, "preview", []byte(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.ForgetDisconnected("old"); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := h.DB.Environments(); err != nil || len(ids) != 1 || ids[0] != "new" {
+		t.Fatal("unexpected pairings after cleanup", ids, err)
+	}
+	for id, want := range map[string]string{"old": "", "new": "new"} {
+		if d, err := h.DB.ReadDraft(ctx, session(id)); err != nil || d.Text != want {
+			t.Fatal("wrong draft after cleanup", id, err)
+		}
+		if data, err := h.Assets.Get(id, "preview"); err != nil || string(data) != want {
+			t.Fatal("wrong preview after cleanup", id, err)
+		}
 	}
 }
 

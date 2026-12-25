@@ -37,7 +37,12 @@ func overlayRows(history Object) map[overlayKey]OverlayRow {
 		id := rowID(row, i)
 		value := maps.Clone(row)
 		delete(value, "known")
-		delete(value, "anchors")
+		// An explicitly empty list places the message at the start. It has
+		// no match rows to restore it from. Absent anchors select the tail.
+		anchors, _ := row["anchors"].([]any)
+		if anchors == nil || len(anchors) > 0 {
+			delete(value, "anchors")
+		}
 		add(Outgoing, id, "", i, value)
 		known, _ := row["known"].(map[string]any)
 		for ref, yes := range known {
@@ -45,8 +50,7 @@ func overlayRows(history Object) map[overlayKey]OverlayRow {
 				add(Matches, id, "known:"+ref, 0, Object{"kind": "known", "id": ref})
 			}
 		}
-		a, _ := row["anchors"].([]any)
-		for j, v := range a {
+		for j, v := range anchors {
 			ref, _ := v.(string)
 			add(Matches, id, "anchor:"+strconv.Itoa(j), j, Object{"kind": "anchor", "id": ref})
 		}

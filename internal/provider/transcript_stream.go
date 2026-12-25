@@ -116,6 +116,7 @@ func (b *TranscriptBuffer) Add(fragment Transcript) error {
 		target := &b.Turns[index]
 		target.Status = turn.Status
 		target.FailureCode = turn.FailureCode
+		target.QuotaGroup = turn.QuotaGroup
 		target.DurationMS = turn.DurationMS
 		target.RecencyAt = max(target.RecencyAt, turn.RecencyAt)
 		for _, item := range turn.Items {

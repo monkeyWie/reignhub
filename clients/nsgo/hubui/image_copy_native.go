@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -24,7 +25,7 @@ func writeClipboardImage(cx *core.Scope, ctx context.Context, load func() ([]byt
 			cx.SetClipboardImage(data)
 			cx.HasClipboardImage(func(ok bool) {
 				if !ok {
-					done(errors.New("系统剪贴板未接受这张图片"))
+					done(errors.New(locales.For(cx).SystemClipboardRejectedImage()))
 					return
 				}
 				done(nil)

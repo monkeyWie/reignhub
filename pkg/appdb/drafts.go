@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
 	"github.com/monkeyWie/reignhub/pkg/composerdraft"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
@@ -17,11 +18,16 @@ func (h *Handle) ReadDraft(ctx context.Context, k persistence.Session) (composer
 	}
 	defer tx.Rollback()
 	args := []any{k.Env, k.Provider, k.ID}
-	err = tx.QueryRowContext(ctx, "SELECT text,model,base FROM drafts WHERE "+sessionWhere, args...).Scan(&d.Text, &d.Model, &d.ModelBase)
+	var refs []byte
+	err = tx.QueryRowContext(ctx, "SELECT text,model,base,value FROM drafts LEFT JOIN draft_references USING(env,provider,session) WHERE "+sessionWhere, args...).Scan(&d.Text, &d.Model, &d.ModelBase, &refs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, nil
 	}
 	if err != nil {
+		return d, err
+	}
+	d.References = refs
+	if err = d.NormalizeReferences(); err != nil {
 		return d, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT name,mime,hash,size,content FROM draft_files JOIN draft_blobs USING(env,provider,session,hash) WHERE `+sessionWhere+" ORDER BY position", args...)
@@ -42,16 +48,27 @@ func (h *Handle) ReadDraft(ctx context.Context, k persistence.Session) (composer
 	return d, rows.Err()
 }
 func (h *Handle) SaveDraft(ctx context.Context, k persistence.Session, d composerdraft.Draft) error {
+	if err := d.NormalizeReferences(); err != nil {
+		return err
+	}
 	tx, err := h.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	args := []any{k.Env, k.Provider, k.ID}
-	if d.Text == "" && d.Model == "" && len(d.Files) == 0 {
+	if d.Empty() {
 		_, err = tx.ExecContext(ctx, "DELETE FROM drafts WHERE "+sessionWhere, args...)
 	} else {
 		_, err = tx.ExecContext(ctx, "INSERT INTO drafts VALUES(?,?,?,?,?,?) ON CONFLICT(env,provider,session) DO UPDATE SET text=excluded.text,model=excluded.model,base=excluded.base", k.Env, k.Provider, k.ID, d.Text, d.Model, d.ModelBase)
+	}
+	if err != nil {
+		return err
+	}
+	if len(d.References) > 0 {
+		_, err = tx.ExecContext(ctx, "INSERT INTO draft_references VALUES(?,?,?,?) ON CONFLICT(env,provider,session) DO UPDATE SET value=excluded.value WHERE value!=excluded.value", k.Env, k.Provider, k.ID, []byte(d.References))
+	} else if !d.Empty() {
+		_, err = tx.ExecContext(ctx, "DELETE FROM draft_references WHERE "+sessionWhere, args...)
 	}
 	if err != nil {
 		return err

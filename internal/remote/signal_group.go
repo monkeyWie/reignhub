@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/relay"
 )
 
@@ -27,7 +27,7 @@ type signalGroup struct {
 
 func (g *signalGroup) connect(ctx context.Context, p Pairing, o Options) (*Client, error) {
 	g.dial.Do(func() {
-		g.ws, g.welcome, g.err = dialSignal(ctx, p, "client", connectivity.StageTimeout)
+		g.ws, g.welcome, g.err = dialSignal(ctx, p, "client", qroute.StageTimeout)
 		if g.err == nil {
 			g.credentials.Push(g.welcome.RoutePlan)
 			g.peers = make(map[string]*wire)
@@ -65,7 +65,7 @@ func (g *signalGroup) connect(ctx context.Context, p Pairing, o Options) (*Clien
 		g.release(o.channel)
 	}()
 	if o.RelayOnly {
-		go w.relayLink.run(connectivity.WithProgress(w.ctx, o.Progress), p, "client", peer, nil)
+		go w.relayLink.run(qroute.WithProgress(w.ctx, o.Progress), p, "client", peer, nil)
 	}
 	return c.verifyCandidate(ctx, o, g.welcome.AllowRelay && !o.directOnly)
 }
@@ -84,7 +84,7 @@ func (g *signalGroup) release(channel string) {
 		g.ws.CloseNow()
 	}
 }
-func (g *signalGroup) read(progress func(connectivity.Progress)) {
+func (g *signalGroup) read(progress func(qroute.Progress)) {
 	ctx, cancel := context.WithCancel(g.life)
 	defer cancel()
 	defer g.ws.CloseNow()
@@ -117,7 +117,7 @@ func (g *signalGroup) read(progress func(connectivity.Progress)) {
 		g.mu.Lock()
 		w := g.peers[f.Channel]
 		g.mu.Unlock()
-		if w != nil && (f.Kind == "hello" || f.Kind == "signal" || f.Kind == "chunk" || f.Kind == "data") {
+		if w != nil && (f.Kind == "hello" || f.Kind == "signal" || f.Kind == "chunk") {
 			w.receive(f)
 		}
 	}

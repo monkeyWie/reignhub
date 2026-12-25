@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a packaged server with temporary data and ephemeral listeners."""
 import argparse
+import gzip
 import json
 import os
 import struct
@@ -111,28 +112,25 @@ def main():
                     assert b'ReignHub' in r.read()
                 with urllib.request.urlopen(base + '/assets/chat/nsgo.json', timeout=3) as r:
                     manifest = json.load(r)
-                for name in ('wasm', 'exec', 'loader'):
+                for name in ('exec', 'loader', 'worker'):
                     req = urllib.request.Request(base + '/assets/chat/' + manifest[name], method='HEAD')
                     with urllib.request.urlopen(req, timeout=3) as r:
                         assert r.status == 200 and int(r.headers['Content-Length']) > 0
-                import gzip, hashlib
-                chunks = []
-                for part in manifest['wasmParts']:
-                    with urllib.request.urlopen(base + '/assets/chat/' + part['file'], timeout=3) as r:
-                        chunk = r.read()
-                        assert len(chunk) == part['size']
+                chunks = manifest['wasmChunks']
+                assert chunks['boot'] and chunks['data']
+                modules = [manifest, *chunks['boot'], *chunks.get('lazy', {}).values()]
+                assets = [(m['wasmGzip'], m['wasmSize'], b'\x00asm') for m in modules]
+                assets += [(d['gzip'], d['size'], b'NSGD') for d in chunks['data']]
+                for name, size, magic in assets:
+                    with urllib.request.urlopen(base + '/assets/chat/' + name, timeout=3) as r:
                         assert 'Content-Encoding' not in r.headers
                         assert 'immutable' in r.headers['Cache-Control']
-                        chunks.append(chunk)
-                compressed = b''.join(chunks)
-                assert len(compressed) == manifest['wasmSize']
-                assert gzip.decompress(compressed).startswith(b'\x00asm')
-                with urllib.request.urlopen(base + '/assets/chat/' + manifest['wasm'], timeout=3) as r:
-                    assert hashlib.sha256(r.read()).digest() == hashlib.sha256(compressed).digest()
-                req = urllib.request.Request(base + '/p2p/v3/config', data=b'{}', headers={'Content-Type': 'application/json'})
+                        data = gzip.decompress(r.read())
+                        assert len(data) == size and data.startswith(magic), name
+                req = urllib.request.Request(base + '/p2p/v1/config', data=b'{}', headers={'Content-Type': 'application/json'})
                 with urllib.request.urlopen(req, timeout=3) as r:
                     network = json.load(r)
-                    assert network['protocol'] == 3 and network['selfStun'] and network['tcpStun']
+                    assert network['protocol'] == 1 and network['selfStun'] and network['tcpStun']
                 tcp_host, tcp_port = network['tcpStun'][0].rsplit(':', 1)
                 udp_host, udp_port = network['selfStun'][0].removeprefix('stun:').rsplit(':', 1)
                 check_probes(tcp_host, tcp_port, udp_host, udp_port)

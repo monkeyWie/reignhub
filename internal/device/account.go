@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 // AccountKey binds the two device keys to one server-confirmed account link.
@@ -22,22 +24,33 @@ func AccountKey(private, public, binding string) (string, error) {
 }
 
 func WaitAccountHost(ctx context.Context, service, token, binding string) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	return directory.waitAccountHost(ctx, service, token, binding)
+}
+
+func (pool *resolver) waitAccountHost(ctx context.Context, service, token, binding string) error {
+	const timeout = 15 * time.Second
+	qroute.Report(ctx, "account-ready", "正在等待被控设备确认账号授权", timeout)
+	wait, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
-	for {
+	for delay := 500 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
 		var r struct{ Ready bool }
-		if err := Post(ctx, service, token, "/api/account/access/ready", map[string]string{"binding": binding}, &r); err != nil {
-			return err
+		client := pool.acquire()
+		if err := post(wait, client, service, token, "/api/account/access/ready", map[string]string{"binding": binding}, &r); err != nil {
+			if ctx.Err() == nil && errors.Is(wait.Err(), context.DeadlineExceeded) {
+				pool.retire(client)
+			}
+			return fmt.Errorf("查询账号授权状态失败: %w", err)
 		}
 		if r.Ready {
 			return nil
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
+		case <-wait.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("等待被控设备确认账号授权超时: %w", wait.Err())
+		case <-time.After(delay):
 		}
 	}
 }

@@ -3,7 +3,6 @@ package hubui
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"sync"
 	"time"
 
@@ -146,7 +145,7 @@ func (s *State) persistDraft() {
 	s.writeDraft(s.target, str(s.selected, "providerId"), str(s.selected, "id"), s.drafts[s.key()])
 }
 func (s *State) writeDraft(target, provider, session string, d draftState) {
-	item := draftWrite{target: target, provider: provider, session: session, draft: composerdraft.Draft{Text: d.History.prompt(d.Text), Model: d.Model, ModelBase: d.ModelBase}, uploads: append([]*Upload(nil), d.Uploads...)}
+	item := draftWrite{target: target, provider: provider, session: session, draft: composerdraft.Draft{References: d.References.encode(), Text: d.History.prompt(d.Text), Model: d.Model, ModelBase: d.ModelBase}, uploads: append([]*Upload(nil), d.Uploads...)}
 	for _, u := range d.Uploads {
 		item.draft.Files = append(item.draft.Files, composerdraft.File{Name: u.Name, MIME: u.MIME, Size: len(u.Data), Data: u.Data})
 	}
@@ -159,7 +158,7 @@ func (s *State) loadDraft() {
 	}
 	key, target, p, id := s.key(), s.target, str(s.selected, "providerId"), str(s.selected, "id")
 	if s.draftLoads[key] == "ready" {
-		s.resumeDraftUploads()
+		s.resumeSessionTransfers()
 		return
 	}
 	if s.draftLoads[key] == "loading" {
@@ -171,11 +170,15 @@ func (s *State) loadDraft() {
 		defer cancel()
 		v, err := s.api.Call(ctx, "client.draft.get", Object{"provider": p, "session": id}, target, nil)
 		var d composerdraft.Draft
+		var refs composerReferences
 		if err == nil {
 			var b []byte
 			b, err = json.Marshal(v)
 			if err == nil {
 				err = json.Unmarshal(b, &d)
+				if err == nil && len(d.References) > 0 {
+					err = json.Unmarshal(d.References, &refs)
+				}
 			}
 		}
 		s.cx.Post(func() {
@@ -184,12 +187,12 @@ func (s *State) loadDraft() {
 			}
 			if err != nil {
 				s.draftLoads[key] = "failed"
-				s.error = "草稿恢复失败：" + err.Error()
+				s.error = s.messages().DraftRestoreFailed(err.Error())
 				s.changed()
 				return
 			}
 			body, history := splitHistoryPrompt(d.Text)
-			draft := draftState{History: history, Text: body, Model: d.Model, ModelBase: d.ModelBase}
+			draft := draftState{References: refs, History: history, Text: body, Model: d.Model, ModelBase: d.ModelBase}
 			for _, f := range d.Files {
 				draft.Uploads = append(draft.Uploads, &Upload{Name: f.Name, MIME: f.MIME, Data: f.Data, Status: "restored", Target: target, Provider: p, Session: id})
 			}
@@ -201,21 +204,14 @@ func (s *State) loadDraft() {
 				if s.projectDraft(s.selected) == nil {
 					s.restoreDraftModel(draft)
 				}
-				s.resumeDraftUploads()
+				s.resumeSessionTransfers()
 			}
 			s.changed()
 		})
 	}()
 }
-func (s *State) resumeDraftUploads() {
-	if !s.connected() {
-		return
-	}
-	for _, u := range s.uploads {
-		if u.Status == "restored" {
-			s.upload(u)
-		}
-	}
+func (s *State) resumeSessionTransfers() {
+	s.resumeTransfers(s.target, s.key())
 }
 func (s *State) loadLastSession() {
 	var last Object
@@ -233,7 +229,7 @@ func (s *State) saveLastSession() {
 		err = s.cx.Storage().SetItem("session-last", string(raw))
 	}
 	if err != nil {
-		s.error = fmt.Sprintf("无法保存上次访问的会话：%v", err)
+		s.error = s.messages().SaveLastSessionFailed(err.Error())
 	}
 }
 func (s *State) restoreLastSession() {
@@ -265,10 +261,7 @@ func (s *State) discardSessionDraft(target, provider, session string) {
 		s.draft.Set("")
 	}
 	for _, u := range d.Uploads {
-		u.cancelled.Store(true)
-		if u.cancel != nil {
-			u.cancel()
-		}
+		u.stop()
 	}
 	delete(s.drafts, key)
 	delete(s.draftLoads, key)

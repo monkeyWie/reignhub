@@ -3,7 +3,6 @@ package hubui
 import (
 	"strings"
 
-	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
@@ -33,7 +32,7 @@ func (s *State) observeSessionActivity(target string, incoming []Object) {
 		key := activityIdentity(entry)
 		trackingKey := sessionIdentity(entry)
 		status := strings.ToLower(str(ss, "status"))
-		if sessionRunning(ss) {
+		if sessionRunning(ss) || target != "local" && flag(ss, "delegationRunning") {
 			if s.sessionActivity[trackingKey] != "running" {
 				s.catalogueVersion++
 			}
@@ -72,9 +71,9 @@ func unreadDot(cx *core.Scope, id, title string) core.Node {
 }
 
 func (s *State) sessionStatusLabel(ss Object) string {
-	l := locales.For(s.cx)
+	l := s.messages()
 	if s.sessionActive(ss) {
-		if sessionWaiting(ss) {
+		if s.directoryWaiting(ss) {
 			return l.SessionWaiting()
 		}
 		return l.SessionRunning()
@@ -101,7 +100,7 @@ func (s *State) sessionStatusIndicator(cx *core.Scope, id string, item func() di
 		}
 		ss := core.Untracked(cx, func() Object { return item().Session })
 		if s.sessionActive(ss) {
-			if sessionWaiting(ss) {
+			if s.directoryWaiting(ss) {
 				return core.View{Label: label, Tooltip: tooltipCard(cx, dynamicText(cx, status, 12, false)), Children: []core.Node{glyph(cx, lucide.CirclePause, 14)}}
 			}
 			return s.loadingRing("running-"+id, label, 14)

@@ -45,6 +45,8 @@ export function Button({
       button.focus();
     }
   }, [pending]);
+  const busy =
+    pending || props["aria-busy"] === true || props["aria-busy"] === "true";
   return (
     <button
       type="button"
@@ -77,10 +79,10 @@ export function Button({
         }
       }}
     >
-      <span className="button-content" style={{ opacity: pending ? 0 : 1 }}>
+      <span className="button-content" style={{ opacity: busy ? 0 : 1 }}>
         {children}
       </span>
-      {pending && <span className="button-spinner" aria-hidden="true" />}
+      {busy && <span className="button-spinner" aria-hidden="true" />}
     </button>
   );
 }

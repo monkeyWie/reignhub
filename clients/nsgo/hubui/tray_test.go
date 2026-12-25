@@ -24,8 +24,8 @@ func TestTrayShortcutsRestoreWindowAndKeepConversation(t *testing.T) {
 			}
 		}
 		return core.View{Children: buttons}
-	})
-	for _, label := range []string{"显示 ReignHub", "连接设备…", "本机 Agent…", "设置…"} {
+	}, nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	for _, label := range []string{"显示 ReignHub", "连接设备…", "Agent 管理…", "设置…"} {
 		app.Press("id:" + label)
 	}
 	if shows != 4 || state.target != "paired-device" || str(state.selected, "id") != "saved-conversation" || state.draft.GetUntracked() != "未发送的草稿" {

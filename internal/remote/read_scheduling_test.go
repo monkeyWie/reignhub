@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"github.com/monkeyWie/reignhub/internal/transport"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	qframe "github.com/monkeyWie/qent/packet/frame"
+	"github.com/monkeyWie/qent/packet/secure"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
@@ -56,9 +57,12 @@ func TestRelayBusyReadRespondsAndCancellationReleasesHost(t *testing.T) {
 	}
 	short, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
-	err = c.Call(short, control.Request{Method: "providers"}, nil)
+	err = c.Call(short, control.Request{Method: "transcript", Provider: "test", Session: "slow-9"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "繁忙") {
-		t.Fatalf("full host must respond immediately with busy, got %v", err)
+		t.Fatalf("saturated provider history lane must respond immediately with busy, got %v", err)
+	}
+	if err := c.Call(short, control.Request{Method: "providers"}, nil); err != nil {
+		t.Fatalf("lightweight query blocked behind slow Agent history reads: %v", err)
 	}
 	if err := c.Call(short, control.Request{Method: "network"}, nil); err != nil {
 		t.Fatalf("liveness probe blocked behind Agent reads: %v", err)
@@ -105,14 +109,38 @@ func TestWatchesForDistinctSessionsCoexistAndWritesCannotBeCancelled(t *testing.
 		}
 		return ctx, v
 	}
+	task, cancelTask := context.WithCancel(t.Context())
+	defer cancelTask()
+	if _, ok := reads.add(control.Request{ID: "task", Method: "watch", Provider: "test", Session: "one", Lifecycle: true}, cancelTask); !ok {
+		t.Fatal("task watch unavailable")
+	}
+	turnWatch, cancelTurn := context.WithCancel(t.Context())
+	defer cancelTurn()
+	if _, ok := reads.add(control.Request{ID: "turn", Method: "watch", Provider: "test", Session: "one", Turn: "t1"}, cancelTurn); !ok {
+		t.Fatal("turn watch unavailable")
+	}
 	first, old := add("a", "watch", "one")
 	second, _ := add("b", "watch", "two")
+	// Immediate write-access probe must never cancel an active session watch.
+	probeCtx, cancelProbe := context.WithCancel(t.Context())
+	defer cancelProbe()
+	probeEntry, ok := reads.add(control.Request{ID: "probe", Method: "watch", Provider: "test", Session: "one", Probe: true}, cancelProbe)
+	if !ok || first.Err() != nil {
+		t.Fatal("watch probe cancelled active session watch")
+	}
+	reads.remove("probe", probeEntry)
 	replacement, _ := add("c", "watch", "one")
 	if first.Err() == nil || second.Err() != nil || replacement.Err() != nil {
 		t.Fatal("watch replacement cancelled unrelated session")
 	}
 	reads.remove("a", old)
 	reads.cancel("c")
+	if task.Err() != nil || turnWatch.Err() != nil {
+		t.Fatal("opening a session cancelled its task or turn subscription")
+	}
+	if probeCtx.Err() != nil {
+		t.Fatal("session watch replacement cancelled probe")
+	}
 	if replacement.Err() == nil || second.Err() != nil {
 		t.Fatal("old cleanup lost the replacement or another session")
 	}
@@ -125,15 +153,15 @@ func TestWatchesForDistinctSessionsCoexistAndWritesCannotBeCancelled(t *testing.
 
 func TestCancelledResponseDropsFragmentsAndAcceptsLiveMessage(t *testing.T) {
 	secret := strings.Repeat("ab", 32)
-	sender, _ := newCryptor(secret)
-	receiver, _ := newCryptor(secret)
+	sender, _ := secure.Session(secret, "test", "client", "host", false)
+	receiver, _ := secure.Session(secret, "test", "client", "host", false)
 	pending := map[string]bool{"history": true, "live": true}
 	var result string
 	w := &wire{crypto: receiver, peer: "peer", chunks: map[string]*assembly{}, wantsResponse: func(id string) bool { return pending[id] }, onData: func(b []byte) { result = string(b) }}
 	receive := func(request, id string, index, total int, data string) {
 		t.Helper()
-		raw, _ := json.Marshal(chunk{Encoding: transport.Identity, RawSize: len(data), Request: request, ID: id, Index: index, Total: total, Data: []byte(data)})
-		sealed, err := sender.seal(w.aad("chunk", false), raw)
+		raw, _ := (chunk{Encoding: qframe.Identity, RawSize: len(data), Request: request, ID: id, Index: index, Total: total, Data: []byte(data)}).MarshalBinary()
+		sealed, err := sender.Seal(w.aad("chunk", false), raw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,15 +240,15 @@ func TestSmallRelayResponsePassesLargeHistory(t *testing.T) {
 	default:
 	}
 	secret := strings.Repeat("ab", 32)
-	crypto, _ := newCryptor(secret)
-	receiver, _ := newCryptor(secret)
+	crypto, _ := secure.Session(secret, "test", "client", "host", false)
+	receiver, _ := secure.Session(secret, "test", "client", "host", false)
 	w := &wire{ctx: ctx, crypto: crypto, host: true, peer: "peer", relayLink: &relayLink{}}
 	w.relayLink.socket.Store(hostWS)
 	history := make([]byte, 2<<20)
 	if _, err := rand.Read(history); err != nil {
 		t.Fatal(err)
 	}
-	totalFrames := (len(history) + transport.ChunkSize - 1) / transport.ChunkSize
+	totalFrames := (len(history) + qframe.ChunkSize - 1) / qframe.ChunkSize
 	largeDone := make(chan error, 1)
 	go func() { largeDone <- w.sendContext(ctx, "history", history) }()
 	<-started
@@ -238,12 +266,12 @@ func TestSmallRelayResponsePassesLargeHistory(t *testing.T) {
 		if err := json.Unmarshal(raw, &f); err != nil {
 			t.Fatal(err)
 		}
-		plain, err := receiver.open(w.aad("chunk", true), f.Body)
+		plain, err := receiver.Open(w.aad("chunk", true), f.Body)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var c chunk
-		_ = json.Unmarshal(plain, &c)
+		_ = c.UnmarshalBinary(plain)
 		parts++
 		if string(c.Data) == "live update" {
 			sawSmall = true

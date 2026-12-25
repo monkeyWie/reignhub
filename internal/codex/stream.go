@@ -8,11 +8,14 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/monkeyWie/reignhub/internal/assets"
+	"github.com/monkeyWie/reignhub/internal/delegation"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
 
 type liveItem struct {
+	route    delegation.Route
 	offset   int
 	summary  string
 	part     int
@@ -112,7 +115,7 @@ func (p *Provider) observeStream(m rpc.Message) {
 	// Only forward an explicit presentation allowlist. In particular, raw
 	// reasoning deltas, command output and tool arguments never enter this log.
 	switch m.Method {
-	case "turn/started", "turn/completed", "error", "item/started", "item/completed",
+	case "thread/closed", "turn/started", "turn/completed", "error", "item/started", "item/completed",
 		"item/agentMessage/delta", "item/reasoning/summaryTextDelta":
 	default:
 		return
@@ -137,8 +140,13 @@ func (p *Provider) observeStream(m rpc.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	event := provider.StreamEvent{SessionID: params.ThreadID, TurnID: params.TurnID, ItemID: params.ItemID}
+	if m.Method == "thread/closed" {
+		s.clearItems(params.ThreadID + "/")
+		return
+	}
 	if m.Method == "error" {
 		if params.TurnID != "" && params.WillRetry != nil && !*params.WillRetry {
+			s.clearItems(params.ThreadID + "/" + params.TurnID + "/")
 			event.Kind, event.Status, event.FailureCode = "turn", "failed", params.Error.failureCode()
 			s.log.Publish(event)
 		}
@@ -162,12 +170,7 @@ func (p *Provider) observeStream(m rpc.Message) {
 		if event.TurnID != "" {
 			s.log.Publish(event)
 			if m.Method == "turn/completed" {
-				prefix := params.ThreadID + "/" + event.TurnID + "/"
-				for key := range s.items {
-					if strings.HasPrefix(key, prefix) {
-						delete(s.items, key)
-					}
-				}
+				s.clearItems(params.ThreadID + "/" + event.TurnID + "/")
 			}
 		}
 		return
@@ -205,10 +208,11 @@ func (p *Provider) observeStream(m rpc.Message) {
 			s.items = map[string]*liveItem{}
 		}
 		if m.Method == "item/started" {
-			s.items[key] = &liveItem{offset: utf16Length(item.Text), summary: item.ReasoningSummary}
+			s.items[key] = &liveItem{offset: utf16Length(item.Text), summary: item.ReasoningSummary, route: delegation.ActiveRoute(item)}
 		} else {
 			delete(s.items, key)
 		}
+		p.offloadItemDiffs(params.ThreadID, &item)
 		event.Kind, event.ItemID, event.Item = "item", item.ID, &item
 		if item.Role == "user" && userAttachmentSnapshot(params.Item) || item.Type == "imageGeneration" {
 			event.Kind, event.Item = "snapshot", nil
@@ -279,9 +283,54 @@ func userAttachmentSnapshot(raw json.RawMessage) bool {
 		if content.Type == "localImage" || content.Type == "image" {
 			return true
 		}
-		if content.Type == "text" && (strings.Contains(content.Text, "# Files mentioned by the user:") || strings.Contains(content.Text, "](")) {
+		if content.Type == "text" && (strings.HasPrefix(strings.TrimSpace(content.Text), "# Files mentioned by the user:") ||
+			strings.Contains(content.Text, assets.UploadHeader) || strings.Contains(content.Text, "![")) {
 			return true
 		}
 	}
 	return false
+}
+
+// Caller holds s.mu.
+func (s *liveStream) clearItems(prefix string) {
+	for key := range s.items {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.items, key)
+		}
+	}
+}
+
+// thread/turns/list may omit an executing command until it exits. Consult
+// item/started for this exact active turn, including an event racing the read.
+func (s *liveStream) verifyCommand(ctx context.Context, check *delegation.CommandCheck, turn provider.Turn) {
+	if check.Route == (delegation.Route{}) || turn.ID == "" || (turn.Status != "inProgress" && turn.Status != "running") {
+		return
+	}
+	for _, item := range turn.Items {
+		if delegation.ActiveRoute(item) == check.Route {
+			return
+		}
+	}
+	prefix := check.Session + "/" + turn.ID + "/"
+	wait, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+	defer cancel()
+	epoch, cursor := s.log.Position()
+	for wait.Err() == nil {
+		s.mu.Lock()
+		for key, item := range s.items {
+			if item.route == check.Route && strings.HasPrefix(key, prefix) {
+				check.VerifiedTurn = turn.ID
+				break
+			}
+		}
+		s.mu.Unlock()
+		if check.VerifiedTurn != "" {
+			return
+		}
+		batch, err := s.log.Watch(wait, check.Session, epoch, cursor)
+		if err != nil || batch.Reset {
+			return
+		}
+		cursor = batch.Cursor
+	}
 }

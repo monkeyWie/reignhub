@@ -1,0 +1,36 @@
+---
+title: Muse Code
+description: 安装 Meta 的 muse 命令行工具，并在项目里完成首次授权。
+---
+
+## 安装 Muse Code
+
+按 [Meta 官方指南](https://dev.meta.ai/docs/muse-code) 在运行 Agent 的电脑上选择一条命令。
+
+**macOS 或 Linux**
+
+```sh
+curl -fsSL https://dev.meta.ai/install.sh | bash
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://dev.meta.ai/install.ps1 | iex
+```
+
+打开新终端，运行 `muse --version` 确认安装成功。
+
+## 登录并确认工作目录
+
+在你信任的项目目录里运行 `muse`。确认目录后，选择浏览器登录或按提示提供 API 密钥。需要重新登录时，在 Muse Code 中输入 `/login`。
+
+## 在 ReignHub 中启用
+
+1. 在安装 Muse Code 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **Muse Code**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **Muse Code**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+ReignHub 自动运行 `muse acp`。如果提示不支持该命令，更新 Muse Code，并在 **配置 Muse Code** 中检查 `env` 是否保留了 `"MUSE_EXPERIMENTAL_ACP": "on"`。修改后保存并重启 ReignHub。

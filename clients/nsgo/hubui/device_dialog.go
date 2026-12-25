@@ -1,6 +1,8 @@
 package hubui
 
 import (
+	"strconv"
+
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
@@ -72,10 +74,7 @@ func (s *State) deviceDialog(cx *core.Scope, id string, d ui.Dialog, close func(
 	relay := s.routeModeSwitch(cx, id, nil)
 	d.LabelFunc = name
 	d.Style.Width = core.Pt(368)
-	d.Children = []core.Node{core.View{Style: core.Style{Gap: 2}, Children: []core.Node{details, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{label(cx, relay.Label, 13, false), spacer(), relay}}, action, row(s.deviceCacheButton(cx, id)), line, remove}},
-		core.Show{When: func() bool { s.read(); return s.error != "" }, Then: func(cx *core.Scope) core.Node {
-			return dynamicText(cx, func() string { s.read(); return s.error }, 12, false)
-		}}}
+	d.Children = []core.Node{core.View{Style: core.Style{Gap: 2}, Children: []core.Node{details, s.defaultHostButton(cx, id), core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{label(cx, relay.Label, 13, false), spacer(), relay}}, action, row(s.deviceCacheButton(cx, id)), line, remove}}}
 	return modalWithHeader(cx, d, header)
 }
 
@@ -127,7 +126,7 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 				devices = append(devices, d)
 			}
 		}
-		return devices
+		return s.preferredFirst(devices)
 	}, nil)
 	list := core.View{TestID: "device-control-list", Style: core.Style{Gap: 2, MinWidth: core.Pt(0)}, Children: append(listHeader,
 		core.Show{When: func() bool { return len(remotes.Get()) == 0 }, Then: devicePanelEmpty},
@@ -136,7 +135,7 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 			name := func() string { return deviceName(d()) }
 			return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: sidebarActionGap}, Children: []core.Node{
 				core.View{TestID: "device-" + id, Role: core.RoleButton, LabelFunc: name, OnPress: func(core.PressEvent) { s.manageDevice(id) }, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(44), Padding: core.Symmetric(8, 8), CornerRadius: 8}, StyleFunc: func() core.Style { return pressStyle(cx) }, Children: []core.Node{
-					s.hostGlyph(cx, id, 16), singleLine(cx, name, 13, false), spacer(), dynamicText(cx, func() string {
+					s.hostGlyph(cx, id, 16), singleLine(cx, name, 13, false), s.defaultHostBadge(cx, id), spacer(), dynamicText(cx, func() string {
 						s.read()
 						if flag(d(), "connected") || s.connectionRecovering(id) {
 							return ""
@@ -149,10 +148,14 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 	)}
 	if phoneList {
 		list.StyleFunc = func() core.Style {
+			s.read()
+			if len(s.retiredDevices) > 0 {
+				return core.Style{}
+			}
 			return core.Style{MinHeight: core.Pt(min(120, cx.Env().Window().Height*.18))}
 		}
 	}
-	sections = append(sections, list)
+	sections = append(sections, list, s.retiredDeviceSection(cx))
 	body := core.View{Style: core.Style{Gap: 16, MinWidth: core.Pt(0)}, Children: sections}
 	d.Children = []core.Node{body}
 	if !ui.Touch(cx) {
@@ -161,6 +164,48 @@ func (s *State) devicesDialog(cx *core.Scope, d ui.Dialog, close func()) core.No
 		}, Children: []core.Node{body}}}
 	}
 	return modalWithHeader(cx, d, header)
+}
+
+func (s *State) retiredDeviceSection(cx *core.Scope) core.Node {
+	l := locales.For(cx)
+	devices := func() []Object { s.read(); return s.retiredDevices }
+	return core.Show{When: func() bool { return len(devices()) > 0 }, Then: func(cx *core.Scope) core.Node {
+		open := core.NewSignal(cx, false)
+		title := func() string { return l.RetiredDevices(strconv.Itoa(len(devices()))) }
+		toggle := core.View{
+			TestID: "retired-devices", Role: core.RoleButton, LabelFunc: title, Expanded: open.Get, ShowsExpanded: true,
+			OnPress:   func(core.PressEvent) { open.Set(!open.GetUntracked()) },
+			Style:     core.Style{Direction: core.Row, MinHeight: core.Pt(44), AlignItems: core.AlignCenter, Padding: core.Symmetric(0, 8), CornerRadius: 8},
+			StyleFunc: func() core.Style { return pressStyle(cx) },
+			Children: []core.Node{singleLine(cx, title, 13, true), spacer(), core.Dynamic(func(cx *core.Scope) core.Node {
+				return glyph(cx, choose(open.Get(), lucide.ChevronDown, lucide.ChevronRight), 15)
+			})},
+		}
+		rows := core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
+			return core.Each(devices, func(d Object) string { return str(d, "id") }, s.retiredDeviceRow)
+		}}
+		return core.View{Children: []core.Node{sectionDivider(cx), toggle, rows}}
+	}}
+}
+
+func (s *State) retiredDeviceRow(cx *core.Scope, get func() Object, _ func() int) core.Node {
+	l := locales.For(cx)
+	id := str(get(), "id")
+	name := func() string { return deviceName(get()) }
+	code := func() string { return l.RetiredCode(str(get(), "connectionId")) }
+	clearRecord := devicePanelAction(cx, "clear-retired-"+id, l.ClearDeviceRecord(), lucide.Trash, func() {
+		s.deviceMenuTarget = id
+		s.openDeviceAction("forget-retired")
+	})
+	clearRecord.Label = ""
+	clearRecord.LabelFunc = func() string { return l.ClearRetiredDevice(name()) + " · " + code() }
+	clearRecord.Disabled = func() bool { return s.actionPending("confirm-forget:" + id) }
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, MinHeight: core.Pt(52), Gap: 8, Padding: core.Edges{Left: 8}}, Children: []core.Node{
+		identityGlyph(cx, platformIconKey(str(get(), "platform")), 16),
+		core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 2}, Children: []core.Node{
+			singleLine(cx, name, 13, false), singleLine(cx, code, 12, true),
+		}}, clearRecord,
+	}}
 }
 
 func devicePanelAction(cx *core.Scope, id, title string, icon func() *core.SVG, run func()) core.View {
@@ -182,7 +227,7 @@ func (s *State) devicePairingSection(cx *core.Scope) core.Node {
 	name := func() string { return s.localDeviceName(cx) }
 	identity := core.View{TestID: "device-local", Role: core.RoleButton, LabelFunc: func() string { return name() + " · " + l.LocalManagement() }, OnPress: func(core.PressEvent) { s.manageDevice(control.LocalTarget) },
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, AlignSelf: core.AlignStart, Gap: 8, MinHeight: core.Pt(36), MaxWidth: core.Pct(100), CornerRadius: 6}, StyleFunc: func() core.Style { return pressStyle(cx) },
-		Children: []core.Node{s.hostGlyph(cx, control.LocalTarget, 20), singleLine(cx, name, 17, false), glyph(cx, lucide.ChevronRight, 14)}}
+		Children: []core.Node{s.hostGlyph(cx, control.LocalTarget, 20), singleLine(cx, name, 17, false), s.defaultHostBadge(cx, control.LocalTarget), glyph(cx, lucide.ChevronRight, 14)}}
 	info := core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{
 		label(cx, l.LocalDevice(), 12, true), identity,
 		core.View{Style: core.Style{Margin: core.Edges{Top: 12}}, Children: []core.Node{label(cx, l.ConnectionCode(), 12, true)}},

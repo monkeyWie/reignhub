@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -48,7 +49,8 @@ func navigationPreview(rows []Message, target messageNavigationTarget) messageNa
 	user := rows[target.row]
 	preview := messageNavigationPreview{instruction: navigationSnippet(messagePreviewText(user), 180)}
 	if preview.instruction == "" {
-		preview.instruction = choose(len(user.Attachments) > 0, "附件消息", "用户消息")
+		l := locales.Current()
+		preview.instruction = choose(len(user.Attachments) > 0, l.NavAttachmentMessage(), l.NavUserMessage())
 	}
 	for i := target.row + 1; i < len(rows); i++ {
 		m := rows[i]
@@ -112,19 +114,19 @@ func (s *State) messageNavigation(cx *core.Scope, rows *core.Memo[[]Message], vi
 		return out
 	}, slices.Equal[[]messageNavigationTarget])
 	hover := core.NewSignal(cx, float32(-100))
-	previewTarget := core.NewSignal(cx, "")
+	previewTarget, setPreviewTarget := hoverPreview(cx, "")
 	return core.View{TestID: "message-navigation", PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(4), Width: core.Pt(44), JustifyContent: core.JustifyCenter}, Children: []core.Node{
 		core.View{Style: core.Style{MaxHeight: core.Pt(288)}, OnMouseLeave: func(core.MouseEvent) { hover.Set(-100) }, Children: []core.Node{
 			core.Each(targets.Get, func(t messageNavigationTarget) string { return t.id }, func(cx *core.Scope, target func() messageNavigationTarget, index func() int) core.Node {
 				id := fmt.Sprintf("message-tick-%s", target().id)
 				move := func(e core.MouseEvent) { hover.Set(float32(index()) + float32(e.Position.Y/12) - .5) }
-				return core.View{TestID: id, Role: core.RoleButton, Label: "跳转到消息", Tooltip: base.Tooltip{
-					Open: func() bool { return previewTarget.Get() == target().id },
+				return core.View{TestID: id, Role: core.RoleButton, Label: locales.For(cx).JumpToMessage(), Tooltip: base.Tooltip{
+					Open: func() bool { return previewTarget() == target().id },
 					OnOpenChange: func(open bool, _ base.Reason) {
 						if open {
-							previewTarget.Set(target().id)
-						} else if previewTarget.GetUntracked() == target().id {
-							previewTarget.Set("")
+							setPreviewTarget(target().id)
+						} else if core.Untracked(cx, previewTarget) == target().id {
+							setPreviewTarget("")
 						}
 					},
 					Delay: 60 * time.Millisecond, Placement: core.PlaceRight, Offset: 12,

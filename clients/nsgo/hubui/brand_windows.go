@@ -1,12 +1,7 @@
 package hubui
 
-import (
-	_ "embed"
+import "github.com/nsgo-dev/nsgo/core"
 
-	"github.com/nsgo-dev/nsgo/core"
-)
-
-//go:embed assets/sidebar-mark-windows.png
-var sidebarSilverMark []byte
-
-func sidebarBrandMark(*core.Scope) []byte { return sidebarSilverMark }
+func sidebarBrandMark(cx *core.Scope, size core.Points) core.Node {
+	return compactBrandMark(cx, size)
+}

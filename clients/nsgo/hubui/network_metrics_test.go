@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -71,7 +71,8 @@ func testConnectionPanel(t *testing.T, dark bool) {
 	if len(app.Query("text:P2P 直连 · UDP")) != 1 || len(app.Query("text:P2P 直连 · WebRTC")) != 1 {
 		t.Fatal("duplicate P2P protocol summaries")
 	}
-	if app.Find("id:network-responseMs").Text != "51 ms" {
+	app.Find("text:延迟")
+	if app.Find("id:network-latencyMs").Text != "19 ms" {
 		t.Fatal("active channel latency")
 	}
 	if app.Exists("id:candidate-column-local") || app.Exists("text:STUN 服务") {
@@ -83,7 +84,9 @@ func testConnectionPanel(t *testing.T, dark bool) {
 		}
 	}
 	app.Screenshot(fmt.Sprintf("network-current-%t", dark))
-	app.Find("text:19 ms")
+	if len(app.Query("text:19 ms")) != 2 {
+		t.Fatal("expected identical path and card latency")
+	}
 	app.Find("text:34 ms")
 	app.Find("text:relay.example.test:443")
 	app.Find("text:hub.example.test:443")
@@ -120,10 +123,27 @@ func testConnectionPanel(t *testing.T, dark bool) {
 	app.ScrollIntoView("text:STUN 服务")
 	app.Settle()
 	app.Screenshot(fmt.Sprintf("network-candidates-%t", dark))
-	app.Press("id:copy-connection-log")
+	const copyLog = "id:copy-connection-log"
+	copyAction := app.Find(copyLog)
+	if copyAction.Props.Label != "复制日志" || app.Exists(copyLog+" >> text:复制日志") || copyAction.Bounds().Size.Width != 44 {
+		t.Fatal("expected an accessible icon-only copy button")
+	}
+	app.Press(copyLog)
 	if !strings.Contains(app.Clipboard, "responseMs=51") || !strings.Contains(app.Clipboard, "Route: P2P · QUIC = active") {
 		t.Fatal("missing diagnostic detail")
 	}
+	app.Post(func() {
+		m := object(s.devices[0]["network"])
+		m["responseMs"] = 1529
+		objects(m["routes"])[0]["latencyMs"] = 175
+		s.changed()
+	})
+	app.WaitUntil(time.Second, func() bool { return len(app.Query("text:175 ms")) == 2 })
+	if app.Find(copyLog).Props.Label != "日志已复制" || app.Find(copyLog).ID != copyAction.ID {
+		t.Fatal("live samples cleared copy feedback or replaced the action")
+	}
+	app.FastForward(3 * time.Second)
+	app.WaitFor("role:button 复制日志", time.Second)
 	identity := app.Find("id:network-state-Relay-WebSocket|service|hub.example.test:443").ID
 	app.Post(func() {
 		s.cx.Post(func() {
@@ -147,6 +167,11 @@ func testConnectionPanel(t *testing.T, dark bool) {
 	app.WaitUntil(time.Second, func() bool {
 		return app.Find("id:network-state-Relay-WebSocket|service|hub.example.test:443").Text == "使用中"
 	})
+	if app.Find("id:network-latencyMs").Text != "48 ms" {
+		t.Fatal("did not follow active relay")
+	}
+	app.Post(func() { delete(objects(object(s.devices[0]["network"])["routes"])[3], "latencyMs"); s.changed() })
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:network-latencyMs").Text == "—" })
 	if app.Find("id:network-connectedMs").Text != "—" {
 		t.Fatal("current-channel card lost partial metrics")
 	}
@@ -188,6 +213,16 @@ func testConnectionScroll(t *testing.T, env core.Environment, width, height core
 		}}}
 		return s.connectionPanel(cx, "remote", nil, false)
 	}, nsgotest.Size(width, height), nsgotest.Environment(env))
+	if env.Idiom == core.IdiomDesktop {
+		if app.Exists("text:复制日志") {
+			t.Fatal("log action has a persistent text label")
+		}
+		app.Hover("id:copy-connection-log")
+		app.Advance(450 * time.Millisecond)
+		app.WaitFor("text:复制日志", time.Second)
+		app.Screenshot("network-copy-tooltip")
+		app.HoverOut()
+	}
 	last := "id:candidate-addresses"
 	app.Press("id:failed-routes")
 	app.Settle()
@@ -220,14 +255,14 @@ func testConnectionScroll(t *testing.T, env core.Environment, width, height core
 
 func TestConnectionAttemptAddressesStayWithTheirDial(t *testing.T) {
 	a := &connectAttempt{active: true}
-	pool := connectivity.NewPathPool(connectivity.WithProgress(t.Context(), a.record), connectivity.PathOps[int]{})
+	pool := qroute.NewPathPool(qroute.WithProgress(t.Context(), a.record), qroute.PathOps[int]{})
 	defer pool.Close()
 	service := "192.0.2.1:443"
 	node := "192.0.2.2:443"
 	endService := pool.BeginDial("a", "P2P · WebRTC", "service", service)
 	endNode := pool.BeginDial("b", "P2P · WebRTC", "node", node)
 	observe := func(id, side, address string) {
-		pool.ObserveDial(id, a.record)(connectivity.Progress{Stage: "address", Address: connectivity.CandidateAddress{
+		pool.ObserveDial(id, a.record)(qroute.Progress{Stage: "address", Address: qroute.CandidateAddress{
 			Side: side, Address: address, Protocol: "UDP", Kind: "host",
 		}})
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"github.com/monkeyWie/reignhub/pkg/attachmentcache"
+	"github.com/monkeyWie/reignhub/pkg/codediff"
 	"image"
 	"image/color"
 	"image/png"
@@ -415,5 +416,34 @@ func TestFinishUploadRecoversRenamedInput(t *testing.T) {
 	}
 	if other := s.Import(t.Context(), Scope("agent", "other"), "echo", filepath.Join(dir, p.Name), false); other.State == "ready" {
 		t.Fatal("input echo crossed sessions")
+	}
+}
+
+func TestStoreDiffAndScopeIsolation(t *testing.T) {
+	s := New(t.TempDir())
+	scope := Scope("antigravity", "session-1")
+	largeHunks := "@@ -1,1 +1,220 @@\n-old\n" + strings.Repeat("+line of diff content here\n", 220)
+	smallHunks := "@@ -1,1 +1,1 @@\n-a\n+b\n"
+	files := s.OffloadDiffs(scope, []codediff.File{
+		{Path: "small.go", Hunks: smallHunks, Added: 1, Deleted: 1},
+		{Path: "large.go", Hunks: largeHunks, Added: 220, Deleted: 1},
+	})
+	if files[0].Hunks != smallHunks || files[0].AssetID != "" {
+		t.Fatalf("small diff should remain inline: %+v", files[0])
+	}
+	if files[1].Hunks != "" || files[1].AssetID == "" || files[1].Added != 220 || files[1].Deleted != 1 || files[1].Unavailable {
+		t.Fatalf("large diff should offload with intact counts: %+v", files[1])
+	}
+	// Deduplicates identical patch in same scope.
+	id2, sha2, sz2, err := s.StoreDiff(scope, largeHunks)
+	if err != nil || id2 != files[1].AssetID || sha2 != files[1].AssetSHA256 || sz2 != files[1].AssetSize {
+		t.Fatalf("dedup mismatch: %q %q %d %v", id2, sha2, sz2, err)
+	}
+	if got := string(readBytes(t, s, scope, files[1].AssetID, false)); got != largeHunks {
+		t.Fatal("read back diff did not match stored hunks")
+	}
+	// Cross-session read must be rejected.
+	if _, err := s.Handle(t.Context(), Scope("antigravity", "session-2"), "attachment.read", Params{ID: files[1].AssetID}); err == nil {
+		t.Fatal("diff read crossed session scope")
 	}
 }

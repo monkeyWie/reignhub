@@ -1,0 +1,33 @@
+---
+title: Grok Build
+description: Install xAI’s grok command and complete the first browser sign-in.
+---
+
+## Install Grok Build
+
+On the computer that will run the agent, install [Node.js](https://nodejs.org/) 20 or newer. Open a terminal and install [xAI’s npm package](https://www.npmjs.com/package/@xai-official/grok).
+
+```sh
+npm install -g @xai-official/grok
+grok --version
+```
+
+On macOS or Linux, you can also use the [official installer](https://x.ai/cli). Choose one installation method.
+
+```sh
+curl -fsSL https://x.ai/cli/install.sh | bash
+```
+
+## Sign in
+
+Run `grok` and approve the browser sign-in on first launch. Return to the terminal and check that the chat opens.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed Grok Build.
+2. Open **Settings → Agent Management** and find **Grok Build**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **Grok Build** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+If the terminal works but ReignHub shows no models, update Grok and check `grok agent stdio --help`. The preset passes `--permission-mode default agent stdio`. If Windows only finds `grok.cmd`, point the preset at the full path to the native `grok.exe`.

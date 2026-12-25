@@ -75,7 +75,7 @@ export function PricingCards() {
             <h2>{t("你正在访问自建服务。")}</h2>
             <p>
               {t(
-                "这套开源部署不启用商业账号或套餐限制，可以直接连接自己的设备。",
+                "这套自建部署不启用商业账号或套餐限制，可以直接连接自己的设备。",
               )}
             </p>
             <Link className="button primary" href="/web">
@@ -197,7 +197,7 @@ export function PricingCards() {
           <span className="site-eyebrow">YOUR INFRASTRUCTURE</span>
           <h2>Self-hosted</h2>
           <p className="plan-description">{t("自己部署，自己决定。")}</p>
-          <div className="plan-price">{t("开源免费")}</div>
+          <div className="plan-price">{t("免费自建")}</div>
           <ul>
             <li>
               <Check size={16} />
@@ -221,7 +221,7 @@ export function PricingCards() {
             </li>
             <li>
               <Check size={16} />
-              {t("MIT 许可，核心源码可修改")}
+              {t("MITNC-1.0 许可，核心源码可修改")}
             </li>
           </ul>
           <Link className="button" href="/docs/self-hosting">

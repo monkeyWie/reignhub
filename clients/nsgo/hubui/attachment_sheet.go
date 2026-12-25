@@ -57,7 +57,7 @@ func attachmentFileSheet(cx *core.Scope, card core.View, name func() string, get
 			action.Style.MinHeight, action.Style.CornerRadius = core.Pt(48), 14
 			children := []core.Node{header}
 			if preview != nil {
-				children = append(children, button(cx, "attachment-preview-text", "预览文本", lucide.FileText, "outline", func() { open.Set(false); preview() }))
+				children = append(children, button(cx, "attachment-preview-text", locales.For(cx).PreviewTextAction(), lucide.FileText, "outline", func() { open.Set(false); preview() }))
 			}
 			return core.View{Style: core.Style{Gap: 12}, Children: append(children, action)}
 		})},

@@ -29,7 +29,7 @@ func TestTranscriptAttachmentsAndSourceLifetime(t *testing.T) {
 	os.WriteFile(file, []byte("fixture"), 0600)
 	outside := filepath.Join(t.TempDir(), "private.txt")
 	os.WriteFile(outside, []byte("private"), 0600)
-	os.Symlink(outside, filepath.Join(cwd, "escape.txt"))
+	_ = os.Symlink(outside, filepath.Join(cwd, "escape.txt"))
 	items := []any{
 		map[string]any{"id": "native", "type": "userMessage", "content": []any{map[string]string{"type": "localImage", "path": image}}},
 		map[string]any{"id": "mentioned", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": "\n# Files mentioned by the user:\n\n## report.txt: " + file + "\n\n## My request:\nread file"}}},
@@ -49,7 +49,7 @@ func TestTranscriptAttachmentsAndSourceLifetime(t *testing.T) {
 	if len(turn.Items[1].Attachments) != 1 || turn.Items[1].Attachments[0].Name != "report.txt" {
 		t.Fatal("desktop preamble not recognized")
 	}
-	if len(turn.Items[2].Attachments) != 2 || !turn.Items[2].Attachments[0].Inline {
+	if links := turn.Items[2].Attachments; len(links) != 3 || !links[0].Inline || links[2].State != "missing" {
 		t.Fatalf("Markdown AST export incorrect: %+v", turn.Items[2].Attachments)
 	}
 	if turn.Items[3].Role != "assistant" || len(turn.Items[3].Attachments) != 1 {
@@ -73,10 +73,92 @@ func TestTranscriptAttachmentsAndSourceLifetime(t *testing.T) {
 	if _, e = p.attachmentInput("different", "", []string{turn.Items[0].Attachments[0].ID}); e == nil {
 		t.Fatal("cross-session send allowed")
 	}
+	// A text prompt can include links in addition to the generated uploads.
+	input = append([]any{map[string]string{"type": "text", "text": "[example](parent.go)"}}, input...)
+	echo := rawJSON(map[string]any{"id": "t", "items": []any{map[string]any{"id": "echo", "type": "userMessage", "content": input}}})
+	record := normalizeTurn(echo)
+	p.attachments(t.Context(), "s", cwd, &record, echo)
+	if files := record.Items[0].Attachments; len(files) != 2 || files[0].Kind != "image" ||
+		files[1].Name != "report.txt" || files[1].SHA256 != assets.Hash([]byte("fixture")) || files[1].Inline {
+		t.Fatalf("upload echo lost or ordinary link became an upload: %+v", files)
+	}
+}
+
+func TestUserLinksStayInMessage(t *testing.T) {
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "parent.go"), []byte("workspace"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.ToSlash(filepath.Join(t.TempDir(), "private.md"))
+	body := "Review [parent](parent.go), [outside](<" + outside + ">) and `[code](inside.go)`." +
+		"\n\nPrior conversation from ReignHub (quoted context for the request above):\n" +
+		`{"messages":[{"role":"assistant","text":"[command](command.go) [outputs](outputs.go) [skill](SKILL.md)"}]}`
+	content := []any{
+		map[string]string{"type": "text", "text": body},
+		map[string]string{"type": "skill", "name": "review", "path": "/review/SKILL.md"},
+	}
+	request := map[string]any{"id": "request", "type": "userMessage", "content": content}
+	steer := map[string]any{"id": "followup", "type": "steeringUserMessage", "input": content}
+	photo := map[string]any{"id": "photo", "type": "userMessage", "content": []any{
+		map[string]string{"type": "text", "text": "![preview](photo.png) [parent](parent.go)"},
+	}}
+	raw := rawJSON(map[string]any{"id": "turn", "items": []any{request, steer, photo}})
+	p := &Provider{assets: assets.New(t.TempDir())}
+	turn := normalizeTurn(raw)
+	for _, item := range turn.Items[:2] {
+		if strings.TrimSpace(item.Text) != body {
+			t.Fatal("the live item changed the visible message")
+		}
+	}
+	p.attachments(t.Context(), "session", cwd, &turn, raw)
+	for _, item := range turn.Items[:2] {
+		if strings.TrimSpace(item.Text) != body || len(item.Attachments) != 0 {
+			t.Fatalf("user text became a file upload: %+v", item.Attachments)
+		}
+	}
+	if a := turn.Items[2].Attachments; len(a) != 1 || !a[0].Inline || a[0].Source != "photo.png" {
+		t.Fatalf("expected just the inline picture, got %+v", a)
+	}
+	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
+		switch m.Method {
+		case "thread/read":
+			return map[string]any{"thread": map[string]string{"id": "session", "cwd": cwd}}, nil
+		case "thread/items/list":
+			return map[string]any{"data": []any{map[string]any{"turnId": "turn", "item": request}}}, nil
+		}
+		t.Errorf("unexpected request %s", m.Method)
+		return nil, nil
+	})
+	resolve := func(source string) *provider.Attachment {
+		a, err := p.ResolveMessageLink(t.Context(), "session", "turn", "request", source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	for _, denied := range []string{"other.go", "inside.go", outside} {
+		if resolve(denied) != nil {
+			t.Fatal("unrelated or out-of-workspace path was authorized")
+		}
+	}
+	if a := resolve("parent.go"); a == nil || a.Source != "parent.go" || a.SHA256 != assets.Hash([]byte("workspace")) {
+		t.Fatal("workspace link is no longer available on demand", a)
+	}
+	turn = normalizeTurn(raw)
+	p.attachments(t.Context(), "session", cwd, &turn, raw)
+	if len(turn.Items[0].Attachments) != 0 {
+		t.Fatal("clicking the link promoted it to an upload")
+	}
 }
 
 func TestSourceLocationLinksStayInText(t *testing.T) {
 	cwd := t.TempDir()
+	if err := os.Mkdir(filepath.Join(cwd, "screenshots"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "LICENSE"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	readme := filepath.Join(cwd, "example.go")
 	// File URLs use forward slashes and an empty authority, including on Windows.
 	readmeURL := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(readme), "/")}
@@ -97,6 +179,9 @@ func TestSourceLocationLinksStayInText(t *testing.T) {
 		{"line column range", "example.go#L3C2-L8C5", 0},
 		{"download", "example.go", 1},
 		{"missing download", "report.pdf", 1},
+		{"folder", "<" + filepath.ToSlash(filepath.Join(cwd, "screenshots")) + ">", 0},
+		{"relative folder", "screenshots", 0},
+		{"extensionless file", "LICENSE", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			message := "See [README](" + tc.destination + ")."
@@ -157,108 +242,76 @@ func TestFileLinkAliasesKeepDownloadableReferences(t *testing.T) {
 	}
 }
 
-func TestCrossProjectDownloadRequiresReportedArtifact(t *testing.T) {
-	sessionDir, project := t.TempDir(), t.TempDir()
-	if err := os.Mkdir(filepath.Join(project, ".git"), 0700); err != nil {
+func TestAgentFileLinksOutsideWorkspace(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, "Downloads")
+	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	artifact := filepath.Join(project, "report.zip")
-	if err := os.WriteFile(artifact, []byte("artifact"), 0600); err != nil {
+	file := filepath.Join(dir, "ReignHub test.apk")
+	want := bytes.Repeat([]byte("artifact"), assets.ChunkSize/8+3)
+	if err := os.WriteFile(file, want, 0600); err != nil {
 		t.Fatal(err)
 	}
-	dirURI := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(project), "/")}
-	link := map[string]any{"id": "answer", "type": "agentMessage", "text": "[Download](<" + filepath.ToSlash(artifact) + ">)"}
-	for _, tc := range []struct {
-		name, dir, output, status string
-		after, user, ready        bool
-	}{
-		{"owner reported path", dirURI.String(), "Created: " + artifact, "completed", false, false, true},
-		{"cwd without path", project, "report.zip", "completed", false, false, false},
-		{"filename prefix", project, artifact + ".bak", "completed", false, false, false},
-		{"other cwd", sessionDir, artifact, "completed", false, false, false},
-		{"failed command", project, artifact, "failed", false, false, false},
-		{"later command", project, artifact, "completed", true, false, false},
-		{"user link", project, artifact, "completed", false, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			msg := link
-			if tc.user {
-				msg = map[string]any{"id": "answer", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": link["text"].(string)}}}
-			}
-			command := map[string]any{"id": "command", "type": "commandExecution", "cwd": tc.dir, "status": tc.status, "exitCode": 0, "aggregatedOutput": tc.output}
-			items := []any{command, msg}
-			if tc.after {
-				items = []any{msg, command}
-			}
-			full := rawJSON(map[string]any{"id": "turn", "items": items})
-			// A paged response can contain only the answer.
-			visible := normalizeTurn(rawJSON(map[string]any{"id": "turn", "items": []any{msg}}))
-			p := &Provider{assets: assets.New(t.TempDir())}
-			p.attachments(context.Background(), "thread", sessionDir, &visible, full)
-			got := visible.Items[0].Attachments
-			if (len(got) == 1 && got[0].State == "ready") != tc.ready {
-				t.Fatalf("unexpected attachments: %v", got)
-			}
-		})
-	}
-}
-
-func TestCrossProjectEditedMarkdownHistory(t *testing.T) {
-	cwd, project := t.TempDir(), t.TempDir()
-	if err := os.Mkdir(filepath.Join(project, ".git"), 0700); err != nil {
+	document := filepath.Join(home, "report.md")
+	if err := os.WriteFile(document, []byte("report"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(project, "debugging.md")
-	sibling := filepath.Join(project, "other.md")
-	for _, name := range []string{path, sibling} {
-		if err := os.WriteFile(name, []byte("document"), 0600); err != nil {
-			t.Fatal(err)
+	location := "/" + strings.TrimPrefix(filepath.ToSlash(document), "/") + ":65"
+	source := filepath.ToSlash(file)
+	href := (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(source, "/")}).String()
+	body := "[APK](<" + source + ">) [again](<" + source + ">) [URI](" + href + ") [Home](~/Downloads/ReignHub%20test.apk) [MD](<" + location + ">)"
+	raw := rawJSON(map[string]any{"id": "turn", "items": []any{
+		map[string]any{"id": "answer", "type": "agentMessage", "text": body},
+		map[string]any{"id": "user", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": body}}},
+		map[string]any{"id": "tool", "type": "commandExecution", "aggregatedOutput": body},
+	}})
+	p := &Provider{assets: assets.New(t.TempDir())}
+	turn := normalizeTurn(raw)
+	p.attachments(t.Context(), "thread", cwd, &turn, raw)
+	got := turn.Items[0].Attachments
+	if len(got) != 4 || len(turn.Items[1].Attachments) != 0 || len(turn.Items[2].Attachments) != 0 {
+		t.Fatalf("unexpected exports: %+v", turn.Items)
+	}
+	for i, src := range []string{source, href, "~/Downloads/ReignHub%20test.apk", location} {
+		if got[i].State != "ready" || got[i].Source != src || got[i].Inline != (i == 3) {
+			t.Fatalf("link %d: %+v", i, got[i])
 		}
 	}
-	// Codex can emit /D:/... links while its native edit has a D:\... path.
-	dest := "/" + strings.TrimPrefix(filepath.ToSlash(path), "/") + ":65"
-	link := map[string]any{"id": "reply", "type": "agentMessage", "text": "[Read](<" + dest + ">)"}
-	change := func(status, kind, name, move string) any {
-		return map[string]any{"id": "edit", "type": "fileChange", "status": status, "changes": []any{
-			map[string]any{"path": name, "kind": map[string]string{"type": kind, "move_path": move}},
-		}}
+	params := assets.Params{ID: got[0].ID}
+	scope := assets.Scope(p.providerID(), "thread")
+	var data []byte
+	for {
+		chunk, err := p.assets.Handle(t.Context(), scope, "attachment.read", params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := chunk.(assets.Chunk)
+		b, err := base64.StdEncoding.DecodeString(c.Data)
+		if err != nil || len(b) == 0 {
+			t.Fatal("invalid chunk", err)
+		}
+		data = append(data, b...)
+		if c.EOF {
+			break
+		}
+		params.Offset = int64(len(data))
 	}
-	update := change("completed", "update", path, "")
-	for _, tc := range []struct {
-		name  string
-		items []any
-		ready bool
-	}{
-		{"updated", []any{update, link}, true},
-		{"added", []any{change("completed", "add", path, ""), link}, true},
-		{"move destination", []any{change("completed", "update", sibling, path), link}, true},
-		{"moved away", []any{update, change("completed", "update", path, sibling), link}, false},
-		{"deleted", []any{update, change("completed", "delete", path, ""), link}, false},
-		{"unrelated", []any{change("completed", "update", sibling, ""), link}, false},
-		{"failed", []any{change("failed", "update", path, ""), link}, false},
-		{"later edit", []any{link, update}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Only the reply is visible on this historical page.
-			visible := normalizeTurn(rawJSON(map[string]any{"id": "turn", "items": []any{link}}))
-			raw := rawJSON(map[string]any{"id": "turn", "items": tc.items})
-			p := &Provider{assets: assets.New(t.TempDir())}
-			p.attachments(t.Context(), "thread", cwd, &visible, raw)
-			got := visible.Items[0].Attachments
-			if !tc.ready {
-				if len(got) != 0 {
-					t.Fatalf("unexpected export: %+v", got)
-				}
-				return
-			}
-			if len(got) != 1 || got[0].Source != dest || got[0].State != "ready" || !got[0].Inline {
-				t.Fatalf("missing Markdown preview: %+v", got)
-			}
-			value, err := p.assets.Handle(t.Context(), assets.Scope(p.providerID(), "thread"), "attachment.read", assets.Params{ID: got[0].ID})
-			if err != nil || value.(assets.Chunk).Data != base64.StdEncoding.EncodeToString([]byte("document")) {
-				t.Fatalf("preview read: %v, %v", value, err)
-			}
-		})
+	if !bytes.Equal(data, want) {
+		t.Fatal("wrong download bytes")
+	}
+	if _, err := p.assets.Handle(t.Context(), assets.Scope(p.providerID(), "other"), "attachment.read", params); err == nil {
+		t.Fatal("cross-session download")
+	}
+	want[0] ^= 1
+	if err := os.WriteFile(file, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	params.Offset = 0
+	if _, err := p.assets.Handle(t.Context(), scope, "attachment.read", params); err == nil {
+		t.Fatal("changed file reused prior export")
 	}
 }
 
@@ -394,8 +447,10 @@ func TestInlinePicturesOutsideSessionWorkspace(t *testing.T) {
 	if err := os.WriteFile(outside, pngBytes.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
+	paths = append(paths, filepath.ToSlash(outside))
 	fmt.Fprintf(&body, "![outside](<%s>)\n\n", filepath.ToSlash(outside))
-	if err := os.Symlink(outside, filepath.Join(dir, "alias.png")); err == nil {
+	alias := os.Symlink(outside, filepath.Join(dir, "alias.png")) == nil
+	if alias {
 		fmt.Fprintf(&body, "![symlink](<%s>)\n\n", filepath.ToSlash(filepath.Join(dir, "alias.png")))
 	}
 	fmt.Fprintf(&body, "[ordinary link](<%s>)\n\n", filepath.ToSlash(filepath.Join(dir, "document.pdf")))
@@ -413,7 +468,13 @@ func TestInlinePicturesOutsideSessionWorkspace(t *testing.T) {
 		turn := normalizeTurn(raw)
 		p.attachments(t.Context(), "thread", cwd, &turn, raw)
 		got := turn.Items[0].Attachments
-		if len(got) != 4 || len(turn.Items[1].Attachments) != 0 {
+		if alias && len(got) > 4 {
+			if got[4].State != "missing" {
+				t.Fatal("symlink export", got[4])
+			}
+			got = append(got[:4], got[5:]...)
+		}
+		if len(got) != 6 || got[4].State != "missing" || len(turn.Items[1].Attachments) != 0 {
 			t.Fatalf("unexpected exports: %+v", turn.Items)
 		}
 		for i, src := range paths {
@@ -438,10 +499,10 @@ func TestInlinePicturesOutsideSessionWorkspace(t *testing.T) {
 				t.Fatal("image readable from a different session")
 			}
 		}
-		if got[3].State != "unavailable" {
-			t.Fatal("non-image bytes accepted", got[3])
+		if got[5].State != "unavailable" {
+			t.Fatal("non-image bytes accepted", got[5])
 		}
-		if _, err := p.assets.Handle(t.Context(), assets.Scope(p.providerID(), "thread"), "attachment.read", assets.Params{ID: got[3].ID}); err == nil {
+		if _, err := p.assets.Handle(t.Context(), assets.Scope(p.providerID(), "thread"), "attachment.read", assets.Params{ID: got[5].ID}); err == nil {
 			t.Fatal("non-image bytes registered")
 		}
 	}
@@ -456,8 +517,18 @@ func TestInlinePictureRootRejectsRedirectedAlbum(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), root); err != nil {
 		t.Skip("symlink unavailable", err)
 	}
-	if pictureOutputRoot(home, filepath.Join(root, "private.png")) != "" {
-		t.Fatal("redirected output directory authorized")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	file := filepath.Join(root, "private.apk")
+	if err := os.WriteFile(file, []byte("not exported"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw := rawJSON(map[string]any{"id": "turn", "items": []any{map[string]any{"id": "answer", "type": "agentMessage", "text": "[link](<" + filepath.ToSlash(file) + ">)"}}})
+	p := &Provider{assets: assets.New(t.TempDir())}
+	turn := normalizeTurn(raw)
+	p.attachments(t.Context(), "thread", t.TempDir(), &turn, raw)
+	if got := turn.Items[0].Attachments; len(got) != 1 || got[0].State != "missing" {
+		t.Fatalf("redirected output directory authorized: %+v", got)
 	}
 }
 
@@ -488,12 +559,12 @@ func TestHistoryRestoresViewedTempImage(t *testing.T) {
 		p.attachments(t.Context(), "thread", cwd, &turn, raw(items...))
 		return turn.Items[0].Attachments
 	}
-	if got := history(answer, view); len(got) != 0 {
-		t.Fatal("a later view authorized an earlier link", got)
+	if got := history(answer, view); len(got) != 2 || got[1].State != "ready" {
+		t.Fatal("link should not need an earlier view", got)
 	}
 	for i := range 2 {
 		got := history(view, answer)
-		if len(got) != 1 || got[0].State != "ready" || !got[0].Thumbnail || !got[0].Inline || got[0].Source != filepath.ToSlash(path) {
+		if len(got) != 2 || got[1].State != "ready" || got[0].State != "ready" || !got[0].Thumbnail || !got[0].Inline || got[0].Source != filepath.ToSlash(path) {
 			t.Fatal("history image", got)
 		}
 		if i == 0 {
@@ -549,12 +620,12 @@ func TestLinkedArtifactScreenshotInReplyOnlyPage(t *testing.T) {
 		p.attachments(t.Context(), "session", cwd, &turn, raw(items...))
 		return turn.Items[0].Attachments
 	}
-	if got := read(answer, cmd); len(got) != 0 {
-		t.Fatal("later output authorized earlier links", got)
+	if got := read(answer, cmd); len(got) != 2 || got[1].State != "ready" {
+		t.Fatal("link should not need an earlier command", got)
 	}
 	for i := range 2 {
 		got := read(cmd, answer)
-		if len(got) != 1 || got[0].Inline || !got[0].Thumbnail || got[0].State != "ready" || got[0].Source != src {
+		if len(got) != 2 || got[1].State != "ready" || got[0].Inline || !got[0].Thumbnail || got[0].State != "ready" || got[0].Source != src {
 			t.Fatal("linked image", got)
 		}
 		if i == 0 {
@@ -578,10 +649,76 @@ func TestLinkedArtifactScreenshotInReplyOnlyPage(t *testing.T) {
 	}
 }
 
+func TestDownloadScreenshotsFromAgentReply(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, "Downloads", "UI previews")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 30, 20))); err != nil {
+		t.Fatal(err)
+	}
+	src := func(name string) string { return filepath.ToSlash(filepath.Join(dir, name)) }
+	for _, name := range []string{"phone.png", "desktop.png", "other.png", "failed.png", "later.png"} {
+		if err := os.WriteFile(src(name), data.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := fmt.Sprintf("![Phone](<%s>)\n\n| Layout | Preview |\n|---|---|\n|Desktop|[Open](<%s>)|\n", src("phone.png"), src("desktop.png"))
+	for _, name := range []string{"other.png", "failed.png", "later.png", "document.html", "alias.png"} {
+		body += fmt.Sprintf("\n[Other](<%s>)\n", src(name))
+	}
+	output := strings.Join([]string{src("phone.png"), src("desktop.png"), src("other.png") + ".bak", src("document.html")}, "\n")
+	hasAlias := os.Symlink(src("other.png"), src("alias.png")) == nil
+	if hasAlias {
+		output += "\n" + src("alias.png")
+	}
+	command := func(id, output string, code int) any {
+		return map[string]any{"type": "commandExecution", "id": id, "cwd": cwd, "aggregatedOutput": output, "status": "completed", "exitCode": code}
+	}
+	assistant := map[string]any{"type": "agentMessage", "id": "reply", "text": body}
+	user := map[string]any{"type": "userMessage", "id": "user", "content": []any{map[string]string{"type": "text", "text": body}}}
+	raw := func(items ...any) json.RawMessage { return rawJSON(map[string]any{"id": "turn", "items": items}) }
+	p := &Provider{assets: assets.New(t.TempDir())}
+	visible := normalizeTurn(raw(assistant, user))
+	full := raw(command("create", output, 0), command("failed", src("failed.png"), 1), assistant, user, command("later", src("later.png"), 0))
+	p.attachments(t.Context(), "thread", cwd, &visible, full)
+	got := visible.Items[0].Attachments
+	if hasAlias {
+		if len(got) != 7 || got[6].Source != src("alias.png") || got[6].State != "missing" {
+			t.Fatal("unexpected symlink export", got)
+		}
+		if _, err := p.assets.Handle(t.Context(), assets.Scope(p.providerID(), "thread"), "attachment.read", assets.Params{ID: got[6].ID}); err == nil {
+			t.Fatal("symlink target became readable")
+		}
+		got = got[:6]
+	}
+	if len(got) != 6 || got[5].State != "missing" || len(visible.Items[1].Attachments) != 0 {
+		t.Fatalf("wanted assistant links only, got %+v, user attachments %d", got, len(visible.Items[1].Attachments))
+	}
+	for i, name := range []string{"phone.png", "desktop.png", "other.png", "failed.png", "later.png"} {
+		a := got[i]
+		if a.Source != src(name) || a.Inline != (i == 0) || !a.Thumbnail || a.State != "ready" || a.SHA256 != assets.Hash(data.Bytes()) {
+			t.Fatalf("incorrect screenshot export: %+v", a)
+		}
+	}
+}
+
 func TestResolveUnarchivedMessageLinkFromItsTurn(t *testing.T) {
+	for _, location := range []string{"artifacts", "Downloads"} {
+		t.Run(location, func(t *testing.T) { testResolveUnarchivedMessageLink(t, location) })
+	}
+}
+
+func testResolveUnarchivedMessageLink(t *testing.T, location string) {
 	root := t.TempDir()
 	t.Setenv("CODEX_HOME", root)
-	dir := filepath.Join(root, "artifacts", "album")
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	dir := filepath.Join(root, location, "album")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +754,7 @@ func TestResolveUnarchivedMessageLinkFromItsTurn(t *testing.T) {
 				row = map[string]any{"id": "tool", "type": "commandExecution", "cwd": cwd, "status": "completed", "exitCode": 0, "aggregatedOutput": src}
 				cursor = "next"
 			} else {
-				row = map[string]any{"id": "answer", "type": "agentMessage", "text": "[截图](<" + src + ">)"}
+				row = map[string]any{"id": "answer", "type": "agentMessage", "text": "| Layout | Preview |\n|---|---|\n| Phone | [截图](<" + src + ">) |"}
 			}
 			return map[string]any{"data": []any{map[string]any{"turnId": "earlier", "item": row}}, "nextCursor": cursor}, nil
 		}
@@ -642,5 +779,80 @@ func TestResolveUnarchivedMessageLinkFromItsTurn(t *testing.T) {
 	}
 	if resolve("tool", src) != nil || resolve("answer", src+".png") != nil {
 		t.Fatal("unrelated references matched the export")
+	}
+}
+
+func TestSiblingProjectPreviewHistory(t *testing.T) {
+	base := t.TempDir()
+	cwd := filepath.Join(base, "main")
+	dir := filepath.Join(base, "layout", "previews")
+	work := filepath.Join(base, "layout", "ui", "app")
+	for _, d := range []string{cwd, dir, work} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 30, 20))); err != nil {
+		t.Fatal(err)
+	}
+	src := func(name string) string { return filepath.ToSlash(filepath.Join(dir, name+".png")) }
+	for _, name := range []string{"card", "create", "files", "other", "failed", "later"} {
+		if err := os.WriteFile(src(name), data.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := "![card](<" + src("card") + ">)\n\n"
+	for _, name := range []string{"create", "files", "other", "failed", "later"} {
+		body += "[open](<" + src(name) + ">) "
+	}
+	answer := map[string]any{"type": "agentMessage", "id": "reply", "text": body}
+	view := map[string]any{"type": "imageView", "id": "view", "path": src("card")}
+	command := func(name string, code int) map[string]any {
+		return map[string]any{"type": "commandExecution", "id": name, "cwd": work, "status": "completed", "exitCode": code, "aggregatedOutput": src(name) + "\n  /tmp/out.png"}
+	}
+	raw := func(items ...any) json.RawMessage { return rawJSON(map[string]any{"id": "turn", "items": items}) }
+	p := &Provider{assets: assets.New(t.TempDir())}
+	history := func(items ...any) []provider.Attachment {
+		row := normalizeTurn(raw(answer))
+		p.attachments(t.Context(), "thread", cwd, &row, raw(items...))
+		return row.Items[0].Attachments
+	}
+	if got := history(answer); len(got) != 6 {
+		t.Fatal("links should work on a reply-only page", got)
+	}
+	unrelated := command("other", 0)
+	unrelated["cwd"] = cwd
+	got := history(view, command("create", 0), command("files", 0), unrelated, command("failed", 1), answer, command("later", 0))
+	if len(got) != 6 {
+		t.Fatalf("got %d preview attachments, want 6", len(got))
+	}
+	for i, name := range []string{"card", "create", "files", "other", "failed", "later"} {
+		a := got[i]
+		if a.Source != src(name) || a.Inline != (i == 0) || a.State != "ready" || !a.Thumbnail || a.SHA256 != assets.Hash(data.Bytes()) {
+			t.Fatalf("wrong image: %+v", a)
+		}
+	}
+
+	// A controller that cached only the text resolves the original link
+	// against the turn on a host without an archived copy.
+	fresh := &Provider{assets: assets.New(t.TempDir())}
+	backendFixture(t, fresh, func(m rpc.Message) (any, *rpc.Error) {
+		switch m.Method {
+		case "thread/read":
+			return map[string]any{"thread": map[string]any{"id": "thread", "cwd": cwd}}, nil
+		case "thread/items/list":
+			var rows []any
+			for _, item := range []any{view, command("create", 0), command("files", 0), answer} {
+				rows = append(rows, map[string]any{"turnId": "turn", "item": item})
+			}
+			return map[string]any{"data": rows}, nil
+		}
+		t.Error("unexpected request", m.Method)
+		return nil, nil
+	})
+	a, err := fresh.ResolveMessageLink(t.Context(), "thread", "turn", "reply", src("files"))
+	if err != nil || a == nil || a.Source != src("files") || a.SHA256 != assets.Hash(data.Bytes()) {
+		t.Fatalf("resolve linked original: %v, %v", a, err)
 	}
 }

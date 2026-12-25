@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/monkeyWie/reignhub/internal/nativepath"
+	"github.com/monkeyWie/qent/packet"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/pkg/database"
 	"gorm.io/gorm"
@@ -26,7 +26,7 @@ func readSigningSeed(db *gorm.DB) ([]byte, error) {
 	return seed, nil
 }
 
-func relayTLSKey(seed []byte) ed25519.PrivateKey { return nativepath.Key(seed, "service-relay") }
+func relayTLSKey(seed []byte) ed25519.PrivateKey { return packet.Key(seed, "service-relay") }
 
 // ReadRelayCredential reads an existing node identity without creating new state.
 func ReadRelayCredential(state string) (string, error) {

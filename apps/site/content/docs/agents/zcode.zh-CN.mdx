@@ -1,0 +1,39 @@
+---
+title: ZCode
+description: 在 Mac 上可使用桌面版内置的命令行工具，其他系统需要能启动 ZCode CLI。
+---
+
+## 安装 ZCode
+
+**macOS** 从 [ZCode 官网](https://zcode.z.ai/en/docs/install) 下载对应芯片的版本，拖入“应用程序”，打开一次。ReignHub 会优先查找 `zcode` 命令，找不到时会检查应用内置的命令行工具。
+
+**Windows 或 Linux** 在运行 Agent 的电脑上安装支持 `app-server` 的 ZCode CLI。若已有 `zcode` 命令，运行 `zcode app-server --help` 验证。只有桌面版时，可以使用下面的手动配置。
+
+## 手动配置命令行工具
+
+如果安装目录包含 `resources/glm/zcode.cjs`，安装兼容的 [Node.js](https://nodejs.org/)，右键点击 **设置 → Agent 管理 → ZCode**，选择 **配置 ZCode**。将 `command` 改成 Node 的完整路径，将 `args` 改成脚本完整路径和 `app-server`。例如下面的 Windows 配置需要替换成你本机的路径。
+
+```json
+{
+  "name": "ZCode",
+  "protocol": "zcode",
+  "command": "C:/Program Files/nodejs/node.exe",
+  "args": ["D:/ZCode/resources/glm/zcode.cjs", "app-server"]
+}
+```
+
+保存后重启。没有该脚本时可按 [ZCode 官方 CLI 构建说明](https://github.com/zai-org/ZCode/tree/main/apps/zcode-cli) 生成 `zcode.cjs`，保留其配套资源。
+
+## 登录和授权
+
+在 ZCode 里完成首次登录并配置模型。打开 ReignHub 的 **设置 → Agent 管理**，如果 ZCode 旁显示 **授权**，点击后在浏览器完成登录，等授权提示消失。
+
+## 在 ReignHub 中启用
+
+1. 在安装 ZCode 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **ZCode**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **ZCode**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+能看到历史但找不到订阅模型时，检查 ZCode 里的账号和模型连接，再看 ReignHub 是否还提示授权。打开历史记录不需要新建 ZCode 项目。

@@ -34,56 +34,32 @@
   text-transform: uppercase;
 }
 .console-download {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: min(400px, calc(100vw - 48px));
+  width: min(260px, calc(100vw - 48px));
+  height: 4px;
   margin-top: 20px;
-}
-.console-download[hidden] {
-  display: none;
-}
-.console-download-track {
-  display: flex;
-  flex: 1;
-  height: 10px;
   overflow: hidden;
-  border-radius: 5px;
+  border-radius: 2px;
   background: color-mix(in srgb, var(--fg) 12%, transparent);
 }
-.console-download-part {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-}
-.console-download-part[data-active="true"] {
-  background: #478eff66;
-}
-/* Each active request has a moving edge inside the single shared track.
-   Completed parts lose the edge and join without gaps. */
-.console-download-part[data-active="true"]::after {
+.console-download::after {
   content: "";
-  position: absolute;
-  inset-block: 0;
-  left: var(--part-progress, 0%);
-  width: 2px;
-  background: #d6e7ff;
-  box-shadow: 0 0 4px #478eff;
-}
-.console-download-fill {
   display: block;
-  width: var(--part-progress, 0%);
+  width: 40%;
   height: 100%;
+  border-radius: inherit;
   background: #478eff;
+  animation: console-loading-slide 1.2s ease-in-out infinite alternate;
 }
-.console-download-value {
-  min-width: 4ch;
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  text-align: right;
+@keyframes console-loading-slide {
+  to {
+    transform: translateX(150%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .console-download::after {
+    width: 100%;
+    animation: none;
+  }
 }
 @media (max-height: 640px) {
   .console-loading {

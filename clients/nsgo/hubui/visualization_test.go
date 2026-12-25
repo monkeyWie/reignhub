@@ -67,11 +67,12 @@ func TestMessageVisualizationInNativeWebView(t *testing.T) {
 	}
 	if mobile {
 		app.WaitFor("id:expanded-visualization-webview", 3*time.Second)
-		if app.Exists("id:switch-expanded-visualization-layout") || s.previewFraction.GetUntracked() != 1 {
+		if app.Exists("id:switch-expanded-visualization-layout") || previewValue(app, s.previewFraction.GetUntracked) != 1 {
 			t.Fatal("fullscreen phone layout unavailable")
 		}
 		original := app.FindMounted("id:expanded-visualization-webview").ID
-		v := s.mobilePreview.GetUntracked().visual
+		v := previewValue(app, s.mobilePreview.GetUntracked).visual
+		app.Press("id:web-preview-menu")
 		app.Press("id:hide-web-preview")
 		if nsgotest.Target() != "" {
 			until := time.Now().Add(6 * time.Second)

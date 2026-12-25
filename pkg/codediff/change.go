@@ -6,21 +6,42 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/pmezard/go-difflib/difflib"
 )
 
-const MaxPatchBytes = 192 << 10
+const (
+	// MaxPatchBytes bounds one normalized unified diff stored on the host or
+	// loaded on demand by a controller, matching the text preview size limit.
+	MaxPatchBytes = 8 << 20
+	// MaxCompareBytes bounds combined old+new input bytes accepted by Compare.
+	MaxCompareBytes = 16 << 20
+	// InlinePatchBytes and InlineTurnBytes cap hunks embedded directly in
+	// transcript JSON when a host asset store is available. Larger patches are
+	// offloaded to the session store and fetched on demand.
+	InlinePatchBytes = 4 << 10
+	InlineTurnBytes  = 16 << 10
+	// FallbackInlineBudget bounds inline hunks when no asset store is attached.
+	FallbackInlineBudget = 512 << 10
+)
 
-// File carries unified hunks without file headers. A missing comparison is
-// distinct from a verified empty file or a rename with no changed lines.
+// File carries change metadata for one path. Small diffs may inline Hunks;
+// larger diffs carry session-scoped asset metadata fetched on demand so
+// transcripts stay compact while preserving exact line counts and complete diffs.
 type File struct {
 	Path        string `json:"path"`
 	From        string `json:"from,omitempty"`
 	Hunks       string `json:"hunks,omitempty"`
 	Added       int    `json:"added,omitempty"`
 	Deleted     int    `json:"deleted,omitempty"`
+	AssetID     string `json:"assetId,omitempty"`
+	AssetSize   int64  `json:"assetSize,omitempty"`
+	AssetSHA256 string `json:"assetSha256,omitempty"`
 	Unavailable bool   `json:"unavailable,omitempty"`
+}
+
+// Empty reports whether the entry represents a no-op change with no rename,
+// patch body, stored reference or unavailable marker.
+func (f File) Empty() bool {
+	return f.Added == 0 && f.Deleted == 0 && f.Hunks == "" && f.AssetID == "" && f.From == "" && !f.Unavailable
 }
 
 // ValidPath accepts paths that can be represented in a unified patch header.
@@ -116,73 +137,155 @@ func contentLines(s string) []string {
 	return lines
 }
 
-// Compare receives file contents from a typed edit, including empty files.
+// trimCommonBytes strips identical leading and trailing lines in O(N) without
+// allocating line slices for unchanged regions, keeping three context lines on
+// either side of the first and last differing byte.
+func trimCommonBytes(old, newText string) (oldMid, newMid string, offset int) {
+	limit := min(len(old), len(newText))
+	first := 0
+	for first < limit && old[first] == newText[first] {
+		first++
+	}
+	// Find the start of the line containing first, then back up 3 context lines.
+	ctxStart := first
+	for ctxStart > 0 && old[ctxStart-1] != '\n' {
+		ctxStart--
+	}
+	for range 3 {
+		if ctxStart == 0 {
+			break
+		}
+		ctxStart-- // step before the '\n'
+		for ctxStart > 0 && old[ctxStart-1] != '\n' {
+			ctxStart--
+		}
+	}
+	offset = strings.Count(old[:ctxStart], "\n")
+	oldMid, newMid = old[ctxStart:], newText[ctxStart:]
+
+	// Find identical trailing bytes strictly after the first difference.
+	minDiffPos := first - ctxStart
+	maxTail := min(len(oldMid), len(newMid)) - minDiffPos
+	tail := 0
+	for tail < maxTail && oldMid[len(oldMid)-1-tail] == newMid[len(newMid)-1-tail] {
+		tail++
+	}
+	if tail == 0 {
+		return oldMid, newMid, offset
+	}
+	// Advance past the line containing the last change plus 3 context lines.
+	oldPos := len(oldMid) - tail
+	// Move to the end of the current line (after its '\n').
+	if idx := strings.IndexByte(oldMid[oldPos:], '\n'); idx < 0 {
+		return oldMid, newMid, offset
+	} else {
+		oldPos += idx + 1
+	}
+	for range 3 {
+		if oldPos >= len(oldMid) {
+			break
+		}
+		idx := strings.IndexByte(oldMid[oldPos:], '\n')
+		if idx < 0 {
+			oldPos = len(oldMid)
+			break
+		}
+		oldPos += idx + 1
+	}
+	if oldPos < len(oldMid) {
+		drop := len(oldMid) - oldPos
+		oldMid = oldMid[:oldPos]
+		newMid = newMid[:len(newMid)-drop]
+	}
+	return oldMid, newMid, offset
+}
+
+// Compare computes a unified diff from full before/after text using common
+// prefix/suffix trimming and linear-space Myers line diff.
 func Compare(path, old, newText string) File {
 	unavailable := File{Path: path, Unavailable: true}
-	if !ValidPath(path) || len(old)+len(newText) > MaxPatchBytes || strings.ContainsRune(old, 0) || strings.ContainsRune(newText, 0) {
+	if !ValidPath(path) || len(old)+len(newText) > MaxCompareBytes || strings.ContainsRune(old, 0) || strings.ContainsRune(newText, 0) || !utf8.ValidString(old) || !utf8.ValidString(newText) {
 		return unavailable
+	}
+	if strings.Contains(old, "\r\n") {
+		old = strings.ReplaceAll(old, "\r\n", "\n")
+	}
+	if strings.Contains(newText, "\r\n") {
+		newText = strings.ReplaceAll(newText, "\r\n", "\n")
 	}
 	if old == newText {
 		return File{Path: path}
 	}
-	a, b := contentLines(old), contentLines(newText)
-	// Keep three lines of shared context on either side. Comparing a small
-	// change in a large file then costs about as much as the change itself.
-	prefix := 0
-	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
-		prefix++
+	oldMid, newMid, offset := trimCommonBytes(old, newText)
+	a, b := contentLines(oldMid), contentLines(newMid)
+	groups := groupDiffOps(computeMyers(a, b), 3)
+	if len(groups) == 0 {
+		return File{Path: path}
 	}
-	offset := max(0, prefix-3)
-	a, b = a[offset:], b[offset:]
-	suffix := 0
-	for suffix < len(a) && suffix < len(b) && a[len(a)-1-suffix] == b[len(b)-1-suffix] {
-		suffix++
-	}
-	skip := max(0, suffix-3)
-	a, b = a[:len(a)-skip], b[:len(b)-skip]
-	if int64(len(a))*int64(len(b)) > 12_000_000 {
-		return unavailable
-	}
-	m := difflib.NewMatcher(a, b)
 	var h strings.Builder
-	for _, group := range m.GetGroupedOpCodes(3) {
+	var added, deleted int
+	write := func(sign byte, lines []string) bool {
+		for _, line := range lines {
+			extra := 1 + len(line)
+			if !strings.HasSuffix(line, "\n") {
+				extra += len("\n\\ No newline at end of file\n")
+			}
+			if h.Len()+extra > MaxPatchBytes {
+				return false
+			}
+			h.WriteByte(sign)
+			h.WriteString(line)
+			if !strings.HasSuffix(line, "\n") {
+				h.WriteString("\n\\ No newline at end of file\n")
+			}
+		}
+		return true
+	}
+	for _, group := range groups {
 		first, last := group[0], group[len(group)-1]
-		oldStart, newStart := offset+first.I1+1, offset+first.J1+1
-		if first.I1 == last.I2 {
+		oldStart, newStart := offset+first.i1+1, offset+first.j1+1
+		oldCount, newCount := last.i2-first.i1, last.j2-first.j1
+		if oldCount == 0 {
 			oldStart--
 		}
-		if first.J1 == last.J2 {
+		if newCount == 0 {
 			newStart--
 		}
-		fmt.Fprintf(&h, "@@ -%d,%d +%d,%d @@\n", oldStart, last.I2-first.I1, newStart, last.J2-first.J1)
-		write := func(sign byte, lines []string) {
-			for _, line := range lines {
-				h.WriteByte(sign)
-				h.WriteString(line)
-				if !strings.HasSuffix(line, "\n") {
-					h.WriteString("\n\\ No newline at end of file\n")
+		fmt.Fprintf(&h, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
+		if h.Len() > MaxPatchBytes {
+			return unavailable
+		}
+		for _, op := range group {
+			switch op.tag {
+			case 'e':
+				if !write(' ', a[op.i1:op.i2]) {
+					return unavailable
+				}
+			case 'd':
+				deleted += op.i2 - op.i1
+				if !write('-', a[op.i1:op.i2]) {
+					return unavailable
+				}
+			case 'i':
+				added += op.j2 - op.j1
+				if !write('+', b[op.j1:op.j2]) {
+					return unavailable
 				}
 			}
 		}
-		for _, op := range group {
-			switch op.Tag {
-			case 'e':
-				write(' ', a[op.I1:op.I2])
-			case 'r', 'd', 'i':
-				write('-', a[op.I1:op.I2])
-				write('+', b[op.J1:op.J2])
-			}
-		}
 	}
-	return Unified(path, h.String())
+	return File{Path: path, Hunks: h.String(), Added: added, Deleted: deleted}
 }
 
-// Bounded caps the code retained in one stream item while preserving the
-// identity of files whose comparison exceeds the remaining budget.
+// Bounded caps inline hunks retained in one stream item when no host asset
+// store is available. Stored references (AssetID != "") are always preserved.
 func Bounded(files []File) []File {
-	remaining := 512 << 10
+	remaining := FallbackInlineBudget
 	for i := range files {
 		f := &files[i]
+		if f.AssetID != "" {
+			continue
+		}
 		if len(f.Hunks) > remaining {
 			f.Hunks = ""
 			f.Added = 0
@@ -190,6 +293,43 @@ func Bounded(files []File) []File {
 			f.Unavailable = true
 		}
 		remaining -= len(f.Hunks)
+	}
+	return files
+}
+
+// Offload keeps tiny patches inline for zero-latency rendering and archives
+// larger patches via store so transcripts remain lightweight while keeping
+// exact line counts and complete diffs for every file.
+func Offload(files []File, store func(hunks string) (id, sha string, size int64, err error)) []File {
+	if store == nil {
+		return Bounded(files)
+	}
+	inlineRemaining := InlineTurnBytes
+	for i := range files {
+		f := &files[i]
+		if f.Unavailable || f.Hunks == "" || f.AssetID != "" {
+			continue
+		}
+		if len(f.Hunks) <= InlinePatchBytes && len(f.Hunks) <= inlineRemaining {
+			inlineRemaining -= len(f.Hunks)
+			continue
+		}
+		id, sha, size, err := store(f.Hunks)
+		if err == nil && id != "" {
+			f.AssetID = id
+			f.AssetSHA256 = sha
+			f.AssetSize = size
+			f.Hunks = ""
+			continue
+		}
+		if len(f.Hunks) <= inlineRemaining {
+			inlineRemaining -= len(f.Hunks)
+			continue
+		}
+		f.Hunks = ""
+		f.Added = 0
+		f.Deleted = 0
+		f.Unavailable = true
 	}
 	return files
 }
@@ -243,7 +383,7 @@ func GitFiles(raw string) []File {
 		f.From = strings.Clone(f.From)
 		files = append(files, f)
 	}
-	return Bounded(files)
+	return files
 }
 
 func unquote(s string) string {

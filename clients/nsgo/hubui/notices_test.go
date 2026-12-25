@@ -72,7 +72,7 @@ func TestNoticeAboveModalAndWithinViewport(t *testing.T) {
 				app.Post(func() { s.cx.Post(func() { s.openLink(s.cx, Message{}, "fixture.zip") }) })
 				app.WaitFor("id:notice", time.Second)
 				bounds := globalBounds(app.Find("id:notice"))
-				if bounds.Origin.X < 17 || bounds.Origin.X+bounds.Size.Width > core.Points(width-17) || bounds.Size.Height <= 0 {
+				if delta := bounds.Origin.X*2 + bounds.Size.Width - core.Points(width); delta < -2 || delta > 2 || bounds.Origin.Y > 64 || bounds.Origin.X < 17 || bounds.Origin.X+bounds.Size.Width > core.Points(width-17) || bounds.Size.Height <= 0 {
 					t.Fatalf("notice escapes safe viewport: %+v", bounds)
 				}
 				app.Screenshot(fmt.Sprintf("notice-modal-%d-dark-%t", width, dark))

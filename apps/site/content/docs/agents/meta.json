@@ -1,4 +1,19 @@
 {
   "title": "Agents",
-  "pages": ["index", "codex", "acp", "pi"]
+  "pages": [
+    "index",
+    "codex",
+    "claude-code",
+    "pi",
+    "zcode",
+    "antigravity",
+    "cursor",
+    "deepseek-harness",
+    "gemini",
+    "grok-build",
+    "kiro",
+    "muse-code",
+    "opencode",
+    "acp"
+  ]
 }

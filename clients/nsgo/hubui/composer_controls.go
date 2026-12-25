@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/base"
@@ -75,13 +74,35 @@ func (s *State) watchComposerControls(cx *core.Scope) {
 		}
 	})
 	type query struct {
-		enabled  bool
-		model    string
-		revision uint64
+		draft       *projectDraft
+		agent, path string
+		enabled     bool
+		model       string
+		revision    uint64
 	}
 	request := core.NewMemo(cx, func() query {
 		s.read()
-		return query{s.projectDraft(s.selected) == nil && s.key() == key && s.connected() && s.agentCapability("composerSettings"), s.model, s.composerControlsRevision}
+		_, applying := s.pendingFirstSettings[key]
+		q := query{enabled: s.key() == key && s.connected() && s.agentCapability("composerSettings") && !applying, model: s.model, revision: s.composerControlsRevision}
+		if d := s.projectDraft(s.selected); d != nil {
+			q.draft, q.agent, q.path, q.model = d, d.Agent, d.Path, ""
+		}
+		return q
+	})
+	// A list refreshed in the background replaces the draft's current one. A
+	// manual refresh is already waiting for its own result.
+	catalogue := core.NewMemo(cx, func() uint64 { s.read(); return s.modelCatalogueRevision })
+	cx.Effect(func() {
+		_ = catalogue.Get()
+		d := s.projectDraft(s.selected)
+		if s.key() != key || d == nil || d.modelsLoading {
+			return
+		}
+		models, ok := s.draftModels.lookup(s.api, composerDestination{d.Target, d.Agent, d.Path})
+		if ok && !reflect.DeepEqual(models, s.models) {
+			s.applyProjectModels(d, models, nil)
+			s.changed()
+		}
 	})
 	cx.Effect(func() {
 		q := request.Get()
@@ -92,36 +113,66 @@ func (s *State) watchComposerControls(cx *core.Scope) {
 			return
 		}
 		target, agent, id := s.target, str(s.selected, "providerId"), str(s.selected, "id")
-		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+		extra := Object{"model": q.model}
+		if q.draft != nil {
+			agent, id = q.agent, ""
+			extra = Object{"fresh": true, "options": Object{"cwd": q.path}}
+		}
+		// Settings discovery is bounded by the API. This context only ends when the effect refreshes or unmounts.
+		ctx, cancel := context.WithCancel(s.ctx)
 		stop = cancel
 		go func() {
-			value, err := rpc(ctx, s.api, target, agent, id, "composer.settings", Object{"model": q.model})
+			value, err := rpc(ctx, s.api, target, agent, id, "composer.settings", extra)
 			cx.Post(func() {
-				if ctx.Err() == context.Canceled || generation != s.sessionGeneration || s.key() != key || q.model != s.model || q.revision != s.composerControlsRevision {
+				defer cancel()
+				if ctx.Err() == context.Canceled || generation != s.sessionGeneration || s.key() != key || q.draft == nil && q.model != s.model || q.revision != s.composerControlsRevision {
 					return
 				}
-				cancel()
+				if d := q.draft; d != nil {
+					if d != s.projectDraft(s.selected) || d.Agent != q.agent || d.Path != q.path {
+						return
+					}
+					if err == nil {
+						d.permissionOptions = nil
+						for _, c := range objects(value) {
+							if str(c, "kind") == "permission" && len(objects(c["choices"])) > 0 {
+								d.permissionOptions = c
+								break
+							}
+						}
+						s.updateProjectEffort(d)
+					}
+					s.setConnectionIssue(target, "composer.settings", err)
+					s.changed()
+					return
+				}
 				if err != nil {
 					s.setConnectionIssue(target, "composer.settings", err)
 					s.changed()
 					return
 				}
 				controls := objects(value)
-				s.saveSessionPermissions(target, agent, id, controls)
+				changed := s.composerControlsModel != q.model || s.connection(target).issues["composer.settings"] != ""
 				if !reflect.DeepEqual(s.composerControls, controls) {
+					s.saveSessionPermissions(target, agent, id, controls)
+					changed = true
 					s.composerControls = controls
 					s.composerContentRevision++
 				}
-				s.composerControlsResolved = true
 				s.composerControlsModel = q.model
 				if native := s.composerControl("model"); native != nil {
 					if selected := str(native, "selected"); selected != "" && selected != s.model {
+						changed = true
 						s.model, s.modelBase = selected, selected
 						s.persistDraft()
 					}
 				}
 				s.setConnectionIssue(target, "composer.settings", nil)
-				s.changed()
+				previous := s.lastCaption
+				s.rememberModelCaption(true)
+				if changed || previous != s.lastCaption {
+					s.changed()
+				}
 			})
 		}()
 	})
@@ -154,29 +205,14 @@ func (s *State) applyComposerChoice(control, value string) {
 	if choice == nil || selected == value {
 		return
 	}
-	if d := s.projectDraft(s.selected); d != nil {
-		if effortControl(s.composerControl(control)) && s.pendingSend() == "" && !d.Creating {
-			d.Effort = value
-			s.updateProjectEffort(d)
-			s.saveProjectDrafts()
-			s.changed()
-		}
-		return
-	}
-	agent := str(s.selected, "providerId")
+	agent := s.sessionAgent(s.selected)
 	if !isFullAccess(choice) {
 		s.writeComposerChoice(control, value)
 		return
 	}
 	key, generation, model := s.key(), s.sessionGeneration, s.model
-	l := locales.For(s.cx)
-	allow := l.AllowFullAccess()
-	base.ShowAlertDialog(s.cx, base.AlertDialog{
-		Title: l.FullAccessTitle(), Description: l.FullAccessWarning(s.providerName(s.target, agent), s.environmentName(s.target)),
-		Actions:       []core.AlertAction{{Label: l.CancelFullAccess(), Role: core.AlertCancel}, {Label: allow, Role: core.AlertDestructive}},
-		CloseOnEscape: core.ToggleOn, CloseOnBackdropPress: core.ToggleOn,
-	}, func(answer string) {
-		if answer != allow || s.ctx.Err() != nil || key != s.key() || generation != s.sessionGeneration || model != s.model {
+	s.confirmFullAccess(s.target, agent, func() {
+		if key != s.key() || generation != s.sessionGeneration || agent != s.sessionAgent(s.selected) || model != s.model {
 			return
 		}
 		current, nowSelected := s.composerChoice(control, value)
@@ -198,20 +234,62 @@ func permissionLabel(l locales.Messages, mode, fallback string) string {
 	switch mode {
 	case "read-only":
 		return l.PermissionReadOnly()
+	case "plan":
+		return l.PermissionPlan()
 	case "ask":
 		return l.PermissionAsk()
 	case "accept-edits":
 		return l.PermissionAcceptEdits()
 	case "auto":
 		return l.PermissionAutoReview()
+	case "guarded":
+		return l.PermissionGuarded()
 	case "full":
 		return l.FullAccessLabel()
 	}
 	return fallback
 }
 
+func permissionDescription(l locales.Messages, mode, fallback string) string {
+	switch mode {
+	case "read-only":
+		return l.PermissionReadOnlyHint()
+	case "plan":
+		return l.PermissionPlanHint()
+	case "ask":
+		return l.PermissionAskHint()
+	case "accept-edits":
+		return l.PermissionAcceptEditsHint()
+	case "auto":
+		return l.PermissionAutoReviewHint()
+	case "guarded":
+		return l.PermissionGuardedHint()
+	case "full":
+		return l.FullAccessHint()
+	}
+	return fallback
+}
+
 func (s *State) writeComposerChoice(control, value string) {
 	if !s.canEditComposerControl(control) || s.pendingSend() != "" || s.composerWrites[s.key()] || !s.draftReady() {
+		return
+	}
+	if d := s.projectDraft(s.selected); d != nil {
+		if d.Creating {
+			return
+		}
+		c := s.composerControl(control)
+		switch {
+		case effortControl(c):
+			d.Effort = value
+		case str(c, "kind") == "permission":
+			d.PermissionControl, d.Permission = control, value
+		default:
+			return
+		}
+		s.updateProjectEffort(d)
+		s.saveProjectDrafts()
+		s.changed()
 		return
 	}
 	key, generation, model := s.key(), s.sessionGeneration, s.model
@@ -223,9 +301,7 @@ func (s *State) writeComposerChoice(control, value string) {
 	s.composerWrites[key] = true
 	s.changed()
 	go func() {
-		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
-		defer cancel()
-		_, err := rpc(ctx, s.api, target, agent, id, "composer.configure", Object{"params": params})
+		_, err := rpc(s.ctx, s.api, target, agent, id, "composer.configure", Object{"params": params})
 		s.cx.Post(func() {
 			delete(s.composerWrites, key)
 			if s.key() != key || s.sessionGeneration != generation {
@@ -238,6 +314,7 @@ func (s *State) writeComposerChoice(control, value string) {
 			} else {
 				if c := s.composerControl(control); effortControl(c) && s.model == model {
 					c["selected"] = value
+					s.rememberModelCaption(true)
 					s.composerContentRevision++
 				}
 				if control == "model" {
@@ -279,38 +356,10 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 				canEdit, idleTurn := editable.Get(), idle.Get()
 				var pickers core.Group
 				for _, control := range s.composerControls {
-					id, selected, title := str(control, "id"), str(control, "selected"), str(control, "label")
 					if !sessionSetting(control) {
 						continue
 					}
-					if current := str(control, "selectedLabel"); current != "" {
-						title = current
-					} else if (id == "permission" || str(control, "kind") == "permission") && selected == "" {
-						title = locales.For(cx).PermissionUnsynced()
-					}
-					mode := str(control, "selectedPermission")
-					title = permissionLabel(locales.For(cx), mode, title)
-					fullSelected := mode == "full"
-					var options []chat.Option
-					fullIDs := map[string]bool{}
-					modes := map[string]string{}
-					for _, v := range objects(control["choices"]) {
-						option := chat.Option{ID: str(v, "id"), Label: str(v, "label"), Description: str(v, "description"), Group: str(control, "label")}
-						modes[option.ID] = str(v, "permissionMode")
-						option.Label = permissionLabel(locales.For(cx), modes[option.ID], option.Label)
-						if isFullAccess(v) {
-							fullIDs[option.ID] = true
-							option.Label = locales.For(cx).FullAccessLabel()
-						}
-						options = append(options, option)
-						if selected == option.ID {
-							title = option.Label
-						}
-					}
-					fullSelected = fullSelected || fullIDs[selected]
-					if fullSelected {
-						title = locales.For(cx).FullAccessLabel()
-					}
+					id, selected, title, options, modes, fullIDs, fullSelected := composerOptions(cx, control)
 					permission := str(control, "kind") == "permission" || id == "permission" || len(fullIDs) != 0 || fullSelected
 					if len(options) == 0 || !canEdit || !idleTurn && !s.composerControlDuringTurn(control) {
 						if permission {
@@ -340,8 +389,68 @@ func (s *State) composerSettingsRow(cx *core.Scope) core.Node {
 				return pickers
 			}),
 			core.Show{When: func() bool { s.read(); return s.composerWrites[s.key()] }, Then: func(cx *core.Scope) core.Node {
-				return actionSpinner(cx, "composer-setting-saving", "正在更新设置", false, 14)
+				return actionSpinner(cx, "composer-setting-saving", locales.For(cx).ComposerSettingSaving(), false, 14)
 			}},
 		}}
 	}}
+}
+
+func composerOptions(cx *core.Scope, control Object) (string, string, string, []chat.Option, map[string]string, map[string]bool, bool) {
+	l := locales.For(cx)
+	id, selected, title := str(control, "id"), str(control, "selected"), str(control, "label")
+	isPermission := id == "permission" || str(control, "kind") == "permission"
+
+	if current := str(control, "selectedLabel"); current != "" {
+		title = current
+	} else if isPermission && selected == "" {
+		title = l.PermissionUnsynced()
+	}
+	mode := str(control, "selectedPermission")
+	title = permissionLabel(l, mode, title)
+	fullSelected := mode == "full"
+	group := str(control, "label")
+	if isPermission {
+		group = l.PermissionLabel()
+	}
+	var options []chat.Option
+	fullIDs := map[string]bool{}
+	modes := map[string]string{}
+	for _, v := range objects(control["choices"]) {
+		option := chat.Option{ID: str(v, "id"), Label: str(v, "label"), Description: str(v, "description"), Group: group}
+		modes[option.ID] = str(v, "permissionMode")
+		if isFullAccess(v) && modes[option.ID] == "" {
+			modes[option.ID] = "full"
+		}
+		option.Label = permissionLabel(l, modes[option.ID], option.Label)
+		option.Description = permissionDescription(l, modes[option.ID], option.Description)
+		if isFullAccess(v) {
+			fullIDs[option.ID] = true
+			option.Label = l.FullAccessLabel()
+			option.Description = permissionDescription(l, "full", option.Description)
+		}
+		options = append(options, option)
+		if selected == option.ID {
+			title = option.Label
+		}
+	}
+	fullSelected = fullSelected || fullIDs[selected]
+	if fullSelected {
+		title = l.FullAccessLabel()
+	}
+
+	return id, selected, title, options, modes, fullIDs, fullSelected
+}
+
+func (s *State) confirmFullAccess(target, agent string, apply func()) {
+	l := s.messages()
+	allow := l.AllowFullAccess()
+	base.ShowAlertDialog(s.cx, base.AlertDialog{
+		Title: l.FullAccessTitle(), Description: l.FullAccessWarning(s.providerName(target, agent), s.environmentName(target)),
+		Actions:       []core.AlertAction{{Label: l.CancelFullAccess(), Role: core.AlertCancel}, {Label: allow, Role: core.AlertDestructive}},
+		CloseOnEscape: core.ToggleOn, CloseOnBackdropPress: core.ToggleOn,
+	}, func(answer string) {
+		if answer == allow && s.ctx.Err() == nil {
+			apply()
+		}
+	})
 }

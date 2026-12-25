@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 )
 
@@ -65,7 +66,7 @@ func syncOnChange(ctx context.Context, wake <-chan struct{}, syncState func(cont
 		case <-wake:
 		}
 		for delay := time.Second; ctx.Err() == nil; delay = min(2*time.Minute, 2*delay) {
-			attempt, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
+			attempt, cancel := context.WithTimeout(ctx, qroute.StageTimeout)
 			err := syncState(attempt)
 			cancel()
 			if err == nil {

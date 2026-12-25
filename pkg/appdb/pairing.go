@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
@@ -82,3 +83,6 @@ func (h *Handle) Route(ctx context.Context, peer string) (string, error) {
 	}
 	return id, tx.Commit()
 }
+
+// DirectScope separates paired endpoint hints from other SDK records.
+func DirectScope(env string) string { return "direct/" + env }

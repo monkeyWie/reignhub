@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/monkeyWie/qent/packet"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
@@ -53,7 +55,7 @@ func serveHost(ctx context.Context, p Pairing, opts Options, d *control.Dispatch
 	return serveHostObserved(ctx, p, opts, d, nil)
 }
 func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.Dispatcher, status *HostStatus) error {
-	ws, dataWS, welcome, err := dialService(ctx, p, "host", connectivity.StageTimeout, opts)
+	ws, dataWS, welcome, err := dialService(ctx, p, "host", qroute.StageTimeout, opts)
 	opts.status = status
 	hostPeer, allowRelay := welcome.Peer, welcome.AllowRelay
 	if err != nil {
@@ -161,7 +163,7 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 			}
 			continue
 		}
-		if !relay.ValidChannel(f.Channel) {
+		if !packet.ValidChannel(f.Channel) {
 			continue
 		}
 		if f.Channel != "" {
@@ -215,11 +217,21 @@ func serveHostObserved(ctx context.Context, p Pairing, opts Options, d *control.
 func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, deviceID string, opts Options, d *control.Dispatcher) (*wire, error) {
 	var peer *wire
 	var err error
-	limiter := make(chan struct{}, 8)
-	probes := make(chan struct{}, 2)
-	terminalSlots := make(chan struct{}, 4)
-	previewSlots := make(chan struct{}, 48)
+	admission := newPeerAdmission(opts.status.admissionPool())
+	terminalPacer := transport.NewTerminalPacer()
+	replySlots := make(chan struct{}, 64)
 	var reads hostReads
+	sendReply := func(method, reqID string, encoded []byte) {
+		select {
+		case replySlots <- struct{}{}:
+		default:
+			return
+		}
+		go func() {
+			defer func() { <-replySlots }()
+			_ = peer.sendContext(transport.WithResponse(peer.ctx, method, reqID), reqID, encoded)
+		}()
+	}
 	peer, err = newWire(ctx, ws, peerID, key, true, opts, func(data []byte) {
 		if opts.ResolveKey != nil {
 			if liveKey, ok := opts.ResolveKey(deviceID); !ok || liveKey != key {
@@ -232,7 +244,7 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 		}
 		if err := peer.authorize(hostID, deviceID, req); err != nil {
 			encoded, _ := json.Marshal(authorizationFailure(req.ID, err))
-			go peer.sendContext(peer.ctx, req.ID, encoded)
+			sendReply(req.Method, req.ID, encoded)
 			return
 		}
 		if req.Method == "peer.select" {
@@ -242,7 +254,7 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 				response.Error = "连接路径已被替换"
 			}
 			raw, _ := json.Marshal(response)
-			go peer.sendContext(transport.WithMethod(peer.ctx, req.Method), req.ID, raw)
+			sendReply(req.Method, req.ID, raw)
 			return
 		}
 		if req.Method == control.CancelRead {
@@ -252,49 +264,38 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 		// Agent work can outlive a fixed RPC budget. Cancel with the peer
 		// instead; connection liveness is checked independently.
 		callCtx, stop := context.WithCancel(peer.ctx)
-		callCtx = transport.WithMethod(callCtx, req.Method)
+		flowID := req.ID
+		if req.Method == "attachment.read" {
+			var ap struct{ ID string }
+			if json.Unmarshal(req.Params, &ap) == nil && ap.ID != "" {
+				flowID = "att:" + req.Provider + ":" + req.Session + ":" + ap.ID
+			}
+		}
+		callCtx = transport.WithResponse(callCtx, req.Method, flowID)
 		identity := ""
 		if deviceID != "" {
 			identity = hostID + "/" + deviceID
 		}
 		callCtx = control.WithRemoteIdentity(callCtx, identity)
-		watch := req.Method == "watch"
-		slots := limiter
-		if req.Method == "network" {
-			slots = probes // Liveness must remain measurable while Agent reads stall.
-		}
-		if strings.HasPrefix(req.Method, "preview.") {
-			slots = previewSlots
-		}
-		if req.Method == "terminal.read" {
-			slots = terminalSlots
-		}
 		busy := func() {
 			stop()
 			encoded, _ := json.Marshal(control.Response{ID: req.ID, Sequence: 1, Code: "HOST_BUSY", Error: "设备读取繁忙，请稍后重试"})
-			go peer.sendContext(peer.ctx, req.ID, encoded)
+			sendReply(req.Method, req.ID, encoded)
 		}
-		if !watch {
-			select {
-			case slots <- struct{}{}:
-			default:
-				busy()
-				return
-			}
+		release, ok := admission.acquire(req, reads.hasWatch(req))
+		if !ok {
+			busy()
+			return
 		}
 		read, ok := reads.add(req, stop)
 		if !ok {
-			if !watch {
-				<-slots
-			}
+			release()
 			busy()
 			return
 		}
 		go func() {
 			defer reads.remove(req.ID, read)
-			if !watch {
-				defer func() { <-slots }()
-			}
+			defer release()
 			defer stop()
 			originalID := req.ID
 			if deviceID != "" {
@@ -366,7 +367,17 @@ func newHostPeer(ctx context.Context, ws *websocket.Conn, peerID, key, hostID, d
 			if len(encoded) > 16<<20 {
 				encoded, _ = json.Marshal(control.Response{ID: originalID, Sequence: partsSent + 1, Error: "响应超过 16 MiB，请缩小查询范围"})
 			}
-			_ = peer.sendContext(callCtx, originalID, encoded)
+			sendCtx := callCtx
+			if read != nil && read.replaced.Load() && peer.ctx.Err() == nil {
+				var stopReply context.CancelFunc
+				sendCtx, stopReply = context.WithTimeout(peer.ctx, 2*time.Second)
+				defer stopReply()
+				sendCtx = transport.WithResponse(sendCtx, req.Method, flowID)
+			}
+			if req.Method == "terminal.read" && !terminalPacer.AllowNormal(time.Now(), len(encoded)) {
+				sendCtx = transport.WithPriority(sendCtx, transport.Bulk)
+			}
+			_ = peer.sendContext(sendCtx, originalID, encoded)
 		}()
 	})
 	return peer, err

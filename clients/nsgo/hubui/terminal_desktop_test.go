@@ -280,6 +280,12 @@ func TestTerminalPanelLifecycleAndShortcut(t *testing.T) {
 	app.Key("ctrl+`")
 	app.WaitFor("id:conversation-terminal", 4*time.Second)
 	app.WaitUntil(time.Second, func() bool { return !app.Find("id:chat-input").Focused })
+	grid := app.Find("id:conversation-terminal").ID
+	app.Post(func() { s.saveShortcut(keyCommands, "mod+shift+j") })
+	app.Settle()
+	if app.Find("id:conversation-terminal").ID != grid {
+		t.Fatal("unrelated shortcut remounted the terminal")
+	}
 	app.Key("a")
 	app.WaitUntil(time.Second, func() bool { engine.mu.Lock(); defer engine.mu.Unlock(); return engine.input == "a" })
 	composer := globalBounds(app.Find("id:composer-card"))
@@ -301,6 +307,12 @@ func TestTerminalPanelLifecycleAndShortcut(t *testing.T) {
 		t.Fatal("hiding stopped the process")
 	default:
 	}
+	app.Post(func() { s.saveShortcut(keyTerminal, "mod+shift+u") })
+	app.Settle()
+	app.Key("mod+shift+u")
+	app.WaitFor("id:conversation-terminal", 4*time.Second)
+	app.Key("mod+shift+u")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:terminal-pane") })
 	app.Press("id:terminal-toggle")
 	app.WaitFor("id:conversation-terminal", 4*time.Second)
 	app.Key("b")

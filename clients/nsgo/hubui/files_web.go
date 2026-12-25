@@ -7,12 +7,13 @@ import (
 	"strings"
 	"syscall/js"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 func droppedFile(uri string) (core.File, error) {
 	if !strings.HasPrefix(uri, "blob:") {
-		return core.File{}, errors.New("仅接受拖入的本地文件")
+		return core.File{}, errors.New(locales.Current().OnlyLocalFileDrops())
 	}
 	return core.FileFromURL(uri)
 }

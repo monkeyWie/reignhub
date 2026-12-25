@@ -24,6 +24,7 @@ func (p *Provider) refreshZCodeHistory(ctx context.Context, id string) error {
 	p.mu.Lock()
 	probe, ok := p.probe.(*zcodeRuntime)
 	updated, imported, native := s.Session.UpdatedAt, s.Imported && !s.sending, s.NativeID
+	interrupted := s.Session.Status == "interrupted" && s.start == 1
 	p.mu.Unlock()
 	if !imported {
 		return nil
@@ -31,24 +32,60 @@ func (p *Provider) refreshZCodeHistory(ctx context.Context, id string) error {
 	if !ok {
 		return provider.ErrUnavailable
 	}
+	if interrupted {
+		// An idle session can still contain a partial assistant message.
+		// Only an explicit native completion can supersede interruption.
+		row, err := probe.lookup(ctx, native)
+		if err != nil {
+			return err
+		}
+		if row.Status != "completed" {
+			p.mu.Lock()
+			if updated == s.Session.UpdatedAt {
+				s.Imported = false
+			}
+			p.mu.Unlock()
+			return nil
+		}
+	}
 	turns, err := probe.history(ctx, native)
 	if err != nil {
+		return err
+	}
+	if interrupted && !completeZCodeReply(turns) {
+		return nil
+	}
+	if err := p.retainImportedInputs(ctx, id, turns); err != nil {
 		return err
 	}
 	p.replaceHistory(id, turns)
 	p.mu.Lock()
 	if updated != s.Session.UpdatedAt {
 		s.Imported = true
+	} else if interrupted && !s.sending {
+		s.Session.Status = "completed"
 	}
 	p.mu.Unlock()
 	return p.persist(id)
+}
+
+func completeZCodeReply(turns []provider.Turn) bool {
+	if len(turns) != 1 || turns[0].Status != "completed" {
+		return false
+	}
+	for _, item := range turns[0].Items {
+		if item.Role == "assistant" && item.Type == "agentMessage" && strings.TrimSpace(item.Text) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 type zcodeMessage struct {
 	Info struct {
 		MessageID, ParentMessageID, Role, Visibility, SessionID string
 		Error                                                   *struct {
-			Data struct{ Message, Code string }
+			Data zcodeErrorDetail
 		}
 		Synthetic bool
 		Semantics struct{ UIVisibility, TranscriptVisibility string }
@@ -68,6 +105,8 @@ type zcodeMessage struct {
 func (r *zcodeRuntime) history(ctx context.Context, id string) ([]provider.Turn, error) {
 	const pageSize = 50
 	turns := []provider.Turn{}
+	turnStarts := []int64{}
+	turnEnds := []int64{}
 	byID := map[string]int{}
 	seen := map[string]bool{}
 	after := ""
@@ -138,6 +177,8 @@ func (r *zcodeRuntime) history(ctx context.Context, id string) ([]provider.Turn,
 				n = len(turns)
 				byID[turnID] = n
 				turns = append(turns, provider.Turn{ID: turnID, Status: "completed"})
+				turnStarts = append(turnStarts, 0)
+				turnEnds = append(turnEnds, 0)
 			}
 			turn := &turns[n]
 			turn.Items = append(turn.Items, edits...)
@@ -146,17 +187,23 @@ func (r *zcodeRuntime) history(ctx context.Context, id string) ([]provider.Turn,
 			}
 			if failed {
 				turn.Status = "failed"
-				for _, reason := range []string{info.Error.Data.Code, info.Error.Data.Message} {
-					if cause, ok := zcodeKnownError(reason).(*turnFailure); ok {
-						turn.FailureCode = cause.code
-						break
-					}
+				if cause, ok := info.Error.Data.failure().(*turnFailure); ok {
+					turn.FailureCode = cause.code
 				}
 			}
 			if info.Role == "user" {
 				turn.RecencyAt = max(turn.RecencyAt, info.Time.Created)
+				if info.Time.Created > 0 && (turnStarts[n] == 0 || info.Time.Created < turnStarts[n]) {
+					turnStarts[n] = info.Time.Created
+				}
 			} else {
 				turn.RecencyAt = max(turn.RecencyAt, info.Time.Completed)
+				if info.Time.Completed > turnEnds[n] {
+					turnEnds[n] = info.Time.Completed
+				}
+			}
+			if turnStarts[n] > 0 && turnEnds[n] >= turnStarts[n] {
+				turn.DurationMS = ptr(turnEnds[n] - turnStarts[n])
 			}
 		}
 		if len(*page.Messages) < pageSize {

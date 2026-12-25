@@ -1,0 +1,36 @@
+---
+title: Muse Code
+description: Install Meta’s muse command-line tool and authorize it in a project.
+---
+
+## Install Muse Code
+
+Use [Meta’s installer](https://dev.meta.ai/docs/muse-code) on the computer that will run the agent.
+
+**macOS or Linux**
+
+```sh
+curl -fsSL https://dev.meta.ai/install.sh | bash
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://dev.meta.ai/install.ps1 | iex
+```
+
+Open a new terminal and check that `muse --version` prints a version.
+
+## Sign in and review workspace trust
+
+Run `muse` in a project you trust. Review the directory, then sign in through your browser or provide an API key when prompted. Enter `/login` inside Muse Code to sign in again.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed Muse Code.
+2. Open **Settings → Agent Management** and find **Muse Code**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **Muse Code** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+ReignHub runs `muse acp` automatically. If Muse does not recognize the command, update Muse Code and check that `env` in **Edit Muse Code configuration** still contains `"MUSE_EXPERIMENTAL_ACP": "on"`. Save and restart ReignHub after changes.

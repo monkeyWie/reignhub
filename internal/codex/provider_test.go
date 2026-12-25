@@ -97,6 +97,7 @@ func TestApprovalClaimAndServerCleanup(t *testing.T) {
 	answered := 0
 	reply := func(context.Context, any) error { mu.Lock(); answered++; mu.Unlock(); return nil }
 	msg := rpc.Message{ID: json.RawMessage(`10`), Method: "item/commandExecution/requestApproval", Params: json.RawMessage(`{"threadId":"thread","turnId":"turn"}`)}
+	epoch, after := p.stream().log.Position()
 	id := p.addPending(msg, reply, "service")
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
@@ -104,6 +105,10 @@ func TestApprovalClaimAndServerCleanup(t *testing.T) {
 		go func() { defer wg.Done(); _ = p.Decide(context.Background(), id, provider.Decision{Decision: "accept"}) }()
 	}
 	wg.Wait()
+	batch, err := p.stream().log.Probe(provider.WithLifecycle(t.Context()), "thread", epoch, after)
+	if err != nil || len(batch.Events) != 2 || batch.Events[0].Kind != "approval" || batch.Events[1].Kind != "approval" {
+		t.Fatal("missing approval changes", err, len(batch.Events))
+	}
 	if answered != 1 {
 		t.Fatalf("answered %d times", answered)
 	}

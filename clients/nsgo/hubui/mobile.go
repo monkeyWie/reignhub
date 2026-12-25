@@ -101,24 +101,26 @@ func deviceName(d Object) string {
 	if n := strings.TrimSpace(str(d, "name")); n != "" && n != "RAS" {
 		return n
 	}
+	l := locales.Current()
 	if code := str(d, "connectionId"); code != "" {
-		return "设备 " + code
+		return l.DeviceWithCode(code)
 	}
-	return "未命名设备"
+	return l.UnnamedDevice()
 }
 func deviceStatus(d Object) string {
+	l := locales.Current()
 	if !flag(d, "connected") {
 		if online, known := d["online"].(bool); known {
 			if online {
-				return "在线 · 点击连接"
+				return l.DeviceOnlineTapConnect()
 			}
-			return "离线"
+			return l.NetworkOffline()
 		}
-		return "在线状态暂不可用"
+		return l.DevicePresenceUnavailable()
 	}
 	path := str(d, "path")
 	if path == "" {
-		return "已连接 · 正在协商连接路径"
+		return l.DeviceConnectedNegotiating()
 	}
 	return connectivity.PathLabel(path)
 }

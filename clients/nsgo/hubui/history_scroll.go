@@ -3,6 +3,7 @@ package hubui
 import (
 	"context"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -149,7 +150,7 @@ func (s *State) historyScroll(cx *core.Scope, a *messageScrollAnchor, inset core
 	// retry control only exists while that edge is in an error state.
 	retryButton := func(d int) core.Node {
 		return core.Show{When: func() bool { return retry.Get() && attempted != nil && (attempted.direction > 0) == (d > 0) }, Then: func(cx *core.Scope) core.Node {
-			return button(cx, choose(d < 0, "load-older", "retry-newer"), "重试", nil, "ghost", func() {
+			return button(cx, choose(d < 0, "load-older", "retry-newer"), locales.For(cx).NetworkRetry(), nil, "ghost", func() {
 				if attempted != nil && !pending() {
 					request(s.historyEdge(), attempted.direction)
 				}

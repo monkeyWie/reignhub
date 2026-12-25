@@ -1,0 +1,30 @@
+---
+title: Cursor
+description: 安装 Cursor CLI，让 ReignHub 找到 cursor-agent。
+---
+
+## 安装 Cursor CLI
+
+即使装了 Cursor 编辑器，也请在终端运行 `cursor-agent --version`。如果已经显示版本号，直接登录。
+
+macOS 或 Linux 可在终端运行官方安装脚本。
+
+```sh
+curl -fsSL https://cursor.com/install | bash
+```
+
+Windows 请按 [Cursor CLI 官方说明](https://cursor.com/docs/cli/installation) 安装 Windows 版本。ReignHub 在 Windows 上需要本机可执行程序，仅在 WSL 内安装时无法直接启动。
+
+## 登录
+
+打开新终端，运行 `cursor-agent login`，在浏览器完成授权。再运行 `cursor-agent status` 查看登录状态。
+
+## 在 ReignHub 中启用
+
+1. 在安装 Cursor 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **Cursor**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **Cursor**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+如果终端能启动 `agent`，但 ReignHub 仍显示“安装”，检查 `cursor-agent` 是否可用。macOS 或 Linux 可试 `~/.local/bin/cursor-agent --version`，然后在 **配置 Cursor** 中填写完整路径，保留 `"args": ["acp"]`，保存并重启。

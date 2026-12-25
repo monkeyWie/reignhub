@@ -14,7 +14,8 @@ func bottomSheetStyle(cx *core.Scope) core.Style {
 		bottom = max(bottom, core.Insets(cx).Bottom)
 	}
 	return core.Style{
-		Width: core.Pct(100), Bottom: core.Pt(keyboard),
+		// NSGo lifts bottom sheets by the keyboard height.
+		Width:      core.Pct(100),
 		MaxHeight:  core.Pt(max(0, cx.Env().Window().Height-keyboard-max(16, cx.Env().SafeArea().Top))),
 		Background: palette(cx).elevated, CornerRadii: core.Corners{TopLeft: 24, TopRight: 24},
 		Padding:    core.Edges{Top: 8, Bottom: bottom, Left: 16, Right: 16},

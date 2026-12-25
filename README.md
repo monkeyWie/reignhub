@@ -13,12 +13,12 @@ The official site is [reignhub.app](https://reignhub.app), with [quick start](ht
 - **Two self-hosting options:** a standalone `reignhub-server` with SQLite and integrated TCP/UDP discovery, or a Cloudflare Worker with D1 and Durable Objects. Both use the same `/p2p/*` protocol.
 - **A lean Worker** hosts `/chat` and `/p2p/*`; `/` redirects to `/chat/`. D1 stores device identities and encrypted pairing envelopes. Hibernating Durable Objects route signaling and encrypted relay frames.
 - **Direct first:** native peers try QUIC/UDP and TCP in parallel. Browsers and older peers use WebRTC. Public and optional self-hosted discovery servers provide candidates concurrently. If direct connectivity fails, self-hosted clients use their own Go or Worker relay.
-- **One service address:** clients discover optional probe endpoints from `/p2p/v3/config`. No second service address is required in the UI.
+- **One service address:** clients discover optional probe endpoints from `/p2p/v1/config`. No second service address is required in the UI.
 - **End-to-end encryption:** pairing uses X25519/HKDF/AES-GCM; session traffic uses fresh directional AEAD keys and replay protection. Servers do not hold chat pairing keys or store chat plaintext.
 - **Providers:** Codex has one integration for App, CLI and VS Code sessions. Existing sessions follow their current local IPC owner; ReignHub-created sessions use a private app-server. Claude Code, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Muse Code, DeepSeek Harness and Gemini CLI use a common ACP adapter; Pi uses its native RPC. Custom ACP commands are configured on the host. Local Agent tasks continue independently of remote connection authorization.
 - **Caching:** native clients use SQLite. Browsers use IndexedDB for paired identities, snapshots and bounded attachment caching.
 
-The open-source deployment has no account, subscription, or commercial device limits. Our hosted service composes this same public core with private identity, payment and entitlement policies. Cloudflare's own infrastructure limits and charges still apply to your deployment.
+The self-hosted deployment has no account, subscription, or commercial device limits. Our hosted service composes this same public core with private identity, payment and entitlement policies. Cloudflare's own infrastructure limits and charges still apply to your deployment.
 
 ## Development
 
@@ -78,7 +78,7 @@ Expose **26331/TCP and 26331/UDP** directly. Probe mode starts only the selected
 | Directory              | Responsibility                                                  |
 | ---------------------- | --------------------------------------------------------------- |
 | `apps/site`            | Official website/docs, built and published separately           |
-| `apps/self-hosted`     | Console-only open-source Worker                                 |
+| `apps/self-hosted`     | Console-only self-hosted Worker                                 |
 | `packages/account-ui`  | Website account and administration pages                        |
 | `packages/client-sdk`  | Pairing, encrypted RPC, WebRTC and IndexedDB                    |
 | `packages/protocol`    | Current `/p2p/*` protocol and policy interfaces                 |
@@ -90,3 +90,7 @@ Expose **26331/TCP and 26331/UDP** directly. Probe mode starts only the selected
 | `.github/workflows`    | Native, Web, Worker and Go server checks/builds/releases |
 
 Protocol compatibility with older prototypes is intentionally not provided. See [implementation scope](docs/platform/implementation.md) and [protocol](docs/platform/protocol.md). Current engineering references are indexed in [the knowledge base](docs/engineering/README.md).
+
+## License
+
+ReignHub is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic, PBC, its affiliates and other defined parties. Independent users may use their chosen tools, including Claude Code, for their own non-Anthropic purposes. Redistributors must preserve the notices and exclusion in the license.

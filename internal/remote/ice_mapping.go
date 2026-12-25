@@ -7,8 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
-	"github.com/pion/ice/v4"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/pion/stun/v3"
 	"github.com/pion/transport/v3"
 	"github.com/pion/transport/v3/stdnet"
@@ -42,7 +41,7 @@ func (n *iceMappingNet) ResolveUDPAddr(network, address string) (*net.UDPAddr, e
 	if err == nil {
 		n.mu.Lock()
 		if len(n.resolved) < 128 {
-			n.resolved[addr] = connectivity.NodeAddress(address)
+			n.resolved[addr] = qroute.NodeAddress(address)
 		}
 		n.mu.Unlock()
 	}
@@ -122,30 +121,18 @@ func (n *iceMappingNet) source(ip string, port, basePort int) string {
 	return n.bindings[mappingSocket{net.JoinHostPort(ip, strconv.Itoa(port)), basePort}]
 }
 
-func quicMapping(n *iceMappingNet, candidate ice.Candidate) string {
-	if candidate.Type() != ice.CandidateTypeServerReflexive || candidate.RelatedAddress() == nil {
-		return ""
-	}
-	return n.source(candidate.Address(), candidate.Port(), candidate.RelatedAddress().Port)
-}
-
 func (w *wire) observeICE(side, protocol, kind, ip string, port int, source string) {
-	w.addresses.Observe(connectivity.CandidateAddress{Side: side, Protocol: strings.ToUpper(protocol), Kind: kind, Address: net.JoinHostPort(ip, strconv.Itoa(port)), Server: source}, w.opts.Progress)
+	w.addresses.Observe(qroute.CandidateAddress{Side: side, Protocol: strings.ToUpper(protocol), Kind: kind, Address: net.JoinHostPort(ip, strconv.Itoa(port)), Server: source}, w.opts.Progress)
 }
 
-func (w *wire) mapping(path string) connectivity.Mapping {
+func (w *wire) mapping(path string) qroute.Mapping {
 	if ind := w.independent; ind != nil && ind.via == "direct" && ind.name == path && ind.link != nil {
-		return connectivity.Mapping{LocalAddress: ind.link.LocalAddress, PeerAddress: ind.link.PeerAddress}
+		return qroute.Mapping{LocalAddress: ind.link.LocalAddress, PeerAddress: ind.link.PeerAddress}
 	}
 	switch path {
-	case "P2P · QUIC":
-		w.native.mu.Lock()
-		a, n := w.native.agent, w.native.mappingNet
-		w.native.mu.Unlock()
-		if a != nil {
-			if pair, err := a.GetSelectedCandidatePair(); err == nil && pair != nil {
-				return connectivity.Mapping{LocalAddress: net.JoinHostPort(pair.Local.Address(), strconv.Itoa(pair.Local.Port())), PeerAddress: net.JoinHostPort(pair.Remote.Address(), strconv.Itoa(pair.Remote.Port())), Local: quicMapping(n, pair.Local), Remote: remoteICECandidateSource(&w.native.remoteMappings, pair.Remote), HostPair: pair.Local.Type() == ice.CandidateTypeHost && pair.Remote.Type() == ice.CandidateTypeHost}
-			}
+	case "P2P · Tailcat":
+		if addr := w.native.outer.Load(); !w.host && addr != nil {
+			return qroute.Mapping{PeerAddress: *addr}
 		}
 	case "P2P · WebRTC":
 		w.mu.Lock()
@@ -154,7 +141,7 @@ func (w *wire) mapping(path string) connectivity.Mapping {
 		if pc != nil && pc.SCTP() != nil && pc.SCTP().Transport() != nil {
 			if pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil {
 				local, peer := pair.Local, pair.Remote
-				m := connectivity.Mapping{LocalAddress: net.JoinHostPort(local.Address, strconv.Itoa(int(local.Port))), PeerAddress: net.JoinHostPort(peer.Address, strconv.Itoa(int(peer.Port))), HostPair: local.Typ == webrtc.ICECandidateTypeHost && peer.Typ == webrtc.ICECandidateTypeHost}
+				m := qroute.Mapping{LocalAddress: net.JoinHostPort(local.Address, strconv.Itoa(int(local.Port))), PeerAddress: net.JoinHostPort(peer.Address, strconv.Itoa(int(peer.Port))), HostPair: local.Typ == webrtc.ICECandidateTypeHost && peer.Typ == webrtc.ICECandidateTypeHost}
 				if local.Typ == webrtc.ICECandidateTypeSrflx {
 					m.Local = n.source(local.Address, int(local.Port), int(local.RelatedPort))
 				}
@@ -178,17 +165,10 @@ func (w *wire) mapping(path string) connectivity.Mapping {
 					to = p.conn.RemoteAddr().String()
 				}
 			}
-			return connectivity.Mapping{LocalAddress: from, PeerAddress: to, Local: local.MappingServer, Remote: remote.MappingServer, HostPair: (remote.Kind == "host" || local.Kind == "host") && remote.Kind != "srflx" && local.Kind != "srflx"}
+			return qroute.Mapping{LocalAddress: from, PeerAddress: to, Local: local.MappingServer, Remote: remote.MappingServer, HostPair: (remote.Kind == "host" || local.Kind == "host") && remote.Kind != "srflx" && local.Kind != "srflx"}
 		}
 	}
-	return connectivity.Mapping{}
-}
-
-func remoteICECandidateSource(m *connectivity.CandidateMappings, c ice.Candidate) string {
-	if c.Type() != ice.CandidateTypeServerReflexive {
-		return ""
-	}
-	return m.Lookup(c.Address(), c.Port())
+	return qroute.Mapping{}
 }
 
 func (w *wire) reportMapping(server string) {

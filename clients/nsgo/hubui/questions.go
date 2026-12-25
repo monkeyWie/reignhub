@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
@@ -106,19 +107,20 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 				submit()
 			}
 		}
+		l := locales.For(cx)
 		heading := str(q, "header")
 		if heading == "" {
-			heading = "提问"
+			heading = l.QuestionHeading()
 		}
 		header := []core.Node{questionLeadingIcon(cx, "question-heading-icon-"+id, lucide.MessageCircleQuestionMark),
 			singleLine(cx, func() string { return heading }, 13, true), spacer()}
 		if len(questions) > 1 {
-			back := questionHeaderButton(cx, "question-back-"+id, "上一题", lucide.ChevronLeft, func() { index.Set(i - 1) })
+			back := questionHeaderButton(cx, "question-back-"+id, l.QuestionPrevious(), lucide.ChevronLeft, func() { index.Set(i - 1) })
 			back.Disabled = func() bool { return disabled() || i == 0 }
 			header = append(header, back, label(cx, fmt.Sprintf("%d / %d", i+1, len(questions)), 12, true))
 		}
 		if flag(a, "allowSkip") {
-			close := questionHeaderButton(cx, "question-dismiss-"+id, "跳过全部问题", lucide.X, func() {
+			close := questionHeaderButton(cx, "question-dismiss-"+id, l.QuestionSkipAll(), lucide.X, func() {
 				if !disabled() {
 					s.approvalAction(a, Object{"decision": "skip"})
 				}
@@ -168,7 +170,7 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 					core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 2}, Children: body},
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						if busy() && selected() {
-							return core.View{Style: core.Style{Margin: core.Edges{Top: 3}}, Children: []core.Node{s.loadingRing("question-option-loading-"+id, "正在确认回答", 16)}}
+							return core.View{Style: core.Style{Margin: core.Edges{Top: 3}}, Children: []core.Node{s.loadingRing("question-option-loading-"+id, l.QuestionConfirming(), 16)}}
 						}
 						return core.Icon{SVG: lucide.ArrowRight(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.Shrink(0), Margin: core.Edges{Top: 3}}, StyleFunc: func() core.Style {
 							st := core.Style{Color: palette(cx).mutedText}
@@ -201,7 +203,7 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 		}
 		const lineHeight core.Points = 22
 		height := core.NewSignal(cx, lineHeight)
-		input := editorInput{TestID: fmt.Sprintf("question-input-%s-%d", id, i), Label: "自定义回答", Placeholder: choose(len(options) > 0, "或输入其他回答…", "输入你的回答…"), Disabled: disabled, Masked: flag(q, "isSecret"), Multiline: !flag(q, "isSecret"),
+		input := editorInput{TestID: fmt.Sprintf("question-input-%s-%d", id, i), Label: l.QuestionCustomLabel(), Placeholder: choose(len(options) > 0, l.QuestionCustomOtherPlaceholder(), l.QuestionCustomPlaceholder()), Disabled: disabled, Masked: flag(q, "isSecret"), Multiline: !flag(q, "isSecret"),
 			Value: customText, OnChange: setCustom, SubmitBehavior: messageSubmitBehavior(cx), OnSubmit: submitCustom,
 			OnContentSizeChange: func(size core.Size) { height.Set(min(5*lineHeight, max(lineHeight, size.Height))) },
 			Style:               core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontSize: 14, LineHeight: lineHeight, TextAlignVertical: core.TextAlignVerticalTop, Overflow: core.Hidden},
@@ -209,7 +211,7 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 		pencil := questionLeadingIcon(cx, "question-input-icon-"+id, lucide.Pencil)
 		var actions []core.Node
 		if flag(a, "allowSkip") {
-			skip := button(cx, "question-skip-"+id, "跳过", nil, "ghost", func() {
+			skip := button(cx, "question-skip-"+id, l.QuestionSkip(), nil, "ghost", func() {
 				set(questionDraft{})
 				advance()
 			}).(core.View)
@@ -217,7 +219,7 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 			actions = append(actions, questionResponseButton(cx, skip))
 		}
 		customReady := func() bool { return strings.TrimSpace(customText()) != "" }
-		next := busyButton(cx, "question-submit-"+id, choose(i+1 < len(questions), "下一题", "发送"), nil, "primary", func() bool { return busy() && customReady() }, func() {
+		next := busyButton(cx, "question-submit-"+id, choose(i+1 < len(questions), l.QuestionNext(), l.QuestionSend()), nil, "primary", func() bool { return busy() && customReady() }, func() {
 			submitCustom(customText())
 		}).(core.View)
 		next.Disabled = func() bool { return disabled() || !customReady() }
@@ -263,7 +265,7 @@ func (s *State) questionCard(cx *core.Scope, a Object, rowIndex func() int) core
 			}, Children: response})
 		return core.View{Style: core.Style{Gap: 4, MinWidth: core.Pt(0)}, Children: children}
 	})
-	return s.messageInset(cx, core.View{TestID: "question-card-" + id, Label: "Agent 提问", Style: core.Style{Padding: core.All(8), CornerRadius: 16, BorderWidth: 1, MinWidth: core.Pt(0)},
+	return s.messageInset(cx, core.View{TestID: "question-card-" + id, Label: locales.For(cx).QuestionCardLabel(), Style: core.Style{Padding: core.All(8), CornerRadius: 16, BorderWidth: 1, MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style {
 			return core.Style{Background: palette(cx).muted, BorderColor: palette(cx).mutedText.Faded(.22)}
 		}, Children: []core.Node{content}})

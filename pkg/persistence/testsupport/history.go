@@ -15,6 +15,7 @@ func CheckHistory(t *testing.T, dao persistence.HistoryDAO) {
 	k := persistence.Session{Env: "fixture-" + persistence.Revision(), Provider: "demo", ID: "chat"}
 	defer dao.ForgetHistory(ctx, k.Env)
 	checkDirectionalPages(t, dao, k)
+	checkDeliveryPositions(t, dao, k)
 	for _, count := range []int{500, 2000, 5000} {
 		k.ID = fmt.Sprint(count)
 		items := make([]persistence.Object, count)
@@ -82,6 +83,45 @@ func CheckHistory(t *testing.T, dao persistence.HistoryDAO) {
 			t.Fatal("incomplete history", total)
 		}
 
+	}
+}
+
+func checkDeliveryPositions(t *testing.T, dao persistence.HistoryDAO, key persistence.Session) {
+	t.Helper()
+	key.ID = "delivery-positions"
+	history := func(status string) persistence.Object {
+		return persistence.Object{"localMessages": []persistence.Object{
+			{"id": "first", "status": status, "anchors": []any{}, "known": persistence.Object{"later": true}},
+			{"id": "middle", "anchors": []any{"newest", "older"}},
+			{"id": "tail", "anchors": nil},
+		}}
+	}
+	start := history("sending")
+	patch := persistence.Diff("", nil, start)
+	if err := dao.ApplyHistory(t.Context(), key, patch); err != nil {
+		t.Fatal(err)
+	}
+	page, err := dao.ReadPage(t.Context(), key, persistence.PageQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := persistence.Objects(page.Transcript["localMessages"])
+	if len(rows) != 3 || rows[0]["id"] != "first" || rows[2]["anchors"] != nil {
+		t.Fatal("outgoing positions or tail changed")
+	}
+	first, _ := rows[0]["anchors"].([]any)
+	middle, _ := rows[1]["anchors"].([]any)
+	known, _ := rows[0]["known"].(persistence.Object)
+	if first == nil || len(first) != 0 || len(middle) != 2 || middle[0] != "newest" || middle[1] != "older" || known["later"] != true {
+		t.Fatal("lost start position, predecessor order or known user message")
+	}
+	update := persistence.Diff(patch.Revision, start, history("accepted"))
+	if edits := update.DeliveryChanges(start, page.Transcript); len(edits) != 1 || edits[0].Value["status"] != "accepted" {
+		t.Fatal("lost delivery acknowledgement after reloading the same record")
+	}
+	confirmed := persistence.Object{"localMessages": rows[1:]}
+	if edits := update.DeliveryChanges(start, confirmed); len(edits) != 0 {
+		t.Fatal("late delivery acknowledgement revived an already confirmed message")
 	}
 }
 

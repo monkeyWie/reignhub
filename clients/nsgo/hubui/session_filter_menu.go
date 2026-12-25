@@ -18,30 +18,22 @@ func sessionFilterMenuRow(cx *core.Scope) core.Style {
 		Padding:   core.Symmetric(6, 10), CornerRadius: 8, MinWidth: core.Pt(0)}
 }
 
-func sessionFilterChoice(cx *core.Scope, id string, title func() string, leading core.Node, checked func() bool, selectOption func(), detail ...func() string) base.MenuItem {
+func sessionFilterChoice(cx *core.Scope, id string, title func() string, leading core.Node, checked func() bool, selectOption func()) base.MenuItem {
 	text := singleLine(cx, title, 13, false)
 	text.Style.FlexGrow = 1
-	var caption core.Node = text
-	accessibleTitle := title
-	if len(detail) > 0 {
-		description := detail[0]
-		caption = core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{text, core.Show{When: func() bool { return description() != "" }, Then: func(cx *core.Scope) core.Node { return singleLine(cx, description, 12, true) }}}}
-		accessibleTitle = func() string {
-			if d := description(); d != "" {
-				return title() + " · " + d
-			}
-			return title()
-		}
-	}
 	children := []core.Node{}
 	if leading != nil {
 		children = append(children, leading)
 	}
-	return base.MenuItem{TestID: id, LabelFunc: accessibleTitle, Checked: checked, OnSelect: selectOption, NoCloseOnSelect: true,
+	return base.MenuItem{TestID: id, LabelFunc: title, Checked: checked, OnSelect: selectOption, NoCloseOnSelect: true,
 		Style: sessionFilterMenuRow(cx), StyleFunc: func() core.Style { return pressStyle(cx) },
-		Children: append(children, caption, core.Icon{SVG: lucide.Check(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style {
-			return core.Style{Color: palette(cx).accent, Opacity: core.Alpha(choose(checked(), float32(1), float32(0)))}
-		}})}
+		Children: append(children, text, filterCheck(cx, checked))}
+}
+
+func filterCheck(cx *core.Scope, checked func() bool) core.Icon {
+	return core.Icon{SVG: lucide.Check(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style {
+		return core.Style{Color: palette(cx).accent, Opacity: core.Alpha(choose(checked(), float32(1), float32(0)))}
+	}}
 }
 
 func sessionFilterSubmenu(cx *core.Scope, id, title string, icon func() *core.SVG, selection func() int, children []core.Node) core.Node {
@@ -121,17 +113,17 @@ func (s *State) filterMenu(cx *core.Scope, section string, f filterMenuModel, op
 	sheet := core.NewMemo(cx, func() bool { return !cx.Env().Desktop() || cx.Env().Window().Width < 650 })
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		onSheet := sheet.Get()
-		tipOpen := core.NewSignal(cx, false)
 		action := sidebarIconButton(cx, sessionFiltersButtonID(section), locales.For(cx).SessionFilters(), lucide.Funnel, nil)
 		tip := action.Tooltip.(base.Tooltip)
-		tip.Open = func() bool { return tipOpen.Get() && !open.Get() }
-		tip.OnOpenChange = func(value bool, _ base.Reason) { tipOpen.Set(value && !open.GetUntracked()) }
+		tipOpen, change := tip.Open, tip.OnOpenChange
+		tip.Open = func() bool { return tipOpen() && !open.Get() }
+		tip.OnOpenChange = func(value bool, reason base.Reason) { change(value && !open.GetUntracked(), reason) }
 		return base.Menu{TestID: action.TestID, Label: action.Label, Open: open.Get,
 			Presentation: choose(onSheet, base.PresentSheet, base.PresentPopup),
 			OnOpenChange: func(value bool, _ base.Reason) {
 				open.Set(value)
 				if value {
-					tipOpen.Set(false)
+					change(false, base.ReasonHover)
 				}
 			},
 			Placement: core.PlaceBottom, Align: core.AlignEnd, Offset: 4, Margin: 8,
@@ -154,8 +146,8 @@ func (s *State) filterMenu(cx *core.Scope, section string, f filterMenuModel, op
 			},
 			Children: []core.Node{core.Func(func(cx *core.Scope) core.Node {
 				l := locales.For(cx)
+				device := s.sessionFilterGroup(cx, f, "device", l.FilterDevices(), lucide.Monitor, &f.Devices)
 				children := []core.Node{
-					s.sessionFilterGroup(cx, f, "device", l.FilterDevices(), lucide.Monitor, &f.Devices),
 					s.sessionFilterGroup(cx, f, "agent", l.FilterAgents(), lucide.Bot, &f.Agents),
 				}
 				if section == "all" {
@@ -166,7 +158,6 @@ func (s *State) filterMenu(cx *core.Scope, section string, f filterMenuModel, op
 						groups = append(groups, choice)
 					}
 					children = append(children, ui.MenuSeparator{}, sessionFilterSubmenu(cx, "session-grouping", l.SessionListView(), lucide.List, nil, groups))
-					children = append(children, sessionFilterChoice(cx, "compact-sessions", l.CompactSessions, nil, func() bool { s.read(); return s.compactSessions }, func() { s.compactSessions = !s.compactSessions; s.saveSidebarPreferences() }))
 					var orders []core.Node
 					for _, o := range []struct {
 						key   projectSortOrder
@@ -193,7 +184,9 @@ func (s *State) filterMenu(cx *core.Scope, section string, f filterMenuModel, op
 					children = []core.Node{core.Scroll{TestID: "session-filter-scroll", StyleFunc: func() core.Style { return core.Style{MaxHeight: core.Pt(cx.Env().Window().Height * .7)} }, Children: children}}
 				}
 				if section == "all" {
-					children = append([]core.Node{s.projectFilterMenu(cx, f)}, children...)
+					children = append([]core.Node{device, s.projectFilterMenu(cx, f)}, children...)
+				} else {
+					children = append([]core.Node{device}, children...)
 				}
 				if onSheet {
 					// Menu sheets own their submenu Back stack, so dismiss a downward

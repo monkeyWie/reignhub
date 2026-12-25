@@ -77,7 +77,7 @@ export function SiteFooter() {
       <div className="footer-bottom">
         <span>
           © {new Date().getFullYear()}
-          {t("ReignHub · 开源核心采用 MIT 许可")}
+          {t("ReignHub · 核心源码采用 MITNC-1.0 许可")}
         </span>
         {legal ? (
           <nav className="footer-legal" aria-label={t("法律信息")}>

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
+	"github.com/monkeyWie/qent/packet"
 )
 
 // One authenticated management socket per operator and relay identity. Data
@@ -55,7 +55,7 @@ func (p *controlPool) get(ctx context.Context, endpoint string, signer ed25519.P
 	if err != nil || u.Scheme != "wss" || u.Host == "" || u.User != nil || u.EscapedPath() != "/api/relay/control" || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errAdmission
 	}
-	pin := nativepath.Pin(signer)
+	pin := packet.Pin(signer)
 	key := endpoint + "|" + pin
 	p.mu.Lock()
 	if p.sockets == nil {

@@ -206,6 +206,7 @@ func (p *Provider) observeIPCState(id, owner string, oldRaw json.RawMessage, nex
 					refresh = true
 					continue
 				}
+				p.offloadItemDiffs(id, &i)
 				event := provider.StreamEvent{Kind: "item", SessionID: id, TurnID: t.ID, ItemID: i.ID, Item: &i}
 				if t.Status == "inProgress" && exists && i.Role == "assistant" && prev.Type == i.Type && prev.Phase == i.Phase && strings.HasPrefix(i.Text, prev.Text) && len(i.Text) > len(prev.Text) {
 					event.Kind = "text"
@@ -304,6 +305,7 @@ func (p *Provider) syncIPCApprovals(id, owner string, state map[string]any, turn
 			continue
 		}
 		if strings.HasPrefix(v.route, "ipc:"+id+":") && (v.route != route || !active[v.requestID]) {
+			p.approvalChangedLocked(key)
 			delete(p.pending, key)
 		}
 	}
@@ -405,26 +407,32 @@ func (p *Provider) ipcTranscript(ctx context.Context, id, cursor string) (provid
 	if (start > 0 || !complete) && end > 0 {
 		out.NextCursor = "ipc:" + base64.RawURLEncoding.EncodeToString([]byte(stringValue(turns[start]["id"])))
 	}
-	visible, next, partial := itemWindow(bounded[start:end], provider.HistoryItems(ctx), id, cursor, out.NextCursor, true)
+	sourceTurns := bounded[start:end]
+	visible, next, partial := itemWindow(sourceTurns, provider.HistoryItems(ctx), id, cursor, out.NextCursor, true)
 	out.NextCursor, out.PartialTurn = next, partial
+	var fullPartial map[string]any
+	if partial != "" {
+		for _, st := range sourceTurns {
+			if stringValue(st["id"]) == partial {
+				fullPartial = st
+				break
+			}
+		}
+	}
 	if err = provider.ObserveTranscript(ctx, out); err != nil {
 		return out, true, err
 	}
 	for _, t := range visible {
 		raw := rawJSON(t)
 		normalized := normalizeTurn(raw)
-		attachmentItems := raw
-		if normalized.ID == out.PartialTurn {
-			for _, full := range bounded[start:end] {
-				if stringValue(full["id"]) == normalized.ID {
-					attachmentItems = rawJSON(full)
-					break
-				}
-			}
-		}
-		p.attachments(ctx, id, out.Session.CWD, &normalized, attachmentItems)
+		p.offloadTurnDiffs(id, &normalized)
+		p.attachments(ctx, id, out.Session.CWD, &normalized, raw)
 		if anchor == nil || !anchor.SplitTurn || anchor.Turn != normalized.ID {
-			p.appendTurnDiff(id, &normalized)
+			var fullRaw map[string]any
+			if partial == normalized.ID {
+				fullRaw = fullPartial
+			}
+			p.appendTurnDiff(id, &normalized, fullRaw)
 		}
 		out.Turns = append(out.Turns, normalized)
 		out.Session.RecencyAt = max(out.Session.RecencyAt, provider.ConversationRecency([]provider.Turn{normalized}))

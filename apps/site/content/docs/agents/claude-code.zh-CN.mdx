@@ -1,0 +1,44 @@
+---
+title: Claude Code
+description: 先登录 Claude Code，再安装供 ReignHub 连接的适配器。
+---
+
+## 安装并登录 Claude Code
+
+能在终端运行 `claude` 并正常对话，可以跳到下一步。否则按 [Anthropic 官方指南](https://code.claude.com/docs/en/quickstart) 安装。
+
+**macOS 或 Linux**
+
+```sh
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+打开新终端，运行 `claude`，按提示登录。要切换账号，在 Claude Code 里输入 `/login`。
+
+## 安装适配器
+
+安装 [Node.js](https://nodejs.org/) 22 或更新版本，然后在终端安装 [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp)。
+
+```sh
+npm install -g @agentclientprotocol/claude-agent-acp
+```
+
+在 macOS 或 Linux 运行 `command -v claude-agent-acp`，应能看到安装路径。Windows 用户请看下方的 npm 配置说明。
+
+## 在 ReignHub 中启用
+
+1. 在安装 Claude Code 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **Claude Code**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **Claude Code**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+如果 `claude` 可用但仍显示“安装”，检查 `claude-agent-acp`。ReignHub 启动的是这个适配器。编辑配置时保留 `CLAUDE_AGENT_ACP_EXPERIMENTAL_V2=0`。
+
+Windows 上若只找到 `.cmd`，按 [Windows npm 配置](/docs/agents/acp#windows-npm) 选择 `node.exe`，脚本路径为 `@agentclientprotocol/claude-agent-acp/dist/index.js`。

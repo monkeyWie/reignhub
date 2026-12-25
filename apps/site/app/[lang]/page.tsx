@@ -35,17 +35,11 @@ export default async function Home({
         )}
         <section className="atlas-hero site-width">
           <div className="atlas-intro">
-            <h1>
-              {t("电脑上的 Agent，")}
-              <br />
-              <em>{t("手机上接着聊。")}</em>
+            <h1 lang="en">
+              Swarm <em>it.</em>
             </h1>
             <div className="atlas-pitch">
-              <p>
-                {t(
-                  "Codex、Claude Code 和 Pi 在你的电脑上运行。出门后，用手机查看进度、补充指令，或打开项目终端。",
-                )}
-              </p>
+              <p>{t("一句指令，调度多台设备上的 AI。")}</p>
               <HeroDownload />
             </div>
           </div>

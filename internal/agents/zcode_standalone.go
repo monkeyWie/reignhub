@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +18,7 @@ func zcodeBundledCLI(def config.Agent) bool {
 	return def.Env["ELECTRON_RUN_AS_NODE"] == "1" && len(def.Args) == 2 && filepath.Base(def.Args[0]) == "zcode.cjs" && def.Args[1] == "app-server"
 }
 
-func (r *zcodeRuntime) standalonePrompt(ctx context.Context, text string) error {
+func (r *zcodeRuntime) standalonePrompt(ctx context.Context, text string, paths []string) error {
 	if strings.HasPrefix(strings.TrimSpace(text), "/") {
 		return errors.New("请在 ZCode 中使用斜杠命令")
 	}
@@ -31,9 +32,9 @@ func (r *zcodeRuntime) standalonePrompt(ctx context.Context, text string) error 
 	default:
 		return errors.New("无法确定原 ZCode 会话的权限模式")
 	}
-	def := r.host.def
+	def := r.host.sessionDefinition(r.localID)
 	// Feed private text through stdin, outside the OS-visible command line.
-	const main = "process.argv.push('--prompt=' + require('node:fs').readFileSync(0, 'utf8'));require('node:module').runMain()"
+	const main = `const {text,paths}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));process.argv.push('--prompt='+text);for(const path of paths||[])process.argv.push('--attach',path);require('node:module').runMain()`
 	def.Args = []string{"-e", main, "--", def.Args[0], "--mode", mode, "--disallowed-tools", "CreateWorkflow,AmendWorkflow", "--output-format", "stream-json"}
 	native := r.native
 	if r.newSession {
@@ -50,7 +51,11 @@ func (r *zcodeRuntime) standalonePrompt(ctx context.Context, text string) error 
 	if context := projectDirectoryContext(r.host.additionalDirectories(r.localID)); context != "" {
 		text += "\n\n" + context
 	}
-	cmd.Stdin = strings.NewReader(text)
+	input, err := json.Marshal(map[string]any{"text": text, "paths": paths})
+	if err != nil {
+		return err
+	}
+	cmd.Stdin = bytes.NewReader(input)
 	var diagnostic zcodeStderr
 	cmd.Stderr = &diagnostic
 	out, err := cmd.StdoutPipe()

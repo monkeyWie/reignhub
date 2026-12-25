@@ -8,7 +8,7 @@ func (s *State) observeScreenAwake() {
 	set := screenAwake(s.cx)
 	wanted := core.NewMemo(s.cx, func() bool {
 		s.read()
-		if !s.mobileClient || s.cx.Env().Lifecycle() != core.LifecycleActive || s.selected == nil || s.target == "" {
+		if !s.keepScreenAwake || !s.mobileClient || s.cx.Env().Lifecycle() != core.LifecycleActive || s.selected == nil || s.target == "" {
 			return false
 		}
 		return s.conversationVisible()

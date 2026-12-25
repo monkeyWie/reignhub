@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -36,11 +36,11 @@ func (f *directoryFixture) Call(ctx context.Context, method string, p Object, ta
 }
 
 func TestDeviceListShowsServerPresenceWithoutConnecting(t *testing.T) {
-	f := &directoryFixture{pairingFixture: &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 2), finish: make(chan error, 1)}}
+	f := &directoryFixture{pairingFixture: &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan qroute.Progress, 2), finish: make(chan error, 1)}}
 	f.online.Store(true)
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, f, true)
-	}, nsgotest.Size(390, 844))
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("text:在线", 2*time.Second)
@@ -88,7 +88,7 @@ func TestPresenceTextDoesNotConfuseOfflineWithDisconnected(t *testing.T) {
 			}
 		}
 		return core.View{}
-	})
+	}, nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	_ = app
 }
 
@@ -116,7 +116,7 @@ func TestOfflineDeviceOpensCacheAndConnectsOnceWhenPresenceReturns(t *testing.T)
 		s.width.Set(390)
 		s.initialize()
 		return s.workspaceView(cx)
-	}, nsgotest.Size(390, 844))
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	showSessionDirectory(t, app)
 	app.Press("id:remote-devices")
 	app.WaitFor("text:离线", time.Second)
@@ -163,7 +163,7 @@ func TestPresencePausesEstablishedRecoveryAndResumesOnOnline(t *testing.T) {
 		s.connection("demo-device").established = true
 		s.autoReconnect()
 		return core.View{}
-	})
+	}, nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	app.WaitUntil(time.Second, func() bool { return f.connects.Load() == 1 })
 	app.Post(func() {
 		s.cx.Post(func() {
@@ -293,10 +293,18 @@ func checkPairedDeviceMenu(t *testing.T, phone bool) {
 type cacheScopeAPI struct {
 	*demoAPI
 	cleared chan string
+	bytes   int64
+	files   int
 }
 
 func (f *cacheScopeAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
+	if method == "client.assetCache.stats" {
+		return Object{"totalBytes": f.bytes, "totalFiles": f.files}, nil
+	}
 	if method == "client.assetCache.clear" {
+		if target == "" {
+			f.bytes, f.files = 0, 0
+		}
 		f.cleared <- target
 		return nil, nil
 	}
@@ -305,7 +313,7 @@ func (f *cacheScopeAPI) Call(ctx context.Context, method string, p Object, targe
 
 func TestManageCacheScopes(t *testing.T) {
 	var s *State
-	api := &cacheScopeAPI{newDemoAPI(), make(chan string, 3)}
+	api := &cacheScopeAPI{demoAPI: newDemoAPI(), cleared: make(chan string, 3), bytes: 12_500_000, files: 4}
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = api

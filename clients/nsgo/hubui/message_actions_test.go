@@ -81,7 +81,7 @@ type retryMessageAPI struct {
 }
 
 func (f *retryMessageAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
-	if method == "client.call" && (str(r, "method") == "send" || str(r, "method") == "steer" || str(r, "method") == "interrupt") {
+	if method == "client.call" && (str(r, "method") == "send" || str(r, "method") == "steer" || str(r, "method") == "interrupt" || str(r, "method") == "queue.add" || str(r, "method") == "queue.resume" || str(r, "method") == "queue.remove") {
 		request := retryRequest{params: copyObject(r), result: make(chan error, 1)}
 		select {
 		case f.requests <- request:
@@ -133,8 +133,9 @@ func TestFailedMessageRetryKeepsOriginalPayloadAndNewDraft(t *testing.T) {
 		t.Fatal("retry action is not to the left of copy")
 	}
 	app.Screenshot("failed-message-retry")
-	app.Press("id:dismiss-error")
-	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:error-banner") })
+	if app.Exists("id:error-banner") || app.Exists("id:notice") {
+		t.Fatal("unexpected notification over retry action")
+	}
 	app.Post(func() {
 		s.cx.Post(func() {
 			s.devices[0]["connected"] = false
@@ -197,5 +198,30 @@ func TestMessageFooterCopyPosition(t *testing.T) {
 				t.Fatalf("wrong footer order for %s: copy %v, time %v", role, copyBounds, timeBounds)
 			}
 		})
+	}
+}
+
+func TestSteerFailureStaysOnMessage(t *testing.T) {
+	f := &retryMessageAPI{demoAPI: newDemoAPI(), requests: make(chan retryRequest, 2)}
+	app, s := conversationFixture(t, f, 360, lifecycleSyncTranscript("inProgress", "working", 0), true)
+	app.Post(func() {
+		s.cx.Post(func() {
+			m := s.queueOutgoingFor(submittedPrompt{text: "follow up"}, nil, "", "steer")
+			s.submitMessage("steer", Object{"text": "follow up", "turn": "work"}, m)
+		})
+	})
+	app.WaitUntil(time.Second, func() bool { return len(f.requests) == 1 })
+	r := <-f.requests
+	if str(r.params, "method") != "steer" {
+		t.Fatal("expected steer")
+	}
+	r.result <- errors.New("no active turn to steer (RPC -32600)")
+	app.WaitFor("text:发送失败", time.Second)
+	if app.Exists("id:error-banner") || s.error != "" || s.notice != "" {
+		t.Fatal("duplicate steer error")
+	}
+	app.Find("id:retry-message-" + s.outgoing[s.key()][0].ID)
+	if len(f.requests) != 0 {
+		t.Fatal("unexpected retry")
 	}
 }

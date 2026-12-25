@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/pkg/messagecontent"
 )
 
@@ -14,6 +16,7 @@ type Directory struct {
 	Key, Path, Title string
 }
 type Message struct {
+	PromptSpans             provider.PromptSpans
 	ID, Role, Text, Turn    string
 	FailureCode             string
 	Delivery, DeliveryError string
@@ -46,6 +49,10 @@ type activitySummary struct {
 }
 
 func summarizeActivity(m Message) activitySummary {
+	return summarizeActivityFor(locales.Current(), m)
+}
+
+func summarizeActivityFor(l locales.Messages, m Message) activitySummary {
 	counts := map[string]int{}
 	order := []string{}
 	var running activitySummary
@@ -64,9 +71,9 @@ func summarizeActivity(m Message) activitySummary {
 			if live {
 				title := str(a, "title")
 				if kind == "command" || kind == "execute" || title == "" || len(title) > 120 || strings.ContainsAny(title, "\r\n\u2028\u2029") {
-					title = activityType(kind).label
+					title = activityTypeFor(l, kind).label
 				}
-				running = activitySummary{title: "正在" + title, kind: kind, running: true}
+				running = activitySummary{title: l.ActivityRunningTitle(title), kind: kind, running: true}
 			}
 		}
 	}
@@ -75,7 +82,7 @@ func summarizeActivity(m Message) activitySummary {
 	}
 	parts := []string{}
 	for _, kind := range order {
-		parts = append(parts, fmt.Sprintf("%s %d", activityType(kind).label, counts[kind]))
+		parts = append(parts, fmt.Sprintf("%s %d", activityTypeFor(l, kind).label, counts[kind]))
 	}
 	kind := "tool"
 	if len(order) == 1 {
@@ -144,6 +151,8 @@ func messagesWithQuestions(t Object, questions map[historyRowID]string) []Messag
 		// Only fold explicit process messages after a terminal turn has a
 		// visible answer. Unknown phases and incomplete history remain readable.
 		fold := foldsWork(turn)
+		// A tool-only failure can be the only evidence of actions already taken.
+		foldTools := str(turn, "status") == "failed" || str(turn, "status") == "interrupted"
 		var details []Message
 		workRow, workGroups := -1, 0
 		flushDetails := func() {
@@ -158,10 +167,11 @@ func messagesWithQuestions(t Object, questions map[historyRowID]string) []Messag
 			}
 		}
 		tools := []Object{}
+		var integrationGroup bool
 		flush := func(current bool) {
 			if len(tools) > 0 {
 				m := Message{ID: id + "|tools|" + str(tools[0], "id"), Role: "activity", Turn: id, Live: current, Tools: tools}
-				if fold {
+				if fold || (foldTools && !integrationGroup) {
 					details = append(details, m)
 				} else {
 					out = append(out, m)
@@ -169,7 +179,8 @@ func messagesWithQuestions(t Object, questions map[historyRowID]string) []Messag
 				tools = nil
 			}
 		}
-		for _, item := range presentationItems(turn) {
+		items := presentationItems(turn)
+		for i, item := range items {
 			if key := questions[historyRowID{turn: id, item: str(item, "id")}]; key != "" {
 				flush(false)
 				flushDetails()
@@ -184,7 +195,17 @@ func messagesWithQuestions(t Object, questions map[historyRowID]string) []Messag
 				out = append(out, Message{ID: id + "|" + str(item, "id"), Role: "compaction", Turn: id})
 				continue
 			}
-			if visibleTool(item) && (live || fold) {
+			if visibleTool(item) {
+				// An integration run can move between applications. Changing
+				// the target only updates its heading, never its row identity.
+				integration := toolIntegration(item).kind != ""
+				if len(tools) > 0 && integrationGroup != integration {
+					flush(false)
+				}
+				if !live && !fold && !foldTools && !integration {
+					continue
+				}
+				integrationGroup = integration
 				tools = append(tools, item)
 				continue
 			}
@@ -197,7 +218,10 @@ func messagesWithQuestions(t Object, questions map[historyRowID]string) []Messag
 				continue
 			}
 			flush(false)
-			m := Message{ID: id + "|" + str(item, "id"), Role: role, Text: body, Turn: id, Live: live && role == "assistant", Timestamp: number(item, "timestampMs"), Attachments: attachments}
+			if role == "assistant" && str(item, "phase") == "commentary" && len(attachments) == 0 && messagecontent.BrowserCompletion(body, live && i == len(items)-1) {
+				continue
+			}
+			m := Message{ID: id + "|" + str(item, "id"), Role: role, Text: body, PromptSpans: messageSpans(item), Turn: id, Live: live && role == "assistant", Timestamp: number(item, "timestampMs"), Attachments: attachments}
 			if fold && role == "assistant" && str(item, "phase") == "commentary" {
 				details = append(details, m)
 				continue
@@ -224,14 +248,44 @@ func messagesWithQuestions(t Object, questions map[historyRowID]string) []Messag
 var attachmentHeader = regexp.MustCompile(`(?m)^## [^\n]+?: (.+)$`)
 var attachmentLink = regexp.MustCompile(`\]\(<([^>]+)>\)`)
 
+func messageSpans(item Object) provider.PromptSpans {
+	if item["promptSpans"] == nil || str(item, "role") != "user" {
+		return nil
+	}
+	if spans, ok := item["promptSpans"].(provider.PromptSpans); ok {
+		return spans
+	}
+	var spans provider.PromptSpans
+	for _, v := range objects(item["promptSpans"]) {
+		spans = append(spans, provider.PromptSpan{Start: int(number(v, "start")), End: int(number(v, "end")), Label: str(v, "label")})
+	}
+	return spans
+}
+
 func displayText(m Message) string {
+	body := executionText(m)
+	if m.Role == "user" {
+		return m.PromptSpans.PlainText(body)
+	}
+	return body
+}
+
+// Delivery receipts compare the Agent input, never the shortened labels.
+func executionText(m Message) string {
 	body := m.Text
 	if m.Role == "assistant" {
-		return messagecontent.FileCitationText(body, m.Live)
+		return messagecontent.AssistantText(body, m.Live)
 	}
 	if m.Role != "user" || len(m.Attachments) == 0 {
 		return body
 	}
+	return userMessageBody(m, nil)
+}
+
+// A verified input list takes precedence when a file is also linked in
+// the visible prompt. Exclude those sources from link-only candidates.
+func userMessageBody(m Message, candidates map[string]bool) string {
+	body := m.Text
 	// Older cached transcripts may contain a provider's synthetic image marker.
 	// Remove only trailing markers backed by actual image attachments.
 	for _, a := range m.Attachments {
@@ -257,6 +311,9 @@ func displayText(m Message) string {
 			valid = valid && sources[strings.TrimSpace(e[1])]
 		}
 		if valid {
+			for _, e := range entries {
+				delete(candidates, strings.TrimSpace(e[1]))
+			}
 			body = strings.TrimSpace(body[i+len(marker):])
 		}
 	}
@@ -272,6 +329,9 @@ func displayText(m Message) string {
 				valid = valid && sources[e[1]]
 			}
 			if valid {
+				for _, e := range entries {
+					delete(candidates, e[1])
+				}
 				body = strings.TrimSpace(body[:i])
 			}
 		}
@@ -280,16 +340,20 @@ func displayText(m Message) string {
 }
 
 func messageCopyText(m Message) string {
-	if m.Role == "user" {
-		return messagecontent.PlainText(messagecontent.Parse(displayText(m)))
+	if m.Role == "user" && len(m.PromptSpans) > 0 {
+		request, _ := splitHistoryPrompt(strings.TrimRight(displayText(m), " \r\n\t"))
+		return request
 	}
-	return displayText(m)
+	return messagePreviewText(m)
 }
 
 func messagePreviewText(m Message) string {
 	text := displayText(m)
 	if m.Role == "user" {
 		return messagecontent.PlainText(messagecontent.Parse(text))
+	}
+	if m.Role == "assistant" {
+		return messagecontent.AssistantPreview(text)
 	}
 	return text
 }
@@ -382,6 +446,7 @@ func mergeHistory(old, latest Object, keepLiveTail bool) Object {
 		if str(turn, "status") == "failed" && str(prior, "status") == "failed" && str(turn, "failureCode") == "" && str(prior, "failureCode") != "" {
 			turn = copyObject(turn)
 			turn["failureCode"] = prior["failureCode"]
+			turn["quotaGroup"] = prior["quotaGroup"]
 			next[i] = turn
 		}
 		if str(turn, "id") == partial && !joinedPartial {
@@ -518,8 +583,10 @@ func applyEvents(source Object, events []Object) (Object, bool) {
 			turn["status"] = e["status"]
 			if str(e, "status") != "failed" {
 				delete(turn, "failureCode")
+				delete(turn, "quotaGroup")
 			} else if code := str(e, "failureCode"); code != "" {
 				turn["failureCode"] = code
+				turn["quotaGroup"] = e["quotaGroup"]
 			}
 			turn["recencyAt"] = max(number(turn, "recencyAt"), number(e, "recencyAt"))
 			recency = max(recency, number(turn, "recencyAt"))

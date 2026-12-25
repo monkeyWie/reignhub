@@ -22,7 +22,7 @@ func TestCodeBlockCopyUsesIconAndFeedback(t *testing.T) {
 		return core.View{Style: fill, Children: []core.Node{s.message(cx, func() Message {
 			return Message{ID: "copy", Role: "assistant", Text: "```go\nfmt.Println(\"hello\")\n```"}
 		})}}
-	}, nsgotest.Size(700, 500))
+	}, nsgotest.Size(700, 500), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	app.Find("id:code-copy-icon")
 	app.Press("role:button 复制代码")
 	if app.Clipboard != "fmt.Println(\"hello\")" {
@@ -48,7 +48,7 @@ func composerImageFixture(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App,
 	}
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: data.Bytes(), gate: make(chan struct{})}
 	var s *State
-	opts = append([]nsgotest.Option{nsgotest.Size(900, 700), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})}, opts...)
+	opts = append([]nsgotest.Option{nsgotest.Size(900, 700), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"})}, opts...)
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.applyColors()
@@ -146,8 +146,8 @@ func TestComposerImageTouchRemoval(t *testing.T) {
 		t.Skip("desktop targets do not emulate finger input")
 	}
 	app, s, _ := composerImageFixture(t, nsgotest.Size(390, 700), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
-	if app.Exists("id:remove-upload-draft.png") {
-		t.Fatal("touch thumbnail shows a hover-only action")
+	if !app.Exists("id:remove-upload-draft.png") {
+		t.Fatal("touch thumbnail needs a visible removal action")
 	}
 	app.LongPress("id:preview-upload-draft.png")
 	app.WaitFor("id:upload-remove-action", time.Second)
@@ -158,43 +158,82 @@ func TestComposerImageTouchRemoval(t *testing.T) {
 	app.WaitUntil(time.Second, func() bool { return len(s.uploads) == 0 && !app.Exists("id:preview-upload-draft.png") })
 }
 
-func TestComposerUploadStatusLayout(t *testing.T) {
-	for _, dark := range []bool{false, true} {
-		t.Run(choose(dark, "dark", "light"), func(t *testing.T) {
-			app, s, f := composerImageFixture(t, nsgotest.Size(390, 500))
-			app.Post(func() {
-				s.cx.Post(func() {
-					s.setAppearance(choose(dark, "dark", "light"))
-					s.uploads = nil
-					for _, status := range []string{"queued", "uploading", "verifying", "failed", "ready"} {
-						sent := int64(len(f.data) / 2)
-						if status == "queued" {
-							sent = 0
-						}
-						if status == "verifying" {
-							sent = int64(len(f.data))
-						}
-						s.uploads = append(s.uploads, &Upload{Name: status + ".png", MIME: "image/png", Data: f.data, Status: status, Sent: sent, Error: "Network unavailable"})
-					}
-					s.changed()
-				})
-			})
-			app.WaitFor("id:retry-upload-failed.png", time.Second)
-			if app.Exists("role:progressbar") || app.Exists("id:upload-progress-failed.png") {
-				t.Fatal("upload footer duplicates progress and retry")
-			}
-			for _, name := range []string{"queued", "uploading", "verifying", "failed", "ready"} {
-				card := globalBounds(app.Find("id:upload-" + name + ".png"))
-				if card.Size.Width != 64 || card.Origin.X+card.Size.Width > 390 {
-					t.Fatalf("upload card overflows or grows for status: %v", card)
-				}
-			}
-			if app.Find("id:upload-progress-verifying.png").Text != "99%" {
-				t.Fatal("upload completed before confirmation")
-			}
-			app.Screenshot("upload-cards-" + choose(dark, "dark", "light"))
-		})
+func TestComposerImageTouchUploadActions(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses headless hit testing")
 	}
+	app, s, _ := composerImageFixture(t, nsgotest.Size(320, 640), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	u := s.uploads[0]
+	app.Post(func() {
+		u.Status, u.Sent = "uploading", int64(len(u.Data)/2)
+		s.changed()
+	})
+	app.WaitFor("id:upload-progress-draft.png", time.Second)
+	app.Press("id:preview-upload-draft.png")
+	app.WaitFor("id:image-preview", time.Second)
+	app.Press("id:preview-close")
+	app.WaitForGone("id:image-preview", time.Second)
+	app.Post(func() {
+		// Keep the retried upload queued so the test never starts a transfer.
+		s.uploadActive = maxActiveUploadsPerConn
+		s.uploadActiveByTarget = map[string]int{u.Target: maxActiveUploadsPerConn}
+		u.Status, u.Error = "failed", "connection lost"
+		s.changed()
+	})
+	app.WaitFor("id:upload-failed-draft.png", time.Second)
+	if app.Exists("id:retry-upload-draft.png") {
+		t.Fatal("unexpected manual upload retry")
+	}
+	app.Post(s.resumeSessionTransfers)
+	app.WaitForGone("id:upload-failed-draft.png", time.Second)
+	if u.Status != "queued" || len(s.uploadQueue) != 1 || s.uploadQueue[0] != u || app.Exists("id:image-preview") {
+		t.Fatal("retry should only requeue the selected photo")
+	}
+	app.Press("id:remove-upload-draft.png")
+	app.WaitForGone("id:preview-upload-draft.png", time.Second)
+	if !u.cancelled.Load() || app.Exists("id:image-preview") {
+		t.Fatal("removing the queued photo should cancel it without opening a preview")
+	}
+}
+
+func TestComposerUploadStatusLayout(t *testing.T)     { testComposerUploadStatusLayout(t, false) }
+func TestComposerUploadStatusLayoutDark(t *testing.T) { testComposerUploadStatusLayout(t, true) }
+
+func testComposerUploadStatusLayout(t *testing.T, dark bool) {
+	app, s, f := composerImageFixture(t, nsgotest.Size(390, 500))
+	app.Post(func() {
+		s.cx.Post(func() {
+			s.setAppearance(choose(dark, "dark", "light"))
+			s.uploads = nil
+			for _, status := range []string{"queued", "uploading", "verifying", "failed", "ready"} {
+				sent := int64(len(f.data) / 2)
+				if status == "queued" {
+					sent = 0
+				}
+				if status == "verifying" {
+					sent = int64(len(f.data))
+				}
+				s.uploads = append(s.uploads, &Upload{Name: status + ".png", MIME: "image/png", Data: f.data, Status: status, Sent: sent, Error: "Network unavailable"})
+			}
+			s.changed()
+		})
+	})
+	app.WaitFor("id:upload-failed-failed.png", time.Second)
+	if app.Exists("id:upload-failed-failed.png >> role:progressbar") || app.Exists("id:upload-progress-failed.png") {
+		t.Fatal("failure footer still reports progress")
+	}
+	touch := !app.Exists("id:upload-actions-queued.png")
+	size := choose(touch, touchDraftImageSize+2*uploadRingSpace, 64)
+	for _, name := range []string{"queued", "uploading", "verifying", "failed", "ready"} {
+		card := globalBounds(app.Find("id:upload-" + name + ".png"))
+		if card.Size.Width != size || card.Size.Height != size || !touch && card.Origin.X+card.Size.Width > 390 {
+			t.Fatalf("upload card overflows or grows for status: %v", card)
+		}
+	}
+	if !touch && app.Find("id:upload-progress-verifying.png").Text != "99%" {
+		t.Fatal("upload completed before confirmation")
+	}
+	app.Screenshot("upload-cards-" + choose(dark, "dark", "light"))
 }
 
 func TestPinnedDragPersistsOrderWithoutChangingSelection(t *testing.T) {

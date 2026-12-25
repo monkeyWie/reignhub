@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Connection } from "../src/connection";
-import { Cipher, envelope, keypair, sum } from "../src/crypto";
+import { Cipher, pack, unpack } from "../../../sdk/qent/browser/packet";
+import { envelope, keypair, sum } from "../src/crypto";
 import type { Identity, ServiceConfig } from "@reignhub/protocol";
 import type { SavedDevice } from "../src/cache";
 test("browser SDK and Go host share handshake, AEAD, fragmentation, conditional snapshots", async () => {
@@ -64,7 +65,7 @@ test("browser SDK and Go host share handshake, AEAD, fragmentation, conditional 
       connectionId: "000000",
     } satisfies Identity;
     const config = {
-      protocol: 3,
+      protocol: 1,
       publicStun: [],
       selfStun: [],
       tcpStun: [],
@@ -81,7 +82,7 @@ test("browser SDK and Go host share handshake, AEAD, fragmentation, conditional 
     assert.ok(
       steps.some(
         (step) =>
-          step.id === "relay-ready" && step.detail?.includes("/p2p/v3/relay"),
+          step.id === "relay-ready" && step.detail?.includes("/p2p/v1/relay"),
       ),
     );
     assert.ok(
@@ -113,7 +114,7 @@ test("browser SDK and Go host share handshake, AEAD, fragmentation, conditional 
     const degraded = new Connection(saved, identity, config);
     const socket = Reflect.get(degraded, "socket").bind(degraded);
     Reflect.set(degraded, "socket", (path: string, peer?: string) =>
-      path === "/p2p/v3/relay"
+      path === "/p2p/v1/relay"
         ? Promise.reject(Error("connection aborted"))
         : socket(path, peer),
     );
@@ -182,17 +183,40 @@ test("X25519 pairing envelopes bind identities and context", async () => {
 });
 test("AEAD rejects duplicate data and authenticated-context substitution", async () => {
   const secret = await sum("test pairing secret");
-  const a = await Cipher.create(secret, 1),
-    b = await Cipher.create(secret, 2);
+  const a = await Cipher.session(secret, "test", "client", "host", false),
+    b = await Cipher.session(secret, "test", "client", "host", true);
   const sealed = await a.seal(
-    "reign/p2p/test/c2h/chunk",
+    "qent/packet/test/c2h/chunk",
     new TextEncoder().encode("message"),
   );
   assert.equal(
-    new TextDecoder().decode(await b.open("reign/p2p/test/c2h/chunk", sealed)),
+    new TextDecoder().decode(
+      await b.open("qent/packet/test/c2h/chunk", sealed),
+    ),
     "message",
   );
-  await assert.rejects(b.open("reign/p2p/test/c2h/chunk", sealed));
+  await assert.rejects(b.open("qent/packet/test/c2h/chunk", sealed));
   const other = await a.seal("hello", new Uint8Array([1]));
   await assert.rejects(b.open("chunk", other));
+});
+
+test("Qent binary frame matches the Go fixture", () => {
+  const c = {
+    r: "请求",
+    id: "id",
+    e: "identity" as const,
+    s: 3,
+    n: 1,
+    i: 0,
+    b: new Uint8Array([0, 128, 255]),
+  };
+  const wire = pack(c);
+  assert.equal(
+    Buffer.from(wire).toString("hex"),
+    "00000000010000000300060002e8afb7e6b18269640080ff",
+  );
+  assert.deepEqual(unpack(wire), c);
+  assert.equal(unpack(wire.slice(0, 13)), undefined);
+  wire[0] = 2;
+  assert.equal(unpack(wire), undefined);
 });

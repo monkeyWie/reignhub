@@ -25,12 +25,12 @@ description: 一个服务地址，自动选择可用的网络路径。
 
 ## HTTPS 与端口
 
-客户端只填服务根地址，例如 `https://reignhub.example.com`，探测器从 `/p2p/v3/config` 自动发现。Cloudflare Worker 提供 HTTPS／WSS。
+客户端只填服务根地址，例如 `https://reignhub.example.com`，探测器从 `/p2p/v1/config` 自动发现。Cloudflare Worker 提供 HTTPS／WSS。
 
 Web 的加密 API、剪贴板和部分连接能力需要安全上下文。公网浏览器应使用 HTTPS；localhost 具有浏览器的开发例外。不要把“HTTP 页面能打开”等同于完整的浏览器远控能力。
 
 ## 无法打洞怎么办
 
-NAT、防火墙和企业 Wi-Fi 隔离都可能阻止直连。官方免费账号没有官方业务中继权益；付费方案开放后可按套餐回退官方中继。自建开源 Worker 可用自己的中继。
+NAT、防火墙和企业 Wi-Fi 隔离都可能阻止直连。官方免费账号没有官方业务中继权益；付费方案开放后可按套餐回退官方中继。自建 Worker 可用自己的中继。
 
 可选 Go 节点提供 TCP／UDP 探测，也可以通过 WSS、QUIC 和 TCP 中继流量。[部署探测器](/docs/self-hosting/probe)。

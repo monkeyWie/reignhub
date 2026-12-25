@@ -1,6 +1,6 @@
 ---
 title: Deploy to Cloudflare
-description: Deploy the open-source Worker, initialize D1 and connect your devices.
+description: Deploy the self-hosted Worker, initialize D1 and connect your devices.
 ---
 
 ## Deployment button
@@ -35,7 +35,7 @@ Check the service:
 
 ```sh
 curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/healthz
-curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/p2p/v3/config
+curl https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/p2p/v1/config
 ```
 
 Health should succeed and config should contain connection capabilities and the signing identity. Open the same-origin `/chat` page and set the Worker root URL in native clients.

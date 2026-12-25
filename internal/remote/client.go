@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
@@ -19,7 +20,7 @@ import (
 )
 
 type Client struct {
-	routes       *connectivity.PathPool[*Client]
+	routes       *qroute.PathPool[*Client]
 	hostFeatures control.HostFeatures
 	wire         *wire
 	mu           sync.Mutex
@@ -38,7 +39,7 @@ type pendingCall struct {
 
 func Connect(ctx context.Context, p Pairing, opts Options) (*Client, error) {
 	if opts.Progress != nil {
-		ctx = connectivity.WithProgress(ctx, opts.Progress)
+		ctx = qroute.WithProgress(ctx, opts.Progress)
 	}
 	return connectivity.RetrySetup(ctx, func(setup context.Context) (*Client, error) {
 		return connectOnce(setup, p, opts)
@@ -47,11 +48,11 @@ func Connect(ctx context.Context, p Pairing, opts Options) (*Client, error) {
 
 func connectOnce(ctx context.Context, p Pairing, opts Options) (*Client, error) {
 	if opts.Progress == nil {
-		opts.Progress = connectivity.Observer(ctx)
+		opts.Progress = qroute.Observer(ctx)
 	} else {
-		ctx = connectivity.WithProgress(ctx, opts.Progress)
+		ctx = qroute.WithProgress(ctx, opts.Progress)
 	}
-	ws, dataWS, welcome, err := dialService(ctx, p, "client", connectivity.StageTimeout, opts)
+	ws, dataWS, welcome, err := dialService(ctx, p, "client", qroute.StageTimeout, opts)
 	peer, allowRelay := welcome.Peer, welcome.AllowRelay
 	if err != nil {
 		return nil, err
@@ -77,7 +78,7 @@ func connectOnce(ctx context.Context, p Pairing, opts Options) (*Client, error) 
 	if allowRelay && !opts.directOnly {
 		// The pairing RPC's context ends after Connect returns. Optional relay
 		// setup belongs to the live wire and must not gate handshake or ICE.
-		relayCtx := connectivity.WithProgress(w.ctx, opts.Progress)
+		relayCtx := qroute.WithProgress(w.ctx, opts.Progress)
 		go w.relayLink.run(relayCtx, p, "client", peer, nil)
 	}
 	go func() {
@@ -104,15 +105,15 @@ func connectOnce(ctx context.Context, p Pairing, opts Options) (*Client, error) 
 
 func (c *Client) verifyCandidate(ctx context.Context, opts Options, allowRelay bool) (*Client, error) {
 	w := c.wire
-	connectivity.Report(ctx, "handshake", "正在与被控电脑建立加密握手", connectivity.StageTimeout)
-	handshakeCtx, stopHandshake := context.WithTimeout(ctx, connectivity.StageTimeout)
+	qroute.Report(ctx, "handshake", "正在与被控电脑建立加密握手", qroute.StageTimeout)
+	handshakeCtx, stopHandshake := context.WithTimeout(ctx, qroute.StageTimeout)
 	err := w.handshake(handshakeCtx)
 	stopHandshake()
 	if err != nil {
 		c.Close()
 		return nil, fmt.Errorf("配对握手失败: %w", err)
 	}
-	connectivity.Note(ctx, "handshake", "handshake", "端到端加密握手完成", "已验证设备配对密钥", "success")
+	qroute.Note(ctx, "handshake", "handshake", "端到端加密握手完成", "已验证设备配对密钥", "success")
 	message := "正在尝试 P2P 直连；暂无可用的备用中继通道"
 	hasRelay := allowRelay
 	if hasRelay {
@@ -125,15 +126,15 @@ func (c *Client) verifyCandidate(ctx context.Context, opts Options, allowRelay b
 		}
 		message = "正在验证中继连接"
 	}
-	connectivity.Report(ctx, "direct", message, connectivity.StageTimeout)
+	qroute.Report(ctx, "direct", message, qroute.StageTimeout)
 	go w.offer()
 	if err = w.waitPath(ctx); err != nil {
 		c.Close()
 		return nil, fmt.Errorf("连接路径验证失败: %w", err)
 	}
-	connectivity.Report(ctx, "verify", "正在验证设备响应", connectivity.StageTimeout)
+	qroute.Report(ctx, "verify", "正在验证设备响应", qroute.StageTimeout)
 	go c.watchPaths()
-	verifyCtx, stopVerify := context.WithTimeout(ctx, connectivity.StageTimeout)
+	verifyCtx, stopVerify := context.WithTimeout(ctx, qroute.StageTimeout)
 	defer stopVerify()
 	// Prove possession of the pairing key before presenting a connected UI.
 	var statuses control.NetworkStatus
@@ -289,7 +290,7 @@ func (c *Client) Call(ctx context.Context, r control.Request, out any) (callErr 
 	defer cancel()
 	cacheKey := ""
 	var cached snapshot
-	if control.ReadOnly(r.Method) {
+	if control.ConditionalRead(r.Method) {
 		r.ID = ""
 		r.Revision = ""
 		encoded, _ := json.Marshal(r)
@@ -320,7 +321,7 @@ func (c *Client) Call(ctx context.Context, r control.Request, out any) (callErr 
 	if len(raw) > 1<<20 {
 		return errors.New("request too large")
 	}
-	if err = c.wire.sendContext(transport.WithMethod(ctx, r.Method), r.ID, raw); err != nil {
+	if err = c.wire.sendContext(transport.WithRequest(ctx, r.Method, r.ID), r.ID, raw); err != nil {
 		// A completed frame can reach the host before its sender reports success.
 		c.cancelRead(r)
 		return err

@@ -1,0 +1,30 @@
+---
+title: Cursor
+description: Install Cursor CLI so ReignHub can find cursor-agent.
+---
+
+## Install Cursor CLI
+
+Even if you already have the Cursor editor, run `cursor-agent --version` in a terminal. If it prints a version, skip to sign-in.
+
+On macOS or Linux, use Cursor’s installer.
+
+```sh
+curl -fsSL https://cursor.com/install | bash
+```
+
+On Windows, use the Windows build in the [Cursor CLI installation guide](https://cursor.com/docs/cli/installation). ReignHub on Windows needs a native executable. A WSL-only installation is outside its search path.
+
+## Sign in
+
+Open a new terminal, run `cursor-agent login` and authorize in your browser. Run `cursor-agent status` to check the account.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed Cursor.
+2. Open **Settings → Agent Management** and find **Cursor**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **Cursor** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+If `agent` works but ReignHub still shows **Install**, check for `cursor-agent`. On macOS or Linux try `~/.local/bin/cursor-agent --version`. Set the full path under **Edit Cursor configuration**, keep `"args": ["acp"]`, save and restart ReignHub.

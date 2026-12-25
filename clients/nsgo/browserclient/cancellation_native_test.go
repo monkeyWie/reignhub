@@ -6,12 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	qframe "github.com/monkeyWie/qent/packet/frame"
+	"github.com/monkeyWie/qent/packet/secure"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
@@ -32,7 +35,7 @@ func TestCancelledReadWhileWriteCompletesStillReachesHost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		life, stop := context.WithCancel(context.Background())
 		defer stop()
-		crypto, err := newCryptor(strings.Repeat("ab", 32))
+		crypto, err := secure.Session(strings.Repeat("ab", 32), "test", "client", "host", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,15 +45,15 @@ func TestCancelledReadWhileWriteCompletesStillReachesHost(t *testing.T) {
 		release := make(chan struct{})
 		defer close(release)
 		c.pc = &heldRequestPeer{write: func(packet []byte) error {
-			plain, err := crypto.open(c.aad("chunk", true), packet)
+			plain, err := crypto.Open(c.aad("chunk", true), packet)
 			if err != nil {
 				return err
 			}
 			var part chunk
-			if err := json.Unmarshal(plain, &part); err != nil {
+			if err := part.UnmarshalBinary(plain); err != nil {
 				return err
 			}
-			raw, err := transport.Decode(part.Data, part.Encoding, part.RawSize)
+			raw, err := qframe.Decode(part.Data, part.Encoding, part.RawSize)
 			if err != nil {
 				return err
 			}
@@ -157,4 +160,75 @@ func TestBrowserCancellationStopsHostHistoryWithoutDisconnecting(t *testing.T) {
 	if _, err := c.Call(ctx, Object{"method": "network"}); err != nil {
 		t.Fatal("connection lost after cancellation", err)
 	}
+}
+
+func TestBrowserSingleChunkFastPathAndReassemblyBounds(t *testing.T) {
+	life, stop := context.WithCancel(context.Background())
+	defer stop()
+	crypto, err := secure.Session(strings.Repeat("ab", 32), "test", "client", "host", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{
+		ctx:     life,
+		cancel:  stop,
+		crypto:  crypto,
+		pending: map[string]*pendingCall{},
+		cache:   map[string]cached{},
+		chunks:  map[string]*assembly{},
+	}
+	defer c.Close()
+
+	for i := range maxAssemblies {
+		reqID := fmt.Sprintf("bulk-%d", i)
+		c.pending[reqID] = &pendingCall{ctx: life, method: "transcript", idle: transport.NewReadIdle(false), responses: transport.NewInbox[Object]()}
+		part, _ := (chunk{Request: reqID, ID: fmt.Sprintf("asm-%d", i), Index: 0, Total: 2, Encoding: qframe.Identity, RawSize: 8, Data: []byte("abcd")}).MarshalBinary()
+		sealed, err := crypto.Seal(c.aad("chunk", false), part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.receiveChunk(sealed); err != nil {
+			t.Fatalf("assembly %d failed: %v", i, err)
+		}
+	}
+	// Single-chunk response must still be delivered even when the multi-chunk table is full.
+	inbox := transport.NewInbox[Object]()
+	defer inbox.Close()
+	c.pending["ctrl"] = &pendingCall{ctx: life, method: "network", idle: transport.NewReadIdle(false), responses: inbox}
+	respBytes, _ := json.Marshal(Object{"id": "ctrl", "sequence": 1, "result": Object{"state": "ok"}})
+	part, _ := (chunk{Request: "ctrl", ID: "single-ctrl", Index: 0, Total: 1, Encoding: qframe.Identity, RawSize: len(respBytes), Data: respBytes}).MarshalBinary()
+	sealed, err := crypto.Seal(c.aad("chunk", false), part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.receiveChunk(sealed); err != nil {
+		t.Fatalf("single-chunk response rejected under full reassembly table: %v", err)
+	}
+	val, ok, err := inbox.Take()
+	if err != nil || !ok || val["id"] != "ctrl" {
+		t.Fatalf("single-chunk response missing: val=%v ok=%t err=%v", val, ok, err)
+	}
+
+	// Growth beyond maxChunkBytes must be rejected and evicted cleanly.
+	c.mu.Lock()
+	c.chunkBytes = maxChunkBytes - 2
+	c.mu.Unlock()
+	over, _ := (chunk{Request: "bulk-0", ID: "asm-0", Index: 1, Total: 2, Encoding: qframe.Identity, RawSize: 8, Data: []byte("efgh")}).MarshalBinary()
+	sealed, _ = crypto.Seal(c.aad("chunk", false), over)
+	if err := c.receiveChunk(sealed); err == nil {
+		t.Fatal("oversized reassembly was accepted")
+	}
+	c.mu.Lock()
+	_, exists := c.chunks["asm-0"]
+	bytesLeft := c.chunkBytes
+	c.mu.Unlock()
+	if exists || bytesLeft > maxChunkBytes {
+		t.Fatalf("oversized assembly leaked: exists=%t bytes=%d", exists, bytesLeft)
+	}
+	c.Close()
+	c.mu.Lock()
+	if len(c.chunks) != 0 || c.chunkBytes != 0 {
+		t.Fatalf("close retained chunks=%d bytes=%d", len(c.chunks), c.chunkBytes)
+	}
+	c.mu.Unlock()
 }

@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/nativepath"
+	"github.com/monkeyWie/qent/packet"
 )
 
 type admissionCandidate struct {
-	link  *nativepath.Link
+	link  *packet.Link
 	proof []byte
 	peer  string
 	err   error
@@ -22,7 +22,7 @@ func (e *Enrollment) prepare(ctx context.Context, network, op string, invite Inv
 	if invite.Peer == "" {
 		invite.Peer = ID()
 	}
-	link, err := nativepath.Dial(ctx, e.Endpoint, network)
+	link, err := packet.Dial(ctx, e.Endpoint, network)
 	if err != nil {
 		return admissionCandidate{err: fmt.Errorf("%s dial: %w", network, err)}
 	}
@@ -39,7 +39,7 @@ func (e *Enrollment) prepare(ctx context.Context, network, op string, invite Inv
 // Dial opens one admitted leg on the enrolled node. The node has one registration
 // per host and one acceptance per invitation, so only one prepared candidate at
 // a time may send the proof that commits either operation.
-func (e *Enrollment) Dial(ctx context.Context, op string, invite Invitation) (*nativepath.Link, string, error) {
+func (e *Enrollment) Dial(ctx context.Context, op string, invite Invitation) (*packet.Link, string, error) {
 	life, cancel := context.WithCancel(ctx)
 	ready := make(chan admissionCandidate)
 	// A losing dial (including OS name resolution) must not delay a usable leg.

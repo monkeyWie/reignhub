@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ func (s *State) terminalButton(cx *core.Scope) core.Node {
 			ok := supported.Get()
 			title := locales.For(cx).ToggleTerminal()
 			if cx.Env().Desktop() {
-				title += " (" + cx.KeyLabel("ctrl+`") + ")"
+				title += " (" + cx.KeyLabel(s.shortcutKey(keyTerminal)) + ")"
 			}
 			if !ok {
 				title = locales.For(cx).TerminalUnsupported()
@@ -113,7 +114,7 @@ func (s *State) terminalButton(cx *core.Scope) core.Node {
 }
 func (s *State) withTerminal(cx *core.Scope, chat core.Node) core.Node {
 	p := s.selectedTerminal()
-	cx.OnKeyWith("ctrl+`", core.KeyOptions{When: core.KeyAlways}, s.toggleTerminal)
+	s.bindShortcut(cx, keyTerminal, s.toggleTerminal)
 	visible := func() bool { s.read(); return p.visible }
 	available := core.NewSignal(cx, core.Untracked(cx, func() core.Points { return cx.Env().Window().Height }))
 	height := core.NewSignal(cx, p.height)
@@ -168,17 +169,13 @@ func (s *State) closeTerminal(p *terminalPanel, tab *terminalTab, reopen bool) {
 	call := s.tabTerminalCall(tab)
 	s.changed()
 	go func() {
-		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
 		params := model.Params{ID: id}
-		_, err := call(ctx, "terminal.close", params)
+		_, err := call(s.ctx, "terminal.close", params)
 		var response *control.ResponseError
-		unconfirmed := err != nil && (ctx.Err() != nil || transportError(err) || control.OutcomeUnknown(err) ||
+		unconfirmed := err != nil && (transportError(err) || control.OutcomeUnknown(err) ||
 			errors.Is(err, model.ErrCloseUnconfirmed) || errors.As(err, &response) && response.Code == "TERMINAL_CLOSE_UNCONFIRMED")
-		cancel()
 		if unconfirmed && s.ctx.Err() == nil {
-			status, stop := context.WithTimeout(s.ctx, 3*time.Second)
-			_, err = call(status, "terminal.closeStatus", params)
-			stop()
+			_, err = call(s.ctx, "terminal.closeStatus", params)
 		}
 		s.cx.Post(func() {
 			tab.closing = false
@@ -186,7 +183,7 @@ func (s *State) closeTerminal(p *terminalPanel, tab *terminalTab, reopen bool) {
 			case err != nil:
 				tab.closeError = err.Error()
 				if unconfirmed {
-					tab.closeError = locales.For(s.cx).TerminalCloseUnconfirmed()
+					tab.closeError = s.messages().TerminalCloseUnconfirmed()
 				}
 			case reopen:
 				s.forgetTerminalReceiver(tab)
@@ -452,6 +449,10 @@ func (s *State) terminalContent(cx *core.Scope, p *terminalPanel, tab *terminalT
 		}
 	})
 	live, problem, busy, exited, missing := r.live, r.problem, r.busy, r.exited, r.missing
+	// Leave the mounted grid and its selection intact for unrelated key changes.
+	keys := core.NewMemoFunc(cx, func() shortcutMap {
+		return shortcutMap{keyTerminal.id: s.shortcutKey(keyTerminal), keyMarkUp.id: s.shortcutKey(keyMarkUp), keyMarkDown.id: s.shortcutKey(keyMarkDown)}
+	}, maps.Equal[shortcutMap, shortcutMap])
 
 	retry := func() {
 		if exited.GetUntracked() || missing.GetUntracked() {
@@ -525,12 +526,12 @@ func (s *State) terminalContent(cx *core.Scope, p *terminalPanel, tab *terminalT
 			light, dark := terminal.LightTheme(), terminal.DarkTheme()
 			light.Background, light.Foreground = core.RGB(lightColors.page), core.RGB(lightColors.text)
 			dark.Background, dark.Foreground = core.RGB(darkColors.page), core.RGB(darkColors.text)
-			view := reservedTerminalView{View: terminal.View{Terminal: t, Ref: ref, OnOpenLink: func(link terminal.Link) bool {
+			view := reservedTerminalView{keys: keys.Get(), View: terminal.View{Terminal: t, Ref: ref, OnOpenLink: func(link terminal.Link) bool {
 				u, err := webpreview.Parse(link.URL)
 				if err != nil {
 					return false
 				}
-				s.openService(tab.route.target, u, "", locales.For(cx).Terminal())
+				s.openService(tab.route.target, u, "", portSourceTerminal)
 				return true
 			}, TestID: "conversation-terminal", Label: locales.For(cx).Terminal(), AutoFocus: true, RightClickAction: terminal.RightClickIgnore, Theme: light, DarkTheme: dark, Style: fill}, toggle: s.toggleTerminal}
 			noMarks := func() bool { return len(t.CommandMarks()) == 0 }
@@ -539,8 +540,8 @@ func (s *State) terminalContent(cx *core.Scope, p *terminalPanel, tab *terminalT
 				ui.MenuItem{Text: locales.For(cx).TerminalPaste(), Icon: lucide.ClipboardPaste, OnSelect: ref.Paste},
 				ui.MenuItem{Text: locales.For(cx).SelectAll(), OnSelect: ref.SelectAll},
 				ui.MenuSeparator{},
-				ui.MenuItem{TestID: "terminal-previous-command", Text: locales.For(cx).TerminalPreviousCommand(), Icon: lucide.ChevronUp, Disabled: noMarks, OnSelect: func() { ref.Perform(terminal.PreviousCommandMark, 0) }},
-				ui.MenuItem{TestID: "terminal-next-command", Text: locales.For(cx).TerminalNextCommand(), Icon: lucide.ChevronDown, Disabled: noMarks, OnSelect: func() { ref.Perform(terminal.NextCommandMark, 0) }},
+				ui.MenuItem{TestID: "terminal-previous-command", Text: locales.For(cx).TerminalPreviousCommand(), Shortcut: view.keys.key(keyMarkUp), Icon: lucide.ChevronUp, Disabled: noMarks, OnSelect: func() { ref.Perform(terminal.PreviousCommandMark, 0) }},
+				ui.MenuItem{TestID: "terminal-next-command", Text: locales.For(cx).TerminalNextCommand(), Shortcut: view.keys.key(keyMarkDown), Icon: lucide.ChevronDown, Disabled: noMarks, OnSelect: func() { ref.Perform(terminal.NextCommandMark, 0) }},
 			}}
 		}),
 	}}
@@ -567,13 +568,14 @@ func retryTerminalConnection(err error) bool {
 // Pass only application shortcuts through the terminal's native key encoder.
 type reservedTerminalView struct {
 	terminal.View
+	keys   shortcutMap
 	toggle func()
 }
 
 func (v reservedTerminalView) Render(cx *core.Scope) core.Node {
 	view := v.View
-	view.Keybinds = append(view.Keybinds, terminal.Keybind{Key: "mod+shift+up", Action: terminal.PreviousCommandMark}, terminal.Keybind{Key: "mod+shift+down", Action: terminal.NextCommandMark})
-	view.PassKeys = []string{"ctrl+`"}
+	view.Keybinds = append(view.Keybinds, terminal.Keybind{Key: v.keys.key(keyMarkUp), Action: terminal.PreviousCommandMark}, terminal.Keybind{Key: v.keys.key(keyMarkDown), Action: terminal.NextCommandMark})
+	view.PassKeys = []string{v.keys.key(keyTerminal)}
 	if cx.Env().Desktop() && cx.Env().AppleKeys() {
 		view.PassKeys = append(view.PassKeys, "alt+left", "alt+right")
 	}
@@ -597,7 +599,7 @@ func (v reservedTerminalView) Render(cx *core.Scope) core.Node {
 	// the shell input in its live key mode, including after a new IME session.
 	focus := &core.Ref{}
 	opts := core.KeyOptions{When: core.KeyAlways, FocusWithin: focus}
-	cx.OnKeyWith("ctrl+`", opts, v.toggle)
+	cx.OnKeyWith(v.keys.key(keyTerminal), opts, v.toggle)
 	if cx.Env().AppleKeys() {
 		// Match Terminal.app's word motion without changing other Option text.
 		opts.Repeat = true

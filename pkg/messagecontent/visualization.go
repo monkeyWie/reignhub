@@ -50,3 +50,25 @@ func Visualizations(source string) []Visualization {
 	}
 	return out
 }
+
+// AssistantPreview replaces interactive embeds with their readable labels for
+// destinations that cannot render a WebView, including the clipboard.
+func AssistantPreview(markdown string) string {
+	refs := Visualizations(markdown)
+	if len(refs) == 0 {
+		return markdown
+	}
+	var out strings.Builder
+	pos := 0
+	for _, ref := range refs {
+		out.WriteString(markdown[pos:ref.Start])
+		title := strings.TrimSpace(ref.Title)
+		if title == "" {
+			title = basename(ref.Path)
+		}
+		out.WriteString(title)
+		pos = ref.End
+	}
+	out.WriteString(markdown[pos:])
+	return out.String()
+}

@@ -1,6 +1,7 @@
 package hubui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
@@ -14,8 +15,7 @@ func (s *State) workspaceKeys(cx *core.Scope) {
 	if !cx.Env().Desktop() && !isWeb() {
 		return
 	}
-	opts := core.KeyOptions{When: core.KeyAlways}
-	cx.OnKeyWith("mod+k", opts, func() {
+	s.bindShortcut(cx, keyCommands, func() {
 		switch s.dialog.GetUntracked() {
 		case "":
 			s.dialog.Set("commands")
@@ -23,12 +23,22 @@ func (s *State) workspaceKeys(cx *core.Scope) {
 			s.dialog.Set("")
 		}
 	})
+	s.bindShortcut(cx, keySearch, func() {
+		if s.dialog.GetUntracked() == "" {
+			s.searchDirectory("")
+		}
+	})
+	s.bindShortcut(cx, keyNew, func() {
+		if s.dialog.GetUntracked() == "" {
+			s.openSessionCreation(nil)
+		}
+	})
 	for _, dir := range []int{-1, 1} {
-		cx.OnKeyWith(choose(dir < 0, "mod+alt+up", "mod+alt+down"), opts, func() {
+		s.bindShortcut(cx, choose(dir < 0, keyPrevious, keyNext), func() {
 			if s.dialog.GetUntracked() != "" {
 				return
 			}
-			r := s.directoryRows()
+			r := s.catalogueRows()
 			var list []Object
 			index := -1
 			for _, rows := range [][]directoryRow{r.browse, r.working} {
@@ -69,14 +79,19 @@ func (s *State) commandPalette(cx *core.Scope, d ui.Dialog, close func()) core.N
 		s.read()
 		var results []action
 		for _, cmd := range []action{
-			{base.CommandItem{ID: "new", Label: l.NewSession(), Icon: lucide.SquarePen()}, func() { s.openSessionCreation(nil) }},
+			{base.CommandItem{ID: "new", Label: l.NewSession(), Shortcut: s.shortcutKey(keyNew), Icon: lucide.SquarePen()}, func() { s.openSessionCreation(nil) }},
 			{base.CommandItem{ID: "devices", Label: l.RemoteAccess(), Icon: lucide.MonitorSmartphone()}, func() { s.dialog.Set("devices") }},
 			{base.CommandItem{ID: "settings", Label: l.CommandSettings(), Icon: lucide.Settings()}, func() { s.openSettings("general") }},
-			{base.CommandItem{ID: "compact", Label: l.CompactSessions(), Icon: lucide.List()}, func() { s.compactSessions = !s.compactSessions; s.saveSidebarPreferences() }},
+			{base.CommandItem{ID: "shortcuts", Label: l.ShortcutSettings(), Icon: lucide.Keyboard()}, func() { s.openSettings("shortcuts") }},
 		} {
 			if strings.Contains(strings.ToLower(cmd.Label), q) {
 				results = append(results, cmd)
 			}
+		}
+		text := strings.TrimSpace(query.Get())
+		search := action{base.CommandItem{ID: "search", Label: l.SearchMyMessages(), Description: text, Icon: lucide.Search(), Shortcut: s.shortcutKey(keySearch)}, func() { s.searchDirectory(text) }}
+		if text == "" {
+			results = append(results, search)
 		}
 		for _, ss := range s.matchCatalogue(sessionFilters{}, q) {
 			title := str(ss, "title")
@@ -85,16 +100,20 @@ func (s *State) commandPalette(cx *core.Scope, d ui.Dialog, close func()) core.N
 			}
 			detail := projectDirectory(ss).Title + " · " + s.environmentName(str(ss, "deviceId"))
 			results = append(results, action{base.CommandItem{ID: "session-" + sessionIdentity(ss), Label: title, Description: detail, Icon: lucide.MessageSquare()}, func() { s.selectSession(ss) }})
-			if len(results) >= 100 {
+			if len(results) >= 100-choose(text != "", 1, 0) {
 				break
 			}
+		}
+		if text != "" {
+			// Keep Enter on the first matching command or title. Offer the same
+			// query in message search without making users retype it.
+			results = slices.Insert(results, min(1, len(results)), search)
 		}
 		return results
 	}, nil)
 	command := ui.Command{
 		TestID: "command-palette", Label: d.Label, AutoFocus: true, NoFilter: true, Style: fill,
 		PlaceholderFunc: l.CommandSearch, SearchLabelFunc: l.CommandSearch,
-		Empty:         emptySearchResults(cx, "command-empty", l.NoSessionSearchResults()),
 		OnQueryChange: query.Set, OnCancel: close,
 		Items: func() []base.CommandItem {
 			rows := actions.Get()

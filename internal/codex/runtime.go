@@ -2,12 +2,14 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"sync/atomic"
 	"time"
 
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 	"github.com/monkeyWie/reignhub/internal/system"
 )
@@ -90,6 +92,7 @@ func (p *Provider) connectAppServer(ctx context.Context) error {
 	b.owned = map[string]*ownedThread{}
 	b.mu.Unlock()
 	p.mu.Lock()
+	p.usageCache.Invalidate()
 	p.client, p.endpoint, p.loaded = c, endpoint, loaded
 	p.notifyReadyWaitersLocked()
 	p.created = map[string]*rpc.Client{}
@@ -153,7 +156,20 @@ func (*serverWriteOutcome) OutcomeUnknown() bool { return true }
 
 func serverWriteError(method string, err error) error {
 	var rejection *rpc.Error
-	if err == nil || errors.As(err, &rejection) {
+	if err == nil {
+		return nil
+	}
+	if errors.As(err, &rejection) {
+		var details turnError
+		if (method == "turn/start" || method == "turn/steer") && json.Unmarshal(rejection.Data, &details) == nil {
+			if details.Message == "" {
+				details.Message = rejection.Message
+			}
+			code := details.failureCode()
+			if safe := provider.FailureMessage(code); safe != "" {
+				return &provider.Failure{Code: code, Cause: errors.New(safe)}
+			}
+		}
 		return err
 	}
 	return &serverWriteOutcome{fmt.Errorf("%s 的结果待确认，请检查 Codex 中的执行状态: %w", method, err)}

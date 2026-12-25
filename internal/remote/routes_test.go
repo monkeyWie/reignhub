@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/qent/packet"
 	"github.com/monkeyWie/reignhub/internal/control"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
 )
@@ -46,9 +46,9 @@ func TestFirstUsableRouteDrainsPendingWriteOnUpgrade(t *testing.T) {
 	opts := Options{DisableTCP: true, DisableWebRTC: true, DisableQUIC: true}
 	go RunHostObserved(ctx, p, opts, d, status)
 	waitFor(t, func() bool { return status.Snapshot().State == "connected" })
-	key := nativepath.Key([]byte("isolated"), "host")
+	key := packet.Key([]byte("isolated"), "host")
 	hold := make(chan struct{})
-	listener, err := nativepath.Listen(ctx, "127.0.0.1:0", key, func(life context.Context, l *nativepath.Link) {
+	listener, err := packet.Listen(ctx, "127.0.0.1:0", key, func(life context.Context, l *packet.Link) {
 		select {
 		case <-hold:
 		case <-life.Done():
@@ -63,7 +63,7 @@ func TestFirstUsableRouteDrainsPendingWriteOnUpgrade(t *testing.T) {
 	}
 	defer listener.Close()
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	direct := []nativepath.Endpoint{{Address: net.JoinHostPort("127.0.0.1", port), Pin: nativepath.Pin(key)}}
+	direct := []packet.Endpoint{{Address: net.JoinHostPort("127.0.0.1", port), Pin: packet.Pin(key)}}
 	c, err := ConnectRoutes(ctx, p, opts, device, relay.Routes{Grant: "fixture-without-service-signer"}, direct)
 	if err != nil {
 		t.Fatal(err)

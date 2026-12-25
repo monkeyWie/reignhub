@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/base"
@@ -94,12 +95,32 @@ func (s *State) directory(cx *core.Scope) core.Node {
 		}
 	}
 
+	s.searchDirectory = func(query string) {
+		if s.narrowLayout() {
+			s.openMobileSidebar()
+		} else {
+			s.sidebarHidden.Set(false)
+		}
+		if query != "" {
+			changeSearch(query)
+		}
+		// The command palette must release modal focus before the field can take it.
+		s.cx.Post(func() {
+			search.Measure(func(_, _ core.Bounds, mounted bool) {
+				if mounted && s.dialog.GetUntracked() == "" {
+					search.Focus()
+					search.SetSelection(0, len(utf16.Encode([]rune(s.sessionSearch))))
+				}
+			})
+		})
+	}
+
 	return core.Func(func(cx *core.Scope) core.Node {
 		useSidebarTheme(cx)
 		return core.View{TestID: "session-sidebar", Style: fill, StyleFunc: func() core.Style { c := palette(cx); return core.Style{Background: c.sidebar, Color: c.foreground} }, Children: []core.Node{
 			s.sidebarHeading(cx),
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: sidebarActionGap, Padding: core.Edges{Left: sessionRowInset, Right: sidebarActionInset, Top: 4, Bottom: 4}}, Children: []core.Node{
-				searchField{iconInset: sessionRowContentInset, editorInput: editorInput{
+				searchField{iconInset: sessionRowContentInset, busy: func() bool { s.read(); return s.promptSearch.loading }, busyLabel: locales.For(cx).PromptSearching(), editorInput: editorInput{
 					TestID: "session-search", Label: locales.For(cx).SearchSessions(), Ref: search,
 					Value: func() string { s.read(); return s.sessionSearch }, OnChange: changeSearch,
 				}},
@@ -113,14 +134,17 @@ func (s *State) directory(cx *core.Scope) core.Node {
 						return emptySearchResults(cx, result.emptyID, result.emptyMessage)
 					})
 				}, Else: func(cx *core.Scope) core.Node {
-					return core.Show{When: func() bool { r := rows.Get(); return len(r.browse) == 0 && len(r.working) == 0 }, Then: s.emptyCatalogue, Else: func(cx *core.Scope) core.Node {
+					return core.Show{When: func() bool {
+						r := rows.Get()
+						return len(r.browse) == 0 && len(r.working) == 0 && !s.promptSearch.loading
+					}, Then: s.emptyCatalogue, Else: func(cx *core.Scope) core.Node {
 						return s.directoryList(cx, "session-list", browse, func() []directoryRow { return rows.Get().browse })
 					}}
 				}},
 				s.workingSection(cx, working, func() []directoryRow { return rows.Get().working }),
 			}},
 			core.View{TestID: "sidebar-footer", Style: core.Style{Padding: core.Symmetric(8, 12)}, Children: []core.Node{row(
-				s.sidebarMenu(cx), spacer(),
+				s.sidebarMenu(cx), spacer(), s.usageButton(cx),
 				sidebarIconButton(cx, "remote-devices", locales.For(cx).RemoteAccess(), lucide.MonitorSmartphone, func() { s.dialog.Set("devices") }),
 			)}},
 		}}
@@ -213,8 +237,8 @@ func (s *State) directoryList(cx *core.Scope, id string, viewport *directoryView
 			key.Get()
 			data := core.Untracked(cx, item)
 			var row core.Node
-			if data.Section == "prompt" {
-				row = s.promptRow(cx, item, brake)
+			if data.Section == "prompt" && data.Prompt == nil {
+				row = s.promptStatusRow(cx, item, brake)
 			} else if data.Header {
 				row = s.treeHeader(cx, item, brake)
 			} else {
@@ -224,9 +248,7 @@ func (s *State) directoryList(cx *core.Scope, id string, viewport *directoryView
 			cells[data.ID] = cell.Ref
 			cx.Cleanup(func() { delete(cells, data.ID) })
 			if data.Section == "working" {
-				cell.StyleFunc = func() core.Style {
-					return core.Style{Height: core.Pt(s.workingHeight()), JustifyContent: core.JustifyCenter}
-				}
+				cell.Style = core.Style{Height: core.Pt(workingRowHeight), JustifyContent: core.JustifyCenter}
 			} else {
 				cell.StyleFunc = func() core.Style {
 					return core.Style{Padding: core.Edges{Top: choose(item().AfterPins, core.Points(8), 0)}}
@@ -243,9 +265,16 @@ func (s *State) directoryList(cx *core.Scope, id string, viewport *directoryView
 const workingPreviewCount = 1
 const workingRowHeight core.Points = 80
 
-func (s *State) workingHeight() core.Points {
-	s.read()
-	return choose(s.compactSessions, core.Points(64), workingRowHeight)
+func sidebarDisclosure(cx *core.Scope, id string, expanded, failed func() bool) core.Icon {
+	return core.Icon{TestID: id, SVGFunc: func() *core.SVG {
+		if failed != nil && failed() {
+			return lucide.RotateCw()
+		}
+		if expanded() {
+			return lucide.ChevronRight()
+		}
+		return lucide.ChevronDown()
+	}, Style: core.Style{Width: core.Pt(12), Height: core.Pt(12)}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }}
 }
 
 func (s *State) workingSection(cx *core.Scope, ref *directoryViewport, rows func() []directoryRow) core.Node {
@@ -270,15 +299,10 @@ func (s *State) workingSection(cx *core.Scope, ref *directoryViewport, rows func
 				return st
 			},
 			Children: []core.Node{label(cx, title, 13, true), spacer(), dynamicText(cx, func() string { return fmt.Sprint(count.Get()) }, 12, true),
-				core.Icon{TestID: "working-disclosure", SVGFunc: func() *core.SVG {
-					if s.workingExpanded.Get() {
-						return lucide.ChevronRight()
-					}
-					return lucide.ChevronDown()
-				}, Style: core.Style{Width: core.Pt(12), Height: core.Pt(12)}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }},
+				sidebarDisclosure(cx, "working-disclosure", s.workingExpanded.Get, nil),
 			}}
 		return core.View{TestID: "working-section", Style: core.Style{MaxHeight: core.Pct(100), MinHeight: core.Pt(0), FlexShrink: core.Shrink(0), Overflow: core.Hidden}, StyleFunc: func() core.Style {
-			return core.Style{Height: core.Pt(headingHeight + core.Points(len(visible()))*s.workingHeight())}
+			return core.Style{Height: core.Pt(headingHeight + core.Points(len(visible()))*workingRowHeight)}
 		}, Children: []core.Node{header, s.directoryList(cx, "working-list", ref, visible)}}
 	}}
 }
@@ -300,12 +324,16 @@ func (s *State) treeHeader(cx *core.Scope, item func() directoryRow, brake *list
 			return unreadDot(cx, data.ID, locales.For(cx).SessionCompletedUnread())
 		}}
 	}
-	menuOpen, tipOpen := core.NewSignal(cx, false), core.NewSignal(cx, false)
+	menuOpen := core.NewSignal(cx, false)
+	closeTip := func() {}
 	actionsHover := core.NewSignal(cx, false)
 	trigger := core.View{TestID: data.ID, Role: core.RoleButton,
 		Expanded:  func() bool { s.read(); return !s.collapsed[key] },
 		LabelFunc: func() string { return headerLabel() + " · " + locales.For(cx).FilterMatches(fmt.Sprint(item().Count)) },
 		OnPress: func(core.PressEvent) {
+			if menuOpen.GetUntracked() {
+				return
+			}
 			brake.action(func() { s.collapsed[key] = !s.collapsed[key]; s.saveSidebarPreferences() })()
 		},
 		Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), Gap: 7, Padding: core.Edges{Top: 7, Bottom: 7, Left: sessionRowContentInset, Right: 36}, MinHeight: core.Pt(34), MinWidth: core.Pt(0), CornerRadius: 7},
@@ -339,12 +367,14 @@ func (s *State) treeHeader(cx *core.Scope, item func() directoryRow, brake *list
 	var menu []core.Node
 	if cx.Env().Desktop() {
 		tip := detailsHoverCard(cx, trigger, s.groupInfo(cx, item))
+		isOpen, change := tip.Open, tip.OnOpenChange
+		closeTip = func() { change(false, base.ReasonHover) }
 		tip.Open = func() bool {
 			s.read()
-			return tipOpen.Get() && !menuOpen.Get() && !actionsHover.Get() && s.pinDrag == nil
+			return isOpen() && !menuOpen.Get() && !actionsHover.Get() && s.pinDrag == nil
 		}
-		tip.OnOpenChange = func(open bool, _ base.Reason) {
-			tipOpen.Set(open && !menuOpen.GetUntracked() && !actionsHover.GetUntracked())
+		tip.OnOpenChange = func(open bool, reason base.Reason) {
+			change(open && !menuOpen.GetUntracked() && !actionsHover.GetUntracked(), reason)
 		}
 		header = core.View{Style: fill, Children: []core.Node{tip}}
 	}
@@ -355,10 +385,10 @@ func (s *State) treeHeader(cx *core.Scope, item func() directoryRow, brake *list
 	if data.Kind == "project" {
 		children := []core.Node{header, status}
 		create := func() { project := item(); s.openSessionCreation(&project) }
-		menu = append(menu, ui.MenuItem{TestID: "project-create-action", Text: locales.For(cx).NewSession(), Icon: lucide.SquarePen, OnSelect: create})
+		menu = append(menu, contextMenuItem{TestID: "project-create-action", Text: locales.For(cx).NewSession(), Icon: lucide.SquarePen, OnSelect: create})
 		children = append(children, core.Show{When: func() bool { return cx.Env().Desktop() }, Then: func(cx *core.Scope) core.Node {
 			return core.View{TestID: "actions-" + data.ID, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Bottom: core.Pt(0), Right: core.Pt(sidebarRowActionRight), JustifyContent: core.JustifyCenter},
-				OnMouseEnter: func(core.MouseEvent) { actionsHover.Set(true); tipOpen.Set(false) }, OnMouseLeave: func(core.MouseEvent) { actionsHover.Set(false) },
+				OnMouseEnter: func(core.MouseEvent) { actionsHover.Set(true); closeTip() }, OnMouseLeave: func(core.MouseEvent) { actionsHover.Set(false) },
 				StyleFunc: func() core.Style { return contextualAffordance(cx, "directory-group", false) },
 				Children:  []core.Node{contextualIconButton(cx, "create-"+data.ID, locales.For(cx).NewSession(), lucide.SquarePen, create)}}
 		}})
@@ -369,12 +399,7 @@ func (s *State) treeHeader(cx *core.Scope, item func() directoryRow, brake *list
 		row = core.View{Style: core.Style{Direction: core.Row, MinWidth: core.Pt(0)}, Children: []core.Node{header, status}}
 	}
 	return core.View{Style: core.Style{Padding: core.Edges{Top: 2, Left: sessionRowInset + core.Points(data.Depth*14), Right: sessionRowInset}}, Children: []core.Node{
-		ui.ContextMenu{TestID: "menu-" + data.ID, Open: menuOpen.Get, OnOpenChange: func(open bool, _ base.Reason) {
-			menuOpen.Set(open)
-			if open {
-				tipOpen.Set(false)
-			}
-		}, Trigger: row, Children: menu},
+		contextMenu{TestID: "menu-" + data.ID, Open: menuOpen, OnOpen: closeTip, Trigger: row, Children: menu},
 	}}
 
 }
@@ -389,11 +414,21 @@ func (s *State) deviceAgentLine(cx *core.Scope, id, target, agent string, captio
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, MinWidth: core.Pt(0)}, Children: children}
 }
 
+func projectCardHeading(cx *core.Scope, id string, projectName func() string, margins func() core.Style) core.Node {
+	return core.View{TestID: "project-" + id, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5}, StyleFunc: margins, Children: []core.Node{
+		core.Icon{SVG: lucide.FolderClosed(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }},
+		singleLine(cx, projectName, 11, true),
+	}}
+}
+
 func (s *State) sessionRow(cx *core.Scope, item func() directoryRow, brake *listTouchBrake) core.Node {
 	// Construction reads must not subscribe the keyed row boundary to metadata.
 	data := core.Untracked(cx, item)
 	ss := data.Session
 	id := sessionRowID(data.Section, ss)
+	if data.Prompt != nil {
+		id = data.ID
+	}
 	ref := &core.Ref{}
 	var pan func(core.PanEvent)
 	if data.Section == "pinned" {
@@ -401,12 +436,15 @@ func (s *State) sessionRow(cx *core.Scope, item func() directoryRow, brake *list
 	}
 	pin := core.NewMemo(cx, func() bool { s.read(); return s.pinned[sessionIdentity(item().Session)] != 0 })
 	selected := func() bool {
+		if data.Prompt != nil {
+			return false
+		}
 		s.read()
 		return s.target == str(item().Session, "deviceId") && str(s.selected, "providerId") == str(item().Session, "providerId") && str(s.selected, "id") == str(item().Session, "id")
 	}
 	menuOpen := core.NewSignal(cx, false)
 	actionsHover := core.NewSignal(cx, false)
-	tipOpen := core.NewSignal(cx, false)
+	closeTip := func() {}
 	target := str(ss, "deviceId")
 	deviceLabel := func() string {
 		s.read()
@@ -423,6 +461,17 @@ func (s *State) sessionRow(cx *core.Scope, item func() directoryRow, brake *list
 	showProject := func() bool { return item().Depth == 0 }
 	trailingSpace := func() core.Style {
 		st := core.Style{Margin: core.Edges{Right: 7}}
+		if h := item().Prompt; h != nil && h.Matches > 1 {
+			st.Margin.Right = 62
+			if status.Get() != "" {
+				st.Margin.Right += 22
+			}
+			if cx.Env().Desktop() {
+				hover := &core.Style{Margin: core.Edges{Right: 126}}
+				st.GroupStyle = &core.GroupStyle{Name: "session-row", Hover: hover, FocusWithin: hover}
+			}
+			return st
+		}
 		if status.Get() != "" {
 			st.Margin.Right = statusRight + 20
 		}
@@ -448,20 +497,50 @@ func (s *State) sessionRow(cx *core.Scope, item func() directoryRow, brake *list
 	}}
 	projectName := func() string { return projectDirectory(item().Session).Title }
 	projectLine := core.Show{When: showProject, Then: func(cx *core.Scope) core.Node {
-		return core.View{TestID: "project-" + id, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5}, StyleFunc: trailingSpace, Children: []core.Node{
-			core.Icon{SVG: lucide.FolderClosed(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }},
-			singleLine(cx, projectName, 11, true),
-		}}
+		return projectCardHeading(cx, id, projectName, trailingSpace)
 	}}
 	agent := core.NewMemo(cx, func() string { s.read(); return s.sessionAgent(item().Session) })
 	metadata := core.Dynamic(func(cx *core.Scope) core.Node {
-		theme := *cx.Theme()
-		theme.Light.Text = theme.Light.TextMuted
-		theme.Dark.Text = theme.Dark.TextMuted
-		cx.SetTheme(&theme)
+		deriveTheme(cx, func(theme *core.Theme) {
+			theme.Light.Text = theme.Light.TextMuted
+			theme.Dark.Text = theme.Dark.TextMuted
+		})
 		m := s.deviceAgentLine(cx, id, target, agent.Get(), singleLine(cx, deviceLabel, 11, true))
 		m.Style.Padding.Right = sessionAgentInset(cx)
 		return m
+	})
+	multi := func() bool { h := item().Prompt; return h != nil && h.Matches > 1 }
+	if data.Kind == "prompt-detail" {
+		return core.View{TestID: id, Role: core.RoleButton, LabelFunc: func() string {
+			if h := item().Prompt; h != nil {
+				return h.Preview
+			}
+			return ""
+		}, OnPress: func(core.PressEvent) { brake.action(func() { s.choosePrompt(item()) })() }, Style: core.Style{Padding: core.Edges{Left: sessionRowInset + sessionRowContentInset, Right: sessionRowInset, Top: 6, Bottom: 6}, Gap: 6, JustifyContent: core.JustifyCenter, MinHeight: core.Pt(choose(ui.Touch(cx), core.Points(44), 32))}, StyleFunc: func() core.Style { return core.Style{FocusVisible: pressStyle(cx).FocusVisible} }, Children: []core.Node{
+			s.promptPreview(cx, id, item, nil), core.Show{When: func() bool { return item().Count == 1 }, Then: func(cx *core.Scope) core.Node { return metadata }},
+		}}
+	}
+	lines := []core.Node{projectLine, titleLine}
+	if data.Prompt != nil {
+		lines = append(lines, s.promptPreview(cx, id, item, actionsHover.Set), core.Show{When: func() bool { return item().Count == 1 }, Then: func(cx *core.Scope) core.Node { return metadata }})
+	} else {
+		lines = append(lines, metadata)
+	}
+	open := brake.action(func() {
+		// ContextMenu observes a hold without consuming the row's release.
+		// Selecting the session here would dismiss the drawer and its menu.
+		if menuOpen.GetUntracked() {
+			return
+		}
+		row := item()
+		if row.Session == nil {
+			return
+		}
+		if row.Prompt != nil {
+			s.choosePrompt(row)
+		} else {
+			s.selectSession(row.Session)
+		}
 	})
 	body := core.View{TestID: id, Ref: ref, OnPan: pan, PanActivation: core.PanActivation{ActiveOffsetY: 7, FailOffsetX: 50}, Role: core.RoleButton, LabelFunc: func() string {
 		v := item()
@@ -472,14 +551,15 @@ func (s *State) sessionRow(cx *core.Scope, item func() directoryRow, brake *list
 		if pin.Get() {
 			name += " · " + locales.For(cx).PinnedSessions()
 		}
+		if v.Prompt != nil {
+			name += " · " + v.Prompt.Preview
+		}
 		return name + " · " + deviceLabel() + " · " + s.providerName(target, s.sessionAgent(v.Session)) + " · " + status.Get()
-	}, OnPress: func(core.PressEvent) { brake.action(func() { s.selectSession(item().Session) })() }, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Padding: core.Edges{Top: 9, Bottom: 9, Left: sessionRowContentInset}, Gap: 5, CornerRadius: 9}, StyleFunc: func() core.Style {
+	}, OnPress: func(core.PressEvent) { open() }, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Padding: core.Edges{Top: 9, Bottom: 9, Left: sessionRowContentInset}, Gap: 5, CornerRadius: 9}, StyleFunc: func() core.Style {
 		st := pressStyle(cx)
-		s.read()
-		if s.compactSessions {
-			st.Padding = core.Edges{Top: 4, Bottom: 4, Left: sessionRowContentInset}
-			st.Gap = 2
-			st.MinHeight = core.Pt(44)
+		if data.Prompt != nil {
+			st.Hover = nil
+			st.Active = nil
 		}
 		if data.Section == "pinned" && cx.Env().Desktop() {
 			s.read()
@@ -488,63 +568,58 @@ func (s *State) sessionRow(cx *core.Scope, item func() directoryRow, brake *list
 			}
 		}
 		return st
-	}, Children: []core.Node{projectLine, titleLine, metadata}}
+	}, Children: lines}
 	var content core.Node = body
 	if cx.Env().Desktop() {
 		tip := detailsHoverCard(cx, body, s.sessionInfo(cx, item))
+		isOpen, change := tip.Open, tip.OnOpenChange
+		closeTip = func() { change(false, base.ReasonHover) }
 		tip.Open = func() bool {
 			s.read()
-			return tipOpen.Get() && !menuOpen.Get() && !actionsHover.Get() && s.pinDrag == nil
+			return isOpen() && !menuOpen.Get() && !actionsHover.Get() && s.pinDrag == nil
 		}
-		tip.OnOpenChange = func(open bool, _ base.Reason) { tipOpen.Set(open && !menuOpen.GetUntracked()) }
+		tip.OnOpenChange = func(open bool, reason base.Reason) { change(open && !menuOpen.GetUntracked(), reason) }
 		content = core.View{Style: fill, Children: []core.Node{tip}}
 	}
-	menu := base.ContextMenu{TestID: "menu-" + id, Margin: 8, Offset: 2, PopupStyleFunc: func() core.Style { return sessionMenuSurface(cx) }, Open: menuOpen.Get, OnOpenChange: func(open bool, _ base.Reason) {
-		menuOpen.Set(open)
-		if open {
-			tipOpen.Set(false)
-		}
-	}, Children: s.sessionMenuItems(cx, item, pin), Trigger: core.View{Style: core.Style{Group: "session-row", Direction: core.Row, AlignItems: core.AlignCenter, Margin: core.Symmetric(2, sessionRowInset), CornerRadius: 9, MinWidth: core.Pt(0)}, StyleFunc: func() core.Style {
-		st := core.Style{Padding: core.Edges{Left: core.Points(item().Depth * 14)}, Hover: &core.Style{Background: palette(cx).muted}, FocusWithin: &core.Style{Background: palette(cx).muted}}
-		if selected() {
-			st.Background = palette(cx).selected
-		}
-		return st
-	}, Children: []core.Node{
-		content,
-		s.pinnedDropMarker(cx, sessionIdentity(ss)),
-		core.Show{When: func() bool { return cx.Env().Desktop() }, Then: func(cx *core.Scope) core.Node {
-			return core.View{TestID: "actions-" + id, Style: core.Style{Position: core.Absolute, Top: core.Pt(4), Right: core.Pt(sidebarRowActionRight), Direction: core.Row, AlignItems: core.AlignCenter, CornerRadius: 7},
-				OnMouseEnter: func(core.MouseEvent) { actionsHover.Set(true) }, OnMouseLeave: func(core.MouseEvent) { actionsHover.Set(false) },
-				StyleFunc: func() core.Style {
-					return contextualAffordance(cx, "session-row", false)
-				},
-				Children: []core.Node{
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						pinned := pin.Get()
-						return contextualIconButton(cx, "pin-"+id, choose(pinned, locales.For(cx).UnpinSession(), locales.For(cx).PinSession()), choose(pinned, lucide.PinOff, lucide.Pin), func() { s.togglePinned(item().Session) })
-					}),
-					contextualIconButton(cx, "remove-"+id, locales.For(cx).RemoveSession(), lucide.Archive, func() { s.requestSessionRemoval(item().Session) }),
-				}}
-		}},
-		s.sessionStatusIndicator(cx, id, item, status.Get, statusRight),
-	}}}
-	if !ui.Touch(cx) {
-		return menu
-	}
-	l := locales.For(cx)
-	return ui.SwipeActions{
-		TestID: "swipe-" + id, Group: &s.sessionSwipes, Child: menu,
-		NoContextMenu: true, FullSwipeDisabled: true, Disabled: menuOpen.Get,
-		ResetKey:         func() any { return sessionIdentity(item().Session) },
-		LabelFunc:        func() string { return str(item().Session, "title") },
-		ContentStyleFunc: func() core.Style { return core.Style{Background: palette(cx).sidebar} },
-		LeadingFunc: func() []ui.SwipeAction {
-			pinned := pin.Get()
-			return []ui.SwipeAction{{Name: "pin", Label: choose(pinned, l.MenuUnpin(), l.MenuPin()), Icon: choose(pinned, lucide.PinOff, lucide.Pin), Variant: ui.SwipeActionAccent, OnPress: func() { s.togglePinned(item().Session) }}}
-		},
-		Trailing: []ui.SwipeAction{{Name: "remove", Label: l.MenuRemove(), Icon: lucide.Archive, Variant: ui.SwipeActionDanger, OnPress: func() { s.requestSessionRemoval(item().Session) }}},
-	}
+	menu := contextMenu{TestID: "menu-" + id, Open: menuOpen, OnOpen: closeTip,
+		Children: s.sessionMenuItems(cx, item, pin), Trigger: core.View{Style: core.Style{Group: "session-row", Direction: core.Row, AlignItems: core.AlignCenter, Margin: core.Symmetric(2, sessionRowInset), CornerRadius: 9, MinWidth: core.Pt(0)}, StyleFunc: func() core.Style {
+			st := core.Style{Padding: core.Edges{Left: core.Points(item().Depth * 14)}, Hover: &core.Style{Background: palette(cx).muted}, FocusWithin: &core.Style{Background: palette(cx).muted}}
+			if data.Prompt != nil {
+				st.Hover = nil
+				st.FocusWithin = nil
+				return st
+			}
+			if selected() {
+				st.Background = palette(cx).selected
+			}
+			return st
+		}, Children: []core.Node{
+			content,
+			s.pinnedDropMarker(cx, sessionIdentity(ss)),
+			core.Show{When: func() bool { return cx.Env().Desktop() }, Then: func(cx *core.Scope) core.Node {
+				return core.View{TestID: "actions-" + id, Style: core.Style{Position: core.Absolute, Top: core.Pt(4), Right: core.Pt(sidebarRowActionRight), Direction: core.Row, AlignItems: core.AlignCenter, CornerRadius: 7},
+					OnMouseEnter: func(core.MouseEvent) { actionsHover.Set(true) }, OnMouseLeave: func(core.MouseEvent) { actionsHover.Set(false) },
+					StyleFunc: func() core.Style {
+						st := contextualAffordance(cx, "session-row", false)
+						if multi() {
+							st.Right = core.Pt(sidebarRowActionRight + 52)
+						}
+						return st
+					},
+					Children: []core.Node{
+						core.Dynamic(func(cx *core.Scope) core.Node {
+							pinned := pin.Get()
+							return contextualIconButton(cx, "pin-"+id, choose(pinned, locales.For(cx).UnpinSession(), locales.For(cx).PinSession()), choose(pinned, lucide.PinOff, lucide.Pin), func() { s.togglePinned(item().Session) })
+						}),
+						contextualIconButton(cx, "remove-"+id, locales.For(cx).RemoveSession(), lucide.Archive, func() { s.requestSessionRemoval(item().Session) }),
+					}}
+			}},
+			core.Show{When: multi, Then: func(cx *core.Scope) core.Node { return s.promptDisclosure(cx, id, item, brake) }},
+			core.Show{When: multi, Then: func(cx *core.Scope) core.Node {
+				return s.sessionStatusIndicator(cx, id, item, status.Get, statusRight+52)
+			}, Else: func(cx *core.Scope) core.Node { return s.sessionStatusIndicator(cx, id, item, status.Get, statusRight) }},
+		}}}
+	return menu
 }
 
 func sessionRowID(section string, session Object) string {

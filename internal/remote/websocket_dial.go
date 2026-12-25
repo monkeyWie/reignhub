@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/relay"
 )
@@ -38,7 +39,7 @@ func dialWebSocketBudget(ctx context.Context, endpoint, token, stage string, bud
 			return nil, response, err
 		}
 		u, _ := url.Parse(endpoint)
-		connectivity.Note(ctx, fmt.Sprintf("%s:transport-retry:%d", stage, attempt), stage,
+		qroute.Note(ctx, fmt.Sprintf("%s:transport-retry:%d", stage, attempt), stage,
 			"WebSocket 建连被中断，正在重试",
 			fmt.Sprintf("%s://%s%s · 第 %d/3 次 · %v", u.Scheme, u.Host, u.Path, attempt+1, err), "warning")
 		delay := time.NewTimer(time.Duration(attempt) * 500 * time.Millisecond)
@@ -97,7 +98,7 @@ func openRelaySocket(ctx context.Context, endpoint, token, peer string) (*websoc
 		return nil, fmt.Errorf("等待中继服务响应失败: %w", err)
 	}
 	var welcome relay.Frame
-	if json.Unmarshal(raw, &welcome) != nil || welcome.Kind != "welcome" || welcome.Peer != peer || welcome.Protocol != 3 {
+	if json.Unmarshal(raw, &welcome) != nil || welcome.Kind != "welcome" || welcome.Peer != peer || welcome.Protocol != 1 {
 		ws.CloseNow()
 		return nil, errors.New("备用中继服务返回了无效的握手响应")
 	}

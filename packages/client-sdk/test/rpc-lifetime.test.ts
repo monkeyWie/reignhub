@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Connection } from "../src/connection";
-import { b64, utf8 } from "../src/crypto";
+import { pack } from "../../../sdk/qent/browser/packet";
+import { utf8 } from "../src/crypto";
 import type { Identity, ServiceConfig } from "@reignhub/protocol";
 import type { SavedDevice } from "../src/cache";
 
@@ -88,17 +89,15 @@ test("fragment progress keeps a slow read alive beyond 30 seconds", async (t) =>
     for (let i = 0; i < 3; i++) {
       if (i) t.mock.timers.tick(20000);
       await assemble(
-        utf8(
-          JSON.stringify({
-            r: request,
-            e: "identity",
-            s: raw.length,
-            id: "snapshot",
-            i,
-            n: 3,
-            b: b64(raw.slice(i * part, (i + 1) * part)),
-          }),
-        ),
+        pack({
+          r: request,
+          e: "identity",
+          s: raw.length,
+          id: "snapshot",
+          i,
+          n: 3,
+          b: raw.slice(i * part, (i + 1) * part),
+        }),
       );
     }
     assert.equal(await result, "slow snapshot");

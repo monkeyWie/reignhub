@@ -66,7 +66,7 @@ export default async function Technology({
         [
           t("文档也是代码"),
           t(
-            "Fumadocs 从 Markdown／MDX 生成目录、搜索和页面，文档与开源核心一起维护。",
+            "Fumadocs 从 Markdown／MDX 生成目录、搜索和页面，文档与公共核心一起维护。",
           ),
         ],
         [
@@ -92,7 +92,7 @@ export default async function Technology({
         [
           t("一个地址，发现能力"),
           t(
-            "客户端只填服务根地址，探测地址从 /p2p/v3/config 下发。可选 Go 探测器在同一 26331 端口监听 TCP 和 UDP。",
+            "客户端只填服务根地址，探测地址从 /p2p/v1/config 下发。可选 Go 探测器在同一 26331 端口监听 TCP 和 UDP。",
           ),
         ],
         [
@@ -124,7 +124,7 @@ export default async function Technology({
         [
           t("一站式连接能力"),
           t(
-            "设备发现、配对信令与加密中继共用一个入口。官方托管与开源自建使用相同的客户端和协议。",
+            "设备发现、配对信令与加密中继共用一个入口。官方托管与自建使用相同的客户端和协议。",
           ),
         ],
       ],

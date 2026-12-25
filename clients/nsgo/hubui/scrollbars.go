@@ -1,6 +1,7 @@
 package hubui
 
 import (
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -41,17 +42,18 @@ func newWorkspaceScrollbars(cx *core.Scope) *workspaceScrollbars {
 	thumb := func() core.Style {
 		return core.Style{Background: palette(cx).mutedText.Faded(.45)}
 	}
+	l := locales.For(cx)
 	return &workspaceScrollbars{base.ScrollbarTheme{
 		Mode:           base.ScrollbarScrolling,
 		Motion:         base.ScrollbarMotion{Idle: 700, Enter: 100, Exit: 180},
 		MinThumbLength: 32,
 		Vertical: &base.ScrollbarLook{
-			Label:      "垂直滚动条",
+			Label:      l.ScrollbarVertical(),
 			Style:      core.Style{Position: core.Absolute, Top: core.Pt(0), Bottom: core.Pt(0), Right: core.Pt(0), Width: core.Pt(8), Padding: core.All(2)},
 			ThumbStyle: core.Style{CornerRadius: 2}, ThumbStyleFunc: thumb,
 		},
 		Horizontal: &base.ScrollbarLook{
-			Label:      "水平滚动条",
+			Label:      l.ScrollbarHorizontal(),
 			Style:      core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Height: core.Pt(8), Padding: core.All(2)},
 			ThumbStyle: core.Style{CornerRadius: 2}, ThumbStyleFunc: thumb,
 		},

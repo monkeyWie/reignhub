@@ -18,11 +18,33 @@ func tooltipMaxWidth(cx *core.Scope) core.Points {
 	return min(340, max(120, cx.Env().Window().Width-24))
 }
 
+// A native hover panel can raise its entire window group on macOS, even
+// without activating the app. Drop delayed opens and forget a visible hint
+// when its window loses focus. Only open previews observe lifecycle changes.
+func hoverPreview[T comparable](cx *core.Scope, closed T) (get func() T, set func(T)) {
+	value := core.NewSignal(cx, closed)
+	cx.Effect(func() {
+		if value.Get() != closed && cx.Env().Lifecycle() != core.LifecycleActive {
+			value.Set(closed)
+		}
+	})
+	return func() T {
+		v := value.Get()
+		if v != closed && cx.Env().Lifecycle() != core.LifecycleActive {
+			return closed
+		}
+		return v
+	}, value.Set
+}
+
 // A bare Tooltip node has no surface in NSGo. Keep hints on the same bounded,
 // themed surface, including icon hints and project paths.
 func tooltipCard(cx *core.Scope, children ...core.Node) base.Tooltip {
+	open, setOpen := hoverPreview(cx, false)
 	return base.Tooltip{
-		Delay: 350 * time.Millisecond, Placement: core.PlaceTop, Offset: 8, Margin: 8,
+		Open:         open,
+		OnOpenChange: func(value bool, _ base.Reason) { setOpen(value) },
+		Delay:        350 * time.Millisecond, Placement: core.PlaceTop, Offset: 8, Margin: 8,
 		PopupStyle: core.Style{Padding: core.All(tooltipInset - 1), Gap: 7, CornerRadius: 10, BorderWidth: 1},
 		PopupStyleFunc: func() core.Style {
 			c := palette(cx)
@@ -36,6 +58,7 @@ func tooltipCard(cx *core.Scope, children ...core.Node) base.Tooltip {
 func detailsHoverCard(cx *core.Scope, trigger core.Node, content core.Node) base.HoverCard {
 	surface := tooltipCard(cx, content)
 	return base.HoverCard{
+		Open: surface.Open, OnOpenChange: surface.OnOpenChange,
 		Trigger: trigger, Children: surface.Children, Placement: core.PlaceRight,
 		OpenDelay: surface.Delay, Offset: surface.Offset, Margin: surface.Margin,
 		PopupStyle: surface.PopupStyle, PopupStyleFunc: surface.PopupStyleFunc,
@@ -151,10 +174,10 @@ func (s *State) sessionInfo(cx *core.Scope, item func() directoryRow) core.Node 
 		infoRow(cx, "session-info-device", func() *core.SVG {
 			return s.hostIcon(cx, str(item().Session, "deviceId"))
 		}, func() string { s.read(); return s.environmentName(str(item().Session, "deviceId")) }, false),
-		infoRow(cx, "session-info-agent", func() *core.SVG { return sessionIcon(item().Session)() }, func() string {
+		infoRow(cx, "session-info-agent", func() *core.SVG { s.read(); return agentIcon(s.sessionAgent(item().Session)) }, func() string {
 			s.read()
 			v := item().Session
-			return s.providerName(str(v, "deviceId"), str(v, "providerId"))
+			return s.providerName(str(v, "deviceId"), s.sessionAgent(v))
 		}, false),
 		optional("session-info-model", lucide.Cpu, func() string {
 			return (provider.Model{ID: str(item().Session, "model")}).DisplayName()

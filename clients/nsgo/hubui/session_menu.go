@@ -28,76 +28,30 @@ func (s *State) sessionMenuCapabilities(ss Object) Object {
 	return nil
 }
 
-type sessionMenuItem struct {
-	TestID, Text string
-	Icon         func() *core.SVG
-	Disabled     func() bool
-	OnSelect     func()
-}
-
-func sessionMenuRowHeight(cx *core.Scope) core.Points {
-	return choose(cx.Env().Desktop(), core.Points(32), 44)
-}
-
-func sessionMenuRow(cx *core.Scope) core.Style {
-	return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, MinHeight: core.Pt(sessionMenuRowHeight(cx)),
-		Gap: 8, Padding: core.Symmetric(4, 9), CornerRadius: 7, Disabled: ui.Dimmed()}
-}
-
-func sessionMenuHighlight(cx *core.Scope) core.Style {
-	fill := core.Style{Background: palette(cx).readingText.Faded(.10)}
-	return core.Style{Hover: &fill, FocusVisible: &fill, Active: &fill}
-}
-
-func (item sessionMenuItem) face(cx *core.Scope) core.Group {
-	ink := func() core.Color { return palette(cx).readingText }
-	return core.Group{
-		core.Icon{SVG: item.Icon(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.Shrink(0)}, StyleFunc: ui.Colored(ink)},
-		core.Text{Content: item.Text, MaxLines: 1, Style: core.Style{FontSize: 13.5, LineHeight: 19, FontWeight: ui.Medium, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(ink)},
+func openInFileManagerLabel(cx *core.Scope) string {
+	l := locales.For(cx)
+	switch cx.Env().OS() {
+	case core.OSMacOS:
+		return l.OpenInFinder()
+	case core.OSWindows:
+		return l.OpenInExplorer()
+	default:
+		return l.OpenInFileManager()
 	}
-}
-
-func (item sessionMenuItem) Render(cx *core.Scope) core.Node {
-	return base.MenuItem{TestID: item.TestID, Label: item.Text, Disabled: item.Disabled, OnSelect: item.OnSelect,
-		Style: sessionMenuRow(cx), StyleFunc: func() core.Style { return sessionMenuHighlight(cx) }, Children: item.face(cx)}
-}
-
-func sessionMenuSurface(cx *core.Scope) core.Style {
-	c := palette(cx)
-	st := core.Style{Width: core.Pt(min(206, cx.Env().Window().Width-16)), Padding: core.All(5), CornerRadius: 12,
-		BorderWidth: 1, BorderColor: c.readingText.Faded(.17), Shadows: []core.BoxShadow{ui.Shadow(0, 5, 18, 0, ui.Black(.18))}}
-	if cx.Env().IncreaseContrast() {
-		st.Background, st.BorderColor = c.elevated, c.mutedText
-		return st
-	}
-	if conversationGlass(cx) {
-		st.GlassEffect = core.GlassRegular
-		return st
-	}
-	st.Background = c.elevated.Faded(.80)
-	st.BackdropFilters = []core.Filter{core.Blur(18)}
-	return st
 }
 
 func (s *State) sessionMenuItems(cx *core.Scope, item func() directoryRow, pin *core.Memo[bool]) []core.Node {
 	l := locales.For(cx)
-	openLabel := l.OpenInFileManager()
-	switch cx.Env().OS() {
-	case core.OSMacOS:
-		openLabel = l.OpenInFinder()
-	case core.OSWindows:
-		openLabel = l.OpenInExplorer()
-	}
 	ss := func() Object { return item().Session }
 	path := func() string { return sessionWorkingDirectory(ss()) }
 	remoteURL := func() string { return str(object(ss()["gitInfo"]), "remoteUrl") }
 	return []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			pinned := pin.Get()
-			return sessionMenuItem{TestID: "session-pin-action", Icon: choose(pinned, lucide.PinOff, lucide.Pin), Text: choose(pinned, l.MenuUnpin(), l.MenuPin()), OnSelect: func() { s.togglePinned(ss()) }}
+			return contextMenuItem{TestID: "session-pin-action", Icon: choose(pinned, lucide.PinOff, lucide.Pin), Text: choose(pinned, l.MenuUnpin(), l.MenuPin()), OnSelect: func() { s.togglePinned(ss()) }}
 		}),
 		s.pinOrderMenu(cx, item),
-		sessionMenuItem{TestID: "session-rename-action", Icon: lucide.Pencil, Text: l.MenuRename(), Disabled: func() bool {
+		contextMenuItem{TestID: "session-rename-action", Icon: lucide.Pencil, Text: l.MenuRename(), Disabled: func() bool {
 			s.read()
 			if d := s.projectDraft(ss()); d != nil {
 				return d.Creating
@@ -105,13 +59,28 @@ func (s *State) sessionMenuItems(cx *core.Scope, item func() directoryRow, pin *
 			return !s.connectionReady(str(ss(), "deviceId")) || !flag(s.sessionMenuCapabilities(ss()), "sessionRename")
 		}, OnSelect: func() { s.sessionMenuTarget = copyObject(ss()); s.dialog.Set("rename-session") }},
 		s.sessionForkMenu(cx, ss),
-		sessionMenuItem{TestID: "session-remove-action", Icon: lucide.Archive, Text: l.MenuRemove(), OnSelect: func() { s.requestSessionRemoval(ss()) }},
+		contextMenuItem{TestID: "session-remove-action", Icon: lucide.Archive, Text: l.MenuRemove(), OnSelect: func() { s.requestSessionRemoval(ss()) }},
 		ui.MenuSeparator{},
-		sessionMenuItem{TestID: "session-open-folder", Icon: lucide.FolderOpen, Text: openLabel, Disabled: func() bool {
+		core.Show{When: func() bool {
+			s.read()
+			return s.projectEditTarget(ss()).owner != ""
+		}, Then: func(cx *core.Scope) core.Node {
+			return contextMenuItem{TestID: "session-edit-project", Icon: lucide.FolderPen, Text: l.EditProject(), Disabled: func() bool {
+				s.read()
+				if d := s.projectDraft(ss()); d != nil && d.Creating {
+					return true
+				}
+				return !s.projectEditTarget(ss()).available(s)
+			}, OnSelect: func() {
+				s.sessionMenuTarget = copyObject(ss())
+				s.dialog.Set("edit-project")
+			}}
+		}},
+		contextMenuItem{TestID: "session-open-folder", Icon: lucide.FolderOpen, Text: openInFileManagerLabel(cx), Disabled: func() bool {
 			return isWeb() || !cx.Env().Desktop() || str(ss(), "deviceId") != control.LocalTarget || !filepath.IsAbs(path())
 		}, OnSelect: func() { s.openSessionFolder(path()) }},
-		sessionMenuItem{TestID: "session-copy-path", Icon: lucide.Copy, Text: l.CopyWorkingPath(), Disabled: func() bool { return path() == "" }, OnSelect: func() { cx.SetClipboard(path()) }},
-		sessionMenuItem{TestID: "session-copy-git", Icon: lucide.Link2, Text: l.CopyGitURL(), Disabled: func() bool { return remoteURL() == "" }, OnSelect: func() { cx.SetClipboard(remoteURL()) }},
+		contextMenuItem{TestID: "session-copy-path", Icon: lucide.Copy, Text: l.CopyWorkingPath(), Disabled: func() bool { return path() == "" }, OnSelect: func() { cx.SetClipboard(path()) }},
+		contextMenuItem{TestID: "session-copy-git", Icon: lucide.Link2, Text: l.CopyGitURL(), Disabled: func() bool { return remoteURL() == "" }, OnSelect: func() { cx.SetClipboard(remoteURL()) }},
 	}
 }
 
@@ -120,7 +89,7 @@ func sessionRoute(ss Object) string {
 }
 
 func (s *State) openSessionFolder(path string) {
-	unavailable := locales.For(s.cx).FolderUnavailable()
+	unavailable := s.messages().FolderUnavailable()
 	s.runAction("open-session-folder:"+path, func(context.Context) (any, error) {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -166,13 +135,13 @@ func (s *State) sessionForkMenu(cx *core.Scope, source func() Object) core.Node 
 		}
 		return false
 	}
-	face := sessionMenuItem{Text: title, Icon: lucide.GitBranch}
+	face := contextMenuItem{Text: title, Icon: lucide.GitBranch}
 	return base.Submenu{TestID: "session-fork-action", Label: title, Disabled: func() bool { return !original() && !other() },
-		Style: sessionMenuRow(cx), StyleFunc: func() core.Style { return sessionMenuHighlight(cx) },
+		Style: contextMenuRow(cx), StyleFunc: func() core.Style { return contextMenuHighlight(cx) },
 		Trigger: append(face.face(cx), glyph(cx, lucide.ChevronRight, 14)),
 		Children: []core.Node{
-			sessionMenuItem{TestID: "fork-original", Text: l.ForkOriginal(), Icon: lucide.FolderOpen, Disabled: func() bool { return !original() }, OnSelect: func() { ss := copyObject(source()); s.forkInWorkingDirectory(ss, str(ss, "providerId")) }},
-			sessionMenuItem{TestID: "fork-other-agent", Text: l.ForkOtherAgent(), Icon: lucide.Bot, Disabled: func() bool { return !other() }, OnSelect: func() { s.sessionMenuTarget = copyObject(source()); s.dialog.Set("fork-agent") }},
+			contextMenuItem{TestID: "fork-original", Text: l.ForkOriginal(), Icon: lucide.FolderOpen, Disabled: func() bool { return !original() }, OnSelect: func() { ss := copyObject(source()); s.forkInWorkingDirectory(ss, str(ss, "providerId")) }},
+			contextMenuItem{TestID: "fork-other-agent", Text: l.ForkOtherAgent(), Icon: lucide.Bot, Disabled: func() bool { return !other() }, OnSelect: func() { s.sessionMenuTarget = copyObject(source()); s.dialog.Set("fork-agent") }},
 		}}
 }
 
@@ -204,7 +173,9 @@ func (s *State) forkAgentPicker(cx *core.Scope, d ui.Dialog, close func()) core.
 				result = append(result, option{id, s.providerName(target, id), s.canCreateAt(target, id)})
 			}
 		}
-		slices.SortStableFunc(result, func(a, b option) int { return availabilityOrder(a.available, b.available) })
+		slices.SortStableFunc(result, func(a, b option) int {
+			return compareAgents(a.id, b.id, a.available, b.available)
+		})
 		return result
 	}, slices.Equal[[]option])
 	matches := core.NewMemoFunc(cx, func() []option {
@@ -218,7 +189,7 @@ func (s *State) forkAgentPicker(cx *core.Scope, d ui.Dialog, close func()) core.
 			core.Each(matches.Get, func(a option) string { return a.id }, func(cx *core.Scope, get func() option, _ func() int) core.Node {
 				id := get().id
 				name := func() string { return get().name }
-				return core.View{TestID: "fork-agent-" + id, Role: core.RoleButton, LabelFunc: name, Style: sessionMenuRow(cx), StyleFunc: func() core.Style { return sessionMenuHighlight(cx) },
+				return core.View{TestID: "fork-agent-" + id, Role: core.RoleButton, LabelFunc: name, Style: contextMenuRow(cx), StyleFunc: func() core.Style { return contextMenuHighlight(cx) },
 					Disabled: func() bool { s.read(); return !get().available || !flag(s.sessionMenuCapabilities(source), "history") },
 					Children: []core.Node{agentGlyph(cx, id, 18), singleLine(cx, name, 14, false)}, OnPress: func(core.PressEvent) { close(); s.forkInWorkingDirectory(source, id) }}
 			}),
@@ -226,7 +197,7 @@ func (s *State) forkAgentPicker(cx *core.Scope, d ui.Dialog, close func()) core.
 	}, Else: func(cx *core.Scope) core.Node { return emptySearchResults(cx, "fork-agent-empty", l.NoAgentMatches()) }}
 	d.Children = []core.Node{core.View{StyleFunc: func() core.Style {
 		available := max(0, cx.Env().Window().Height-cx.Env().KeyboardHeight())
-		h := core.Points(max(1, len(options.Get()))) * sessionMenuRowHeight(cx)
+		h := core.Points(max(1, len(options.Get()))) * contextMenuRowHeight(cx)
 		return core.Style{Height: core.Pt(min(h, available*.46))}
 	}, Children: []core.Node{list}}}
 	return modalWithHeader(cx, d, row(search))
@@ -269,7 +240,7 @@ func (s *State) forkSessionAt(ss Object, destination projectLocation, roots ...s
 	}, func(v any, err error) {
 		if err != nil {
 			if native && (control.OutcomeUnknown(err) || transportError(err)) {
-				s.error = locales.For(s.cx).ForkUnconfirmed()
+				s.error = s.messages().ForkUnconfirmed()
 				s.pollCatalogues()
 			} else {
 				s.error = err.Error()
@@ -280,7 +251,7 @@ func (s *State) forkSessionAt(ss Object, destination projectLocation, roots ...s
 		if native {
 			branch = copyObject(object(v))
 			if str(branch, "providerId") != agent || str(branch, "id") == "" || str(branch, "id") == id {
-				s.error = locales.For(s.cx).ForkUnconfirmed()
+				s.error = s.messages().ForkUnconfirmed()
 				s.pollCatalogues()
 				return
 			}

@@ -11,13 +11,15 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/monkeyWie/reignhub/internal/config"
 	"github.com/monkeyWie/reignhub/internal/control"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
 
-func TestRemoveArchivesExactThreadAndRejectsRunningWork(t *testing.T) {
+func TestRemoveDeletesExactThreadAndRejectsRunningWork(t *testing.T) {
 	var busy, loseReply atomic.Bool
-	var archives atomic.Int32
+	var deletes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		ws, err := websocket.Accept(w, req, nil)
 		if err != nil {
@@ -37,7 +39,11 @@ func TestRemoveArchivesExactThreadAndRejectsRunningWork(t *testing.T) {
 			result := any(map[string]any{})
 			switch message.Method {
 			case "initialize":
-			case "thread/read", "thread/archive":
+			case "thread/list":
+				result = json.RawMessage(`{"data":[{"id":"chosen","source":"cli"}],"nextCursor":"next"}`)
+			case "project/list":
+				result = json.RawMessage(`{"data":[]}`)
+			case "thread/read", "thread/delete":
 				var params struct {
 					ThreadID string `json:"threadId"`
 				}
@@ -53,7 +59,7 @@ func TestRemoveArchivesExactThreadAndRejectsRunningWork(t *testing.T) {
 					}
 					result = map[string]any{"thread": map[string]any{"id": "chosen", "status": map[string]any{"type": status}}}
 				} else {
-					archives.Add(1)
+					deletes.Add(1)
 					if loseReply.Load() {
 						return
 					}
@@ -73,18 +79,32 @@ func TestRemoveArchivesExactThreadAndRejectsRunningWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Provider{client: c}
+	p := &Provider{client: c, cfg: config.Config{DataDir: t.TempDir()}}
+	deleteOriginal := provider.RemovalOptions{DeleteOriginal: true}
 	defer p.Close()
 	busy.Store(true)
-	if err := p.RemoveSession(ctx, "chosen"); err == nil || archives.Load() != 0 {
-		t.Fatal("running thread was archived", err)
+	if err := p.RemoveSession(ctx, "chosen", deleteOriginal); err == nil || deletes.Load() != 0 {
+		t.Fatal("running thread was deleted", err)
 	}
 	busy.Store(false)
-	if err := p.RemoveSession(ctx, "chosen"); err != nil || archives.Load() != 1 {
-		t.Fatal(err, archives.Load())
+	detach := &Provider{client: c, cfg: config.Config{DataDir: t.TempDir()}}
+	if err := detach.RemoveSession(ctx, "chosen", provider.RemovalOptions{}); err != nil || deletes.Load() != 0 {
+		t.Fatal("default removal touched the original", err)
+	}
+	reopened := &Provider{client: c, cfg: detach.cfg}
+	page, err := reopened.Sessions(ctx, "")
+	if err != nil || len(page.Sessions) != 0 || page.NextCursor != "next" {
+		t.Fatal("detached thread returned or broke pagination", page, err)
+	}
+	if err := reopened.RemoveSession(ctx, "chosen", deleteOriginal); err == nil || deletes.Load() != 0 {
+		t.Fatal("stale delete after detachment")
+	}
+
+	if err := p.RemoveSession(ctx, "chosen", deleteOriginal); err != nil || deletes.Load() != 1 {
+		t.Fatal(err, deletes.Load())
 	}
 	loseReply.Store(true)
-	if err := p.RemoveSession(ctx, "chosen"); !control.OutcomeUnknown(err) || archives.Load() != 2 {
+	if err := p.RemoveSession(ctx, "chosen", deleteOriginal); !control.OutcomeUnknown(err) || deletes.Load() != 2 {
 		t.Fatal("lost acknowledgement allowed replay", err)
 	}
 }

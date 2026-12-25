@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 // Opt-in only: use a dedicated testsupport/workerfixture, never a user's host.
@@ -24,7 +24,7 @@ func deployedBrowserStability(t *testing.T) {
 	defer a.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	ctx = connectivity.WithProgress(ctx, func(p connectivity.Progress) {
+	ctx = qroute.WithProgress(ctx, func(p qroute.Progress) {
 		if p.State == "warning" || p.Stage == "connected" {
 			t.Log(p.Message, p.Detail)
 		}

@@ -2,7 +2,6 @@ package hubui
 
 import (
 	"encoding/json"
-	"fmt"
 	"sort"
 	"time"
 
@@ -90,18 +89,13 @@ func (s *State) nativeBackgroundStatus() Object {
 	if s.connectAttempt != nil && s.connectAttempt.active && connecting == 0 {
 		connecting++
 	}
+	l := s.messages()
 	title, body := "ReignHub", ""
 	if connected > 0 {
-		title = fmt.Sprintf("ReignHub · 已连接 %d 台设备", connected)
-		body = "后台连接保持中"
+		title = l.BackgroundConnectedTitle(connected)
+		body = l.BackgroundKeepingAlive()
 	} else if connecting > 0 {
-		body = "正在连接设备…"
-	}
-	if task := s.lastTask; task != nil {
-		body = str(task, "title") + " · " + str(task, "label")
-		if connected == 0 {
-			body += " · 等待恢复连接"
-		}
+		body = l.BackgroundConnecting()
 	}
 	keys := make([]string, 0, len(s.nativeTasks))
 	for key := range s.nativeTasks {
@@ -128,61 +122,65 @@ func (s *State) trackNativeTask(target, provider, session string, transcript Obj
 		return
 	}
 	turns := objects(transcript["turns"])
+	key := target + "|" + provider + "|" + session
 	for index, turn := range turns {
-		key := target + "|" + provider + "|" + session + "|" + str(turn, "id")
-		// Old turns may contain historical inProgress flags. Discover only
-		// the latest turn; earlier known runs still receive terminal updates.
-		if index != len(turns)-1 && s.nativeTasks[key] == nil {
+		// Only discover the latest run. A previously observed run can also
+		// finish in a snapshot that already includes a later turn.
+		if index != len(turns)-1 && str(s.nativeTasks[key], "turnId") != str(turn, "id") {
 			continue
 		}
-		s.trackNativeTurn(target, provider, session, object(transcript["session"]), turn)
+		s.trackNativeTurn(key, target, provider, session, object(transcript["session"]), turn)
 	}
 }
 
-func (s *State) trackNativeTurn(target, provider, session string, info, turn Object) {
-	key := target + "|" + provider + "|" + session + "|" + str(turn, "id")
-	status := str(turn, "status")
+func (s *State) trackNativeTurn(key, target, provider, session string, info, turn Object) {
+	id, status := str(turn, "id"), str(turn, "status")
 	known := s.nativeTasks[key]
-	if status != "inProgress" && known == nil || status == "inProgress" && known != nil && str(known, "status") != "inProgress" {
+	if id == "" {
 		return
 	}
-	label := "正在运行"
+	if str(known, "turnId") == id {
+		if str(known, "status") != "inProgress" || status == "inProgress" {
+			return
+		}
+	} else if status != "inProgress" {
+		return
+	}
+	l := s.messages()
+	label := l.BgTaskRunning()
 	switch status {
 	case "completed":
-		label = "已完成"
+		label = l.BgTaskCompleted()
 	case "failed":
-		label = "运行失败"
+		label = l.BgTaskFailed()
 	case "interrupted":
-		label = "已停止"
+		label = l.BgTaskStopped()
 	case "inProgress":
 	default:
 		return
 	}
 	title := str(info, "title")
 	if title == "" {
-		title = "Agent 会话"
+		title = l.BgSessionFallback()
 	}
 	if runes := []rune(title); len(runes) > 120 {
 		title = string(runes[:120]) + "…"
 	}
-	if known != nil && str(known, "status") == status {
-		return
-	}
-	s.lastTask = Object{"key": key, "turnId": str(turn, "id"), "target": target, "providerId": provider, "id": session, "title": title, "status": status, "label": label}
+	// The Android notification follows the session. A watch belongs only
+	// to the turn that started it, including its already queued callbacks.
+	s.stopNativeTaskMonitor(key)
 	if s.nativeTasks == nil {
 		s.nativeTasks = map[string]Object{}
 	}
-	s.nativeTasks[key] = s.lastTask
+	// The notification tag and intent action are visible to Android diagnostics.
+	s.nativeTasks[key] = Object{"key": hashBytes([]byte(key)), "turnId": id, "target": target, "providerId": provider, "id": session, "title": title, "status": status, "label": label}
 	for old, task := range s.nativeTasks {
 		if len(s.nativeTasks) <= 128 {
 			break
 		}
 		if old != key && str(task, "status") != "inProgress" {
 			delete(s.nativeTasks, old)
-			if monitor := s.nativeTaskMonitors[old]; monitor != nil {
-				monitor.cancel()
-				delete(s.nativeTaskMonitors, old)
-			}
+			s.stopNativeTaskMonitor(old)
 		}
 	}
 }

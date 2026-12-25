@@ -73,7 +73,7 @@ describe("device authorization and separated ingress", () => {
     ).toBe(403);
     const ws = (await socket(h.id, h.token, "host")).webSocket!;
     ws.accept();
-    expect(await message(ws)).toMatchObject({ kind: "welcome", protocol: 3 });
+    expect(await message(ws)).toMatchObject({ kind: "welcome", protocol: 1 });
     await runInDurableObject(room(bindings, h.id), (_instance, state) => {
       const [host] = state.getWebSockets("host");
       const attachment = host.deserializeAttachment();
@@ -148,7 +148,7 @@ describe("device authorization and separated ingress", () => {
   it("publishes one namespace and never discloses the signing private key", async () => {
     const r = await post(routes.config, {});
     const c = (await r.json()) as Record<string, unknown>;
-    expect(c.protocol).toBe(3);
+    expect(c.protocol).toBe(1);
     expect(
       (await SELF.fetch("https://reignhub.test/p2p/v2/config")).status,
     ).toBe(404);
@@ -242,7 +242,7 @@ describe("device authorization and separated ingress", () => {
       {
         address: "relay.example:26332",
         pin,
-        wss: "wss://relay.example/p2p/v3/node",
+        wss: "wss://relay.example/p2p/v1/node",
       },
     ]);
     for (const addresses of [
@@ -265,7 +265,7 @@ describe("device authorization and separated ingress", () => {
     ).toBe(401);
     expect(
       (
-        await SELF.fetch("https://reignhub.test/p2p/v3/config", {
+        await SELF.fetch("https://reignhub.test/p2p/v1/config", {
           headers: { Origin: "https://evil.test" },
         })
       ).status,

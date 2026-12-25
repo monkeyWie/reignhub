@@ -4,26 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
-	"github.com/monkeyWie/reignhub/internal/control"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
-	"github.com/monkeyWie/reignhub/internal/relay"
 	"sync"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/monkeyWie/qent/packet"
+	qroute "github.com/monkeyWie/qent/route"
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/reignhub/internal/control"
+	"github.com/monkeyWie/reignhub/internal/relay"
 )
 
 // Each candidate owns an authenticated peer, encryption counters and request inbox.
 func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.Routes, fetch func(context.Context) (relay.Routes, error)) (*Client, error) {
-	pool := connectivity.NewPathPool(ctx, connectivity.PathOps[*Client]{
-		Mapping: func(c *Client, path string) connectivity.Mapping {
+	pool := qroute.NewPathPool(ctx, qroute.PathOps[*Client]{
+		Mapping: func(c *Client, path string) qroute.Mapping {
 			c.mu.Lock()
 			peer := c.pc
 			c.mu.Unlock()
-			if p, ok := peer.(interface{ Mapping() connectivity.Mapping }); ok {
+			if p, ok := peer.(interface{ Mapping() qroute.Mapping }); ok {
 				return p.Mapping()
 			}
-			return connectivity.Mapping{}
+			return qroute.Mapping{}
 		},
 		Signal: func(c *Client) string {
 			if c.ws == nil {
@@ -53,7 +56,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 			return err
 		},
 	})
-	race, stop := context.WithTimeout(pool.Context(), connectivity.StageTimeout)
+	race, stop := context.WithTimeout(pool.Context(), qroute.StageTimeout)
 	p.logical = id()
 	creds := &relay.RouteCredentials{Initial: make(chan *relay.Routes, 1)}
 	p.credentials = creds
@@ -72,7 +75,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 		mu.Unlock()
 		finish := pool.BeginDial(name, path, via, address)
 		wg.Go(func() {
-			dial := connectivity.WithProgress(race, pool.ObserveDial(name, connectivity.Observer(ctx)))
+			dial := qroute.WithProgress(race, pool.ObserveDial(name, qroute.Observer(ctx)))
 			c, err := connect(dial)
 			defer finish(err)
 			if err != nil {
@@ -81,7 +84,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 				mu.Unlock()
 				return
 			}
-			connectivity.Note(race, "route:"+name, "transport", "已验证连接路径", name, "success")
+			qroute.Note(race, "route:"+name, "transport", locales.Current().BcVerifiedRoute(), name, "success")
 			pool.AddRoute(race, c, c.meter.ProbeDuration(), name)
 		})
 	}
@@ -136,7 +139,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 	case <-finished:
 		if pool.Active() == nil {
 			pool.Close()
-			return nil, errors.Join(connectivity.ErrNoRoute, failure)
+			return nil, errors.Join(qroute.ErrNoRoute, failure)
 		}
 	}
 	if fetch != nil {
@@ -153,7 +156,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 				if !creds.NeedsRenewal(time.Now()) {
 					continue
 				}
-				refresh, cancel := context.WithTimeout(pool.Context(), connectivity.StageTimeout)
+				refresh, cancel := context.WithTimeout(pool.Context(), qroute.StageTimeout)
 				r, err := fetch(refresh)
 				cancel()
 				if err == nil {
@@ -166,7 +169,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, device string, cached relay.R
 }
 
 func connectNode(ctx context.Context, p Pairing, n *relay.Enrollment, grant string, creds *relay.RouteCredentials) (*Client, error) {
-	l, err := nativepath.DialWebSocket(ctx, n.WSS)
+	l, err := packet.DialWebSocket(ctx, n.WSS)
 	if err != nil {
 		return nil, err
 	}

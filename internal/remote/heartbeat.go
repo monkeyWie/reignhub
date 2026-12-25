@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 type socketHeartbeat struct {
@@ -22,7 +22,7 @@ func newSocketHeartbeat() *socketHeartbeat {
 }
 func (h *socketHeartbeat) received() { h.lastReceived.Store(time.Now().UnixNano()) }
 
-func (h *socketHeartbeat) run(ctx context.Context, ws *websocket.Conn, renew bool, observe func(connectivity.Progress)) {
+func (h *socketHeartbeat) run(ctx context.Context, ws *websocket.Conn, renew bool, observe func(qroute.Progress)) {
 	h.runWithPolicy(ctx, ws, renew, observe, 25*time.Second, 85*time.Second, 10*time.Second)
 }
 
@@ -30,14 +30,14 @@ func (h *socketHeartbeat) run(ctx context.Context, ws *websocket.Conn, renew boo
 // the Durable Object. A missing native control pong must not destroy a channel
 // that is still delivering authenticated data. Every received frame proves
 // liveness, independently of Agent response time or a large history transfer.
-func (h *socketHeartbeat) runWithPolicy(ctx context.Context, ws *websocket.Conn, renew bool, observe func(connectivity.Progress), interval, staleAfter, writeTimeout time.Duration) {
+func (h *socketHeartbeat) runWithPolicy(ctx context.Context, ws *websocket.Conn, renew bool, observe func(qroute.Progress), interval, staleAfter, writeTimeout time.Duration) {
 	stage := "relay"
 	if renew {
 		stage = "signal"
 	}
 	fail := func(message string, err error) {
 		if ctx.Err() == nil && observe != nil {
-			observe(connectivity.Progress{ID: stage + "-heartbeat", Stage: stage, Message: message, Detail: err.Error(), State: "warning"})
+			observe(qroute.Progress{ID: stage + "-heartbeat", Stage: stage, Message: message, Detail: err.Error(), State: "warning"})
 		}
 		_ = ws.CloseNow()
 	}

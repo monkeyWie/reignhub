@@ -1,7 +1,9 @@
 package hubui
 
 import (
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/i18n"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -108,24 +110,25 @@ func button(cx *core.Scope, id, title string, icon func() *core.SVG, variant str
 }
 
 func (s *State) refreshSessionsButton(cx *core.Scope) core.Node {
+	l := locales.For(cx)
 	busy := core.NewMemo(cx, func() bool { s.read(); return s.manualRefresh })
 	v := button(cx, "refresh-sessions", "", nil, "ghost", s.refreshSessions).(core.View)
-	v.Label = "刷新会话"
+	v.Label = l.SidebarRefreshSessions()
 	v.Busy = busy.Get
 	v.Disabled = func() bool { s.read(); return busy.Get() || !s.anyConnected() }
 	v.Tooltip = tooltipCard(cx, dynamicText(cx, func() string {
 		s.read()
 		if !s.anyConnected() {
-			return "设备离线，重新连接后可刷新会话"
+			return l.SidebarRefreshOffline()
 		}
 		if busy.Get() {
-			return "正在刷新会话"
+			return l.SidebarRefreshingSessions()
 		}
-		return "刷新会话"
+		return l.SidebarRefreshSessions()
 	}, 12, false))
 	v.Children = []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 		if busy.Get() {
-			return ui.Spinner{TestID: "refresh-sessions-loading", Label: "正在刷新会话", Variant: ui.SpinnerSpokes, Size: 16}
+			return ui.Spinner{TestID: "refresh-sessions-loading", Label: l.SidebarRefreshingSessions(), Variant: ui.SpinnerSpokes, Size: 16}
 		}
 		return glyph(cx, lucide.RefreshCw, 16)
 	})}
@@ -141,11 +144,12 @@ func (s *State) copyButton(cx *core.Scope, id, title, variant string, value func
 		return s.copiedValue != "" && s.copiedValue == value()
 	})
 	return core.Dynamic(func(cx *core.Scope) core.Node {
+		l := locales.For(cx)
 		text, icon := title, lucide.Copy
 		if copied.Get() {
 			icon = lucide.Check
 			if title != "" {
-				text = "已复制"
+				text = l.CopiedLabel()
 			}
 		}
 		v := button(cx, id, text, icon, variant, func() { s.copy(value()) }).(core.View)
@@ -153,7 +157,7 @@ func (s *State) copyButton(cx *core.Scope, id, title, variant string, value func
 			v.Disabled = disabled[0]
 		}
 		if title == "" {
-			v.Label = choose(copied.Get(), "已复制", "复制")
+			v.Label = choose(copied.Get(), l.CopiedLabel(), l.Copy())
 			v.Tooltip = tooltipCard(cx, label(cx, v.Label, 12, false))
 		}
 		return v
@@ -198,6 +202,7 @@ func Root(cx *core.Scope) core.Node {
 }
 func RootWithAPI(cx *core.Scope, api API, start bool) core.Node {
 	s := newState(cx, api)
+	s.loadLocale()
 	s.loadAppearance()
 	installScrollbars(cx)
 	s.installDesktopTray(cx)
@@ -217,46 +222,55 @@ const workspaceViewID = "agenthub"
 func (s *State) workspaceView(cx *core.Scope) core.Node {
 	s.workspaceKeys(cx)
 	page := core.NewMemo(cx, func() bool { return s.width.Get() < compactBreakpoint })
-	window := s.windowFrame(cx, core.View{TestID: workspaceViewID, Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea}}), StyleFunc: func() core.Style {
-		return core.Style{Background: palette(cx).canvas, Color: palette(cx).foreground, FontSize: 13}
-	}, OnLayout: func(b core.Bounds) { s.width.Set(b.Size.Width) }, Children: []core.Node{
-		s.withMobilePreview(cx, core.Dynamic(func(cx *core.Scope) core.Node {
-			compact := page.Get()
-			// Only crossing the layout breakpoint replaces the workspace. Child
-			// construction also reads environment/theme data; keep those updates
-			// in its reactive properties instead of resetting every pane.
-			return core.Untracked(cx, func() core.Node {
-				if compact {
-					return s.compactWorkspace(cx)
-				}
-				selection := core.NewMemo(cx, func() string {
-					s.read()
-					if s.selected == nil {
-						return ""
-					}
-					return s.key()
-				})
-				return core.View{Style: fill, Children: []core.Node{s.workspaceToolbar(cx), core.View{Style: fill.Merge(core.Style{Direction: core.Row}), Children: []core.Node{
-					core.View{TestID: "sidebar-container", StyleFunc: func() core.Style {
-						return core.Style{Display: choose(s.sidebarCollapsed(), core.DisplayNone, core.DisplayFlex), Width: core.Pt(s.sidebarWidth()), MinHeight: core.Pt(0), FlexShrink: core.Shrink(0)}
-					}, Children: []core.Node{s.directory(cx)}},
-					s.resize(cx),
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						selection.Get()
-						return core.Untracked(cx, func() core.Node { return s.conversation(cx, false) })
-					}),
-				}}}}
-			})
-		})),
-		core.Show{When: func() bool { s.read(); return s.error != "" && !s.errorAtComposer() }, Then: func(cx *core.Scope) core.Node {
-			return s.errorOverlay(cx, false)
-		}},
-		s.noticeOverlay(cx),
-		s.exitHintOverlay(cx),
-		core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
-		s.hostAuthorizationLayer(),
-	}})
-	return core.View{Style: fill, Children: []core.Node{window, s.downloadFlights(cx)}}
+	lang := core.NewMemo(cx, func() string { return i18n.Language(cx) })
+	// Switching language rebuilds the chrome and open dialog in place while
+	// preserving state, drafts, sessions and active connections on s.
+	content := core.Dynamic(func(cx *core.Scope) core.Node {
+		locales.SetCurrent(lang.Get())
+		return core.Untracked(cx, func() core.Node {
+			window := s.windowFrame(cx, core.View{TestID: workspaceViewID, Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Top: core.EnvSafeArea, Bottom: core.EnvSafeArea}}), StyleFunc: func() core.Style {
+				return core.Style{Background: palette(cx).canvas, Color: palette(cx).foreground, FontSize: 13}
+			}, OnLayout: func(b core.Bounds) { s.width.Set(b.Size.Width) }, Children: []core.Node{
+				s.withMobilePreview(cx, core.Dynamic(func(cx *core.Scope) core.Node {
+					compact := page.Get()
+					// Only crossing the layout breakpoint replaces the workspace. Child
+					// construction also reads environment/theme data; keep those updates
+					// in its reactive properties instead of resetting every pane.
+					return core.Untracked(cx, func() core.Node {
+						if compact {
+							return s.compactWorkspace(cx)
+						}
+						selection := core.NewMemo(cx, func() string {
+							s.read()
+							if s.selected == nil {
+								return ""
+							}
+							return s.key()
+						})
+						return core.View{Style: fill, Children: []core.Node{s.workspaceToolbar(cx), core.View{Style: fill.Merge(core.Style{Direction: core.Row}), Children: []core.Node{
+							core.View{TestID: "sidebar-container", StyleFunc: func() core.Style {
+								return core.Style{Display: choose(s.sidebarCollapsed(), core.DisplayNone, core.DisplayFlex), Width: core.Pt(s.sidebarWidth()), MinHeight: core.Pt(0), FlexShrink: core.Shrink(0)}
+							}, Children: []core.Node{s.directory(cx)}},
+							s.resize(cx),
+							core.Dynamic(func(cx *core.Scope) core.Node {
+								selection.Get()
+								return core.Untracked(cx, func() core.Node { return s.conversation(cx, false) })
+							}),
+						}}}}
+					})
+				})),
+				core.Show{When: func() bool { s.read(); return s.error != "" && !s.hasSessionError() }, Then: func(cx *core.Scope) core.Node {
+					return s.errorOverlay(cx, false)
+				}},
+				s.noticeOverlay(cx),
+				s.exitHintOverlay(cx),
+				core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
+				s.hostAuthorizationLayer(),
+			}})
+			return core.View{Style: fill, Children: []core.Node{window, s.downloadFlights(cx)}}
+		})
+	})
+	return core.View{Style: fill, Children: []core.Node{content}}
 }
 
 func (s *State) resize(cx *core.Scope) core.Node {

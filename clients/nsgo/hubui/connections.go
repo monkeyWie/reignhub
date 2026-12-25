@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/core"
@@ -48,7 +49,7 @@ func transportError(err error) bool {
 		return true
 	}
 	raw := strings.ToLower(err.Error())
-	for _, text := range []string{"deadline exceeded", "timeout", "timed out", "device offline", "disconnected", "connection reset", "connection refused", "network is unreachable", "network is down", "broken pipe", "websocket", "设备离线", "relay 已断开", "连接已断开"} {
+	for _, text := range []string{"deadline exceeded", "timeout", "timed out", "device offline", "disconnected", "connection lost", "connection reset", "connection refused", "network is unreachable", "network is down", "broken pipe", "websocket", "设备离线", "relay 已断开", "连接已断开"} {
 		if strings.Contains(raw, text) {
 			return true
 		}
@@ -57,14 +58,15 @@ func transportError(err error) bool {
 }
 func (s *State) setConnectionIssue(id, source string, err error) {
 	h := s.connection(id)
+	l := s.messages()
 	if err == nil {
 		if h.issues[source] != "" {
-			s.logConnection(id, "read:"+source, "操作恢复", source, "success")
+			s.logConnection(id, "read:"+source, l.ConnStepReadRecovered(), source, "success")
 		}
 		delete(h.issues, source)
 	} else if !errors.Is(err, context.Canceled) {
 		if h.issues[source] != err.Error() {
-			s.logConnection(id, "read:"+source, "操作异常", source+": "+err.Error(), "warning")
+			s.logConnection(id, "read:"+source, l.ConnStepReadError(), source+": "+err.Error(), "warning")
 		}
 		h.issues[source] = err.Error()
 		if source == "watch" && transportError(err) {
@@ -143,16 +145,17 @@ func (s *State) connectionRecovering(id string) bool {
 	return false
 }
 func (s *State) connectionTitle(id string) string {
+	l := s.messages()
 	if s.connectionReady(id) {
-		return "连接正常"
+		return l.ConnStatusConnected()
 	}
 	if s.deviceOffline(id) {
-		return "设备离线"
+		return l.ConnStatusOffline()
 	}
 	if s.connectionRecovering(id) {
-		return "连接中"
+		return l.ConnStatusConnecting()
 	}
-	return "未连接"
+	return l.ConnStatusDisconnected()
 }
 func (s *State) connectionIndicator(cx *core.Scope, target func() string, namespace ...string) core.Node {
 	prefix := ""
@@ -284,6 +287,7 @@ func (s *State) acceptConnection(id string, devices []Object) {
 	h.waitingOnline = false
 	h.issues = map[string]string{}
 	delete(s.connection("").issues, "presence")
+	s.resumeTransfers(id, "")
 	s.reconcileEnvironments()
 }
 
@@ -309,11 +313,12 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 	if s.ctx.Err() != nil {
 		return
 	}
+	l := s.messages()
 	if h.attempt != nil && h.attempt.active {
 		if automatic {
 			return
 		}
-		s.cancelDeviceAttempt(id, "手动重试，结束上一轮连接")
+		s.cancelDeviceAttempt(id, l.ConnStepManualCancelPrev())
 	}
 	// A stale reconnecting flag must never swallow an explicit user retry.
 	h.reconnecting = true
@@ -335,16 +340,16 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 	ctx, mode := connectivity.WithRouteMode(ctx, s.preferredRelayOnly(id))
 	a := &connectAttempt{mode: mode, params: params, target: id, savedPairing: pair, cancel: cancel, active: true, started: time.Now()}
 	a.inherit(h.attempt)
-	reason := "手动重新连接"
-	detail := "用户发起重新连接"
+	reason := l.ConnStepManualReconnect()
+	detail := l.ConnStepManualReconnectDetail()
 	if automatic {
-		reason = "连接已断开，正在自动重连"
-		detail = "后台检测到与设备的连接已断开"
+		reason = l.ConnStepAutoReconnect()
+		detail = l.ConnStepAutoReconnectDetail()
 	}
-	a.record(connectivity.Progress{ID: "retry", Stage: "retry", Message: reason, Detail: detail, State: "info"})
-	a.record(connectivity.Progress{ID: "service", Stage: "service", Message: "正在重新连接服务", State: "running"})
+	a.record(qroute.Progress{ID: "retry", Stage: "retry", Message: reason, Detail: detail, State: "info"})
+	a.record(qroute.Progress{ID: "service", Stage: "service", Message: l.ConnStepReconnectingService(), State: "running"})
 	h.attempt = a
-	ctx = connectivity.WithProgress(ctx, func(p connectivity.Progress) {
+	ctx = qroute.WithProgress(ctx, func(p qroute.Progress) {
 		s.cx.Post(func() {
 			if s.ctx.Err() == nil && (a.active || a.complete) {
 				if h.attempt != a {
@@ -388,7 +393,7 @@ func (s *State) connectDevice(id string, automatic, pair bool) {
 			}
 			s.setConnectionIssue(id, "reconnect", err)
 			if err != nil {
-				s.logConnection(id, "retry-result", "本轮连接结束", err.Error(), "warning")
+				s.logConnection(id, "retry-result", l.ConnStepRetryResult(), err.Error(), "warning")
 			}
 			if err == nil {
 				if pair && !automatic {
@@ -424,8 +429,9 @@ func (s *State) setBackground(background bool) {
 	}
 	s.backgrounded = background
 	s.changed()
+	l := s.messages()
 	for _, d := range s.devices {
-		s.logConnection(str(d, "id"), "lifecycle", "应用生命周期变化", fmt.Sprintf("background=%t keepAlive=%t", background, s.keepAlive), "info")
+		s.logConnection(str(d, "id"), "lifecycle", l.ConnStepLifecycle(), fmt.Sprintf("background=%t keepAlive=%t", background, s.keepAlive), "info")
 	}
 	if background {
 		s.clearRootBack()

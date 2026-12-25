@@ -1,0 +1,14 @@
+{
+  "name": "@qent/worker",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts",
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261110.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.160.0"
+  }
+}

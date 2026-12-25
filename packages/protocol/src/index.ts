@@ -1,19 +1,19 @@
-export const PROTOCOL = 3;
-export const SOCKET_PROTOCOL = "reign.p2p";
+export const PROTOCOL = 1;
+export const SOCKET_PROTOCOL = "reign.p2p.v1";
 export const routes = {
-  enrollment: "/p2p/v3/routes",
-  config: "/p2p/v3/config",
-  register: "/p2p/v3/devices/register",
-  profile: "/p2p/v3/devices/profile",
-  status: "/p2p/v3/devices/status",
-  resolve: "/p2p/v3/devices/resolve",
-  request: "/p2p/v3/pairings/request",
-  directory: "/p2p/v3/host/directory",
-  result: "/p2p/v3/pairings/result",
-  respond: "/p2p/v3/pairings/respond",
-  revoke: "/p2p/v3/pairings/revoke",
-  signal: "/p2p/v3/signal",
-  relay: "/p2p/v3/relay",
+  enrollment: "/p2p/v1/routes",
+  config: "/p2p/v1/config",
+  register: "/p2p/v1/devices/register",
+  profile: "/p2p/v1/devices/profile",
+  status: "/p2p/v1/devices/status",
+  resolve: "/p2p/v1/devices/resolve",
+  request: "/p2p/v1/pairings/request",
+  directory: "/p2p/v1/host/directory",
+  result: "/p2p/v1/pairings/result",
+  respond: "/p2p/v1/pairings/respond",
+  revoke: "/p2p/v1/pairings/revoke",
+  signal: "/p2p/v1/signal",
+  relay: "/p2p/v1/relay",
 } as const;
 export type Role = "host" | "client";
 export type ObjectValue = Record<string, unknown>;
@@ -78,7 +78,7 @@ export interface Grant {
   relayControlUrl?: string;
 }
 export interface Frame {
-  channel?: "QUIC" | "TCP" | "WebRTC";
+  channel?: import("../../../sdk/qent/worker/packet").DirectChannel;
   idleSignal?: boolean;
   routePlan?: {
     grant: string;
@@ -107,7 +107,30 @@ export interface ServiceConfig {
   grantPublicKey: string;
   serviceId: string;
 }
+export interface AgentUsageRequest {
+  identify?: boolean;
+  manual?: boolean;
+}
+export interface AgentUsage {
+  changed?: boolean;
+  needsRead?: boolean;
+  cooldown?: boolean;
+  issue?: "unavailable" | "rateLimited" | "denied" | "unsupported";
+  retryAt?: number;
+  accountKey?: string;
+  account?: string;
+  plan?: string;
+  observedAt: number;
+  windows?: {
+    name?: string;
+    monthly?: boolean;
+    minutes: number;
+    usedPercent: number;
+    resetsAt?: number;
+  }[];
+}
 export interface Provider {
+  usageRevision?: number;
   id: string;
   name: string;
   state: string;
@@ -126,9 +149,11 @@ export interface Provider {
   running: boolean;
   controllable: boolean;
   capabilities: {
+    usage?: boolean;
     sessionRename?: boolean;
     sessionFork?: boolean;
-    sessionRemoval?: "archive" | "detach" | "delete";
+    sessionDetach?: boolean;
+    sessionDelete?: boolean;
     [name: string]: boolean | number | string | undefined;
   };
   model?: string;

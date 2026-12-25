@@ -44,7 +44,7 @@ func (s *State) copyImage(a Object, original []byte, copyError *core.Signal[stri
 		cancel()
 		s.imageCopyCancel = nil
 		if err != nil {
-			copyError.Set("复制图片失败：" + err.Error())
+			copyError.Set(s.messages().CopyImageFailed(err.Error()))
 			return
 		}
 		s.imageCopyError = nil

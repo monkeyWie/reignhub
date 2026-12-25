@@ -136,6 +136,9 @@ func TestPlainUserItemDoesNotRedownloadHistory(t *testing.T) {
 		snapshot      bool
 	}{
 		{"plain", `[{"type":"text","text":"hello🙂"}]`, false},
+		{"workspace link", `[{"type":"text","text":"[parent](parent.go) [skill](SKILL.md)"}]`, false},
+		{"inline image", `[{"type":"text","text":"![preview](pic.png)"}]`, true},
+		{"uploaded file", `[{"type":"text","text":"\nReignHub 上传的附件（已保存在本机，可按需读取）：\n- [report](</data/inputs/id/report>)"}]`, true},
 		{"image", `[{"type":"localImage","path":"/tmp/picture.png"}]`, true},
 		{"file", `[{"type":"text","text":"# Files mentioned by the user:\n[file.apk](/tmp/file.apk)"}]`, true},
 	} {

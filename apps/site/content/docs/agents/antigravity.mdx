@@ -1,0 +1,38 @@
+---
+title: Antigravity
+description: Install Antigravity CLI even if you already use the Google Antigravity desktop app.
+---
+
+## Install the command-line tool
+
+On the computer that will run the agent, open a terminal and try `agy acp --help`. If you see help, skip to sign-in. If the command is missing, use the [Google installer](https://antigravity.google/docs/getting-started/) for your system.
+
+**macOS or Linux**
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://antigravity.google/cli/install.ps1 | iex
+```
+
+## Sign in to Google
+
+Open a new terminal, run `agy` and follow the prompts. With a personal Google Account, you can also run `agy acp --login` and approve the sign-in in your browser.
+
+ReignHub starts [`agy acp`](https://antigravity.google/docs/cli/acp/) for you. You can close the terminal and the desktop app.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed Antigravity.
+2. Open **Settings → Agent Management** and find **Antigravity**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **Antigravity** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+- **Still seeing Install?** On macOS or Linux, try `~/.local/bin/agy acp --help`. If that works, find the full path with `command -v agy` or `echo "$HOME/.local/bin/agy"`. On Windows, use `where.exe agy` to find `agy.exe`.
+- In **Settings → Agent Management**, right-click Antigravity and select **Edit Antigravity configuration**. Set `command` to the full path, keep `"args": ["acp"]`, save and restart ReignHub.
+- **Unknown acp command?** Update Antigravity CLI and try `agy acp --help` again.

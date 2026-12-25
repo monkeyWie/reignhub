@@ -9,10 +9,10 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-const attachmentSizeNotice = "每条消息最多 16 个附件，单个不超过 50 MB，总量不超过 100 MB"
+func attachmentSizeNotice() string { return locales.Current().AttachmentSizeLimitNotice() }
 
 func (s *State) attachmentDropArea(cx *core.Scope, children []core.Node) core.Node {
-	area := core.View{Style: fill, Children: children}
+	area := core.View{Style: fill.Merge(core.Style{FlexBasis: core.Pt(0)}), Children: children}
 	if isMobile(cx) && !isWeb() {
 		return area
 	}
@@ -69,13 +69,13 @@ func (s *State) drop(uris []string) {
 func (s *State) importAttachmentFiles(count int, fileAt func(int) (core.File, error), done func()) {
 	key, generation := s.key(), s.sessionGeneration
 	if count > 0 && !s.canImportAttachments() {
-		s.showNotice(locales.For(s.cx).AttachmentsUnavailable())
+		s.showNotice(s.messages().AttachmentsUnavailable())
 		count = 0
 	}
 	slots := max(0, 16-len(s.uploads)-s.attachmentReads[key])
 	if count > slots {
 		count = slots
-		s.error = attachmentSizeNotice
+		s.error = attachmentSizeNotice()
 		s.changed()
 	}
 	if count == 0 {
@@ -113,7 +113,7 @@ func (s *State) importAttachmentFiles(count int, fileAt func(int) (core.File, er
 				} else {
 					s.attachmentReads[key] -= count - i
 					if current {
-						s.showNotice(locales.For(s.cx).AttachmentsUnavailable())
+						s.showNotice(s.messages().AttachmentsUnavailable())
 					}
 				}
 				if s.attachmentReads[key] == 0 {
@@ -141,13 +141,13 @@ func readAttachmentFile(file core.File) ([]byte, error) {
 			return nil, err
 		}
 		if !info.Mode().IsRegular() {
-			return nil, errors.New("请选择普通文件")
+			return nil, errors.New(locales.Current().SelectRegularFile())
 		}
 		file.Size = info.Size()
 	}
 	const limit = 50 << 20
 	if file.Size > limit {
-		return nil, errors.New(attachmentSizeNotice)
+		return nil, errors.New(attachmentSizeNotice())
 	}
 	reader, err := file.Open()
 	if err != nil {
@@ -156,7 +156,7 @@ func readAttachmentFile(file core.File) ([]byte, error) {
 	defer reader.Close()
 	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if len(data) > limit {
-		return nil, errors.New(attachmentSizeNotice)
+		return nil, errors.New(attachmentSizeNotice())
 	}
 	return data, err
 }

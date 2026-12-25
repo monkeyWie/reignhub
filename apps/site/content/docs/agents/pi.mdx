@@ -3,15 +3,24 @@ title: Pi
 description: Use Pi's native RPC, streaming output and local session files.
 ---
 
-## Setup
+## Install Pi
 
-Install [Pi](https://pi.dev) on the host computer, then run `pi` and complete `/login`. For the current npm distribution:
+Install a current [Node.js](https://nodejs.org/) LTS release that meets [Pi’s requirements](https://pi.dev) on the computer that will run the agent. Install Pi in a terminal and check for version 0.84.3 or newer.
 
 ```sh
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+pi --version
 ```
 
-Use Pi 0.84.3 or newer and the Node.js version required by Pi. ReignHub connects **Pi** automatically when installed and configured; its switch defaults on. Use **Configure** if `pi` is not on your executable search path. Restart ReignHub after changing launch settings.
+## Sign in to your model provider
+
+Run `pi`, enter `/login` inside Pi and select your provider. Complete sign-in and use `/model` to check which models are available.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub. Check that **Pi** is enabled in **Settings → Agent Management**.
+2. Start a new chat, choose this computer and a working directory, then select **Pi** in the model picker. Send “Reply with OK” to check the connection.
+3. If you still see **Install**, set the full path to `pi` under **Edit Pi configuration**, save and restart. If Windows only finds `pi.cmd`, use [Windows npm setup](/docs/agents/acp#windows-npm) with `@earendil-works/pi-coding-agent/dist/bundle/cli.js`. Keep the `pi` protocol and original arguments.
 
 ## Native sessions and models
 

@@ -14,4 +14,4 @@ Repository instructions are in [AGENTS.md](AGENTS.md). The [engineering knowledg
 
 Web/Worker: `pnpm check`, `pnpm test`, `pnpm build:web`. Go: `GOWORK=off go vet ./...`, `GOWORK=off go test ./...` in each affected module (repository root and `clients/nsgo`). Select checks by scope using the validation guide; documentation-only changes do not require native rebuilds. Native UI tests require a suitable platform/toolchain. Platform build coverage is enforced by GitHub Actions.
 
-By contributing, you confirm you have the right to contribute your changes under this repository's MIT license.
+By contributing, you confirm you have the right to contribute your changes under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).

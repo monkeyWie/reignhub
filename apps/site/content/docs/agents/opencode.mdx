@@ -1,0 +1,27 @@
+---
+title: OpenCode
+description: Install the opencode command and connect a model provider.
+---
+
+## Install OpenCode
+
+Install [Node.js](https://nodejs.org/) on the computer that will run the agent. Use the npm option from the [OpenCode installation guide](https://opencode.ai/docs/).
+
+```sh
+npm install -g @opencode/cli
+opencode --version
+```
+
+## Connect a model provider
+
+Run `opencode`, enter `/connect`, choose your provider and sign in or supply its API key. Use `/models` to check that a model is available.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed OpenCode.
+2. Open **Settings → Agent Management** and find **OpenCode**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **OpenCode** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+If you installed the desktop app, check `opencode acp --help` in a terminal. ReignHub starts [`opencode acp`](https://opencode.ai/docs/acp/) automatically. If Windows finds only a `.cmd` file, set the full path to `opencode.exe` under **Edit OpenCode configuration** and keep the `acp` argument.

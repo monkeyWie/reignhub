@@ -1,21 +1,34 @@
 ---
-title: 连接你的 Agent
-description: 将 Codex、Claude Code、Pi 与 ACP Agent 带到你的每一台设备。
+title: 接入 Agent
+description: 选你要用的 Agent，查看安装、登录和启用步骤。
 ---
 
-## 选择 Agent
+在**运行 Agent 的电脑**上完成安装。如果用手机或网页控制 Mac，就在 Mac 上设置。连接后，新建会话，选择这台电脑，再从输入框的模型选择器里切换 Agent。
 
-| Agent                            | 接入方式                | 接入指南                                        |
-| -------------------------------- | ----------------------- | ----------------------------------------------- |
-| Codex                            | 当前会话持有者          | [Codex](/docs/agents/codex)                     |
-| Claude Code                      | Claude Agent ACP 适配器 | [ACP 配置](/docs/agents/acp)                    |
-| Cursor、OpenCode、Grok Build     | 官方 ACP 入口           | [ACP 配置](/docs/agents/acp)                    |
-| Antigravity、Kiro、Muse Code     | ACP                     | [ACP 配置](/docs/agents/acp)                    |
-| DeepSeek Harness、Gemini CLI     | ACP                     | [ACP 配置](/docs/agents/acp)                    |
-| Pi                               | 原生 RPC 与工具审批     | [Pi 配置](/docs/agents/pi)                      |
-| 自定义 ACP Agent                 | 可配置的本机可执行程序  | [添加 ACP Agent](/docs/agents/acp#自定义-agent) |
+## 选择安装教程
 
-在被控电脑上安装 Agent 并完成登录，就绪后 ReignHub 会自动接入。每个 Agent 的开关默认打开；暂不可用时会提供安装或配置引导。桌面、安卓和 Web 控制端共用同一套会话与消息界面。模型访问权限和使用费用由对应 Agent 服务提供。
+| 安装与启用                                        | 需要安装什么                             |
+| ------------------------------------------------- | ---------------------------------------- |
+| [Codex](/docs/agents/codex)                       | Codex 桌面版或 CLI                       |
+| [Claude Code](/docs/agents/claude-code)           | Claude Code 与 `claude-agent-acp` 适配器 |
+| [Pi](/docs/agents/pi)                             | Pi 命令行工具 `pi`                       |
+| [ZCode](/docs/agents/zcode)                       | Mac 可用桌面版，其他系统需要 ZCode CLI   |
+| [Antigravity](/docs/agents/antigravity)           | Google 的命令行工具 `agy`                |
+| [Cursor](/docs/agents/cursor)                     | Cursor CLI 的 `cursor-agent`             |
+| [DeepSeek Harness](/docs/agents/deepseek-harness) | `dsh` 和模型服务密钥                     |
+| [Gemini CLI](/docs/agents/gemini)                 | Google 的命令行工具 `gemini`             |
+| [Grok Build](/docs/agents/grok-build)             | xAI 的命令行工具 `grok`                  |
+| [Kiro](/docs/agents/kiro)                         | Kiro CLI 的 `kiro-cli`                   |
+| [Muse Code](/docs/agents/muse-code)               | Meta 的命令行工具 `muse`                 |
+| [OpenCode](/docs/agents/opencode)                 | OpenCode 命令行工具 `opencode`           |
+
+找不到你的 Agent？如果它支持 ACP，可以[添加自定义 Agent](/docs/agents/acp)。
+
+## 设置里没有开关怎么办？
+
+- **安装** 表示 ReignHub 还没找到对应的程序。打开上面的教程，检查终端命令是否可用。只安装桌面版可能还缺少命令行工具。
+- **配置指南** 表示启动遇到了问题。点开查看具体原因，按教程检查登录状态、程序路径和启动参数。
+- **开关** 默认打开。若已关闭，点击开启。安装或修改启动配置后，在托盘或菜单栏退出 ReignHub 再重新打开。
 
 ## 统一体验
 

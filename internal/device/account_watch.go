@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 type accountObserverKey struct{}
@@ -37,7 +37,7 @@ func WaitOnline(ctx context.Context, target PresenceTarget) error {
 			cancel()
 		}
 	})
-	err := watchEvents(watch, target.Service, target.Token, "/p2p/v3/signal?role=client&watch=1&id="+url.QueryEscape(target.Host))
+	err := watchEvents(watch, target.Service, target.Token, "/p2p/v1/signal?role=client&watch=1&id="+url.QueryEscape(target.Host))
 	if found {
 		return ctx.Err()
 	}
@@ -53,7 +53,7 @@ func watchEvents(ctx context.Context, service, token, path string) error {
 	if err != nil {
 		return err
 	}
-	setup, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
+	setup, stop := context.WithTimeout(ctx, qroute.StageTimeout)
 	ws, _, err := websocket.Dial(setup, "ws"+strings.TrimPrefix(base, "http")+path, accountWatchOptions("auth."+base64.RawURLEncoding.EncodeToString([]byte(token))))
 	stop()
 	if err != nil {

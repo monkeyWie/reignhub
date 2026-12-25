@@ -1,0 +1,27 @@
+---
+title: Gemini CLI
+description: 用 Google 的 gemini 命令登录并连接 ReignHub。
+---
+
+## 安装 Gemini CLI
+
+先在运行 Agent 的电脑上安装 [Node.js](https://nodejs.org/) 20 或更新版本，再按 [Gemini CLI 安装指南](https://geminicli.com/docs/get-started/installation/) 在终端安装。
+
+```sh
+npm install -g @google/gemini-cli
+gemini --version
+```
+
+## 登录或配置密钥
+
+运行 `gemini`，按提示选择账号支持的登录方式。若选择 Google 登录，在浏览器授权后返回终端。使用 Gemini API 密钥的用户可参考 [官方认证指南](https://geminicli.com/docs/get-started/authentication/)。确认终端里能发消息。
+
+## 在 ReignHub 中启用
+
+1. 在安装 Gemini CLI 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **Gemini CLI**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **Gemini CLI**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+ReignHub 调用 `gemini --acp`。在 `gemini --help` 中检查是否有 `--acp` 选项。若 Windows 只找到 `gemini.cmd`，按照 [Windows npm 配置](/docs/agents/acp#windows-npm) 使用 `@google/gemini-cli/bundle/gemini.js`，在脚本路径后保留 `--acp` 参数。

@@ -1,7 +1,7 @@
 // Run against an isolated Worker or Go server (--go-server).
 // The spawned host only exposes a fake Agent, never real local sessions.
 import assert from "node:assert/strict";
-import { smokeSite } from "./smoke-site.mts";
+import { smokeConsole, smokeSite } from "./smoke-site.mts";
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -115,25 +115,7 @@ try {
     assert.match(shell, /assets\/chat\/icon\.png/);
     assert.doesNotMatch(shell, /_next\//);
     assert.equal((await fetch(origin + "/assets/chat/icon.png")).status, 200);
-    const manifest = (await (
-      await fetch(origin + "/assets/chat/nsgo.json")
-    ).json()) as {
-      wasmSize: number;
-      wasmParts: { file: string; size: number }[];
-    };
-    assert.ok(manifest.wasmParts.length > 1);
-    let bytes = 0;
-    for (const part of manifest.wasmParts) {
-      const response = await fetch(origin + "/assets/chat/" + part.file);
-      assert.equal(response.status, 200, part.file);
-      assert.equal(
-        (await response.arrayBuffer()).byteLength,
-        part.size,
-        part.file,
-      );
-      bytes += part.size;
-    }
-    assert.equal(bytes, manifest.wasmSize);
+    await smokeConsole(origin, shell);
   }
   const service = new Service(origin, cache);
   const config = await service.config();

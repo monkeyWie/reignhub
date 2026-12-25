@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 func TestRelayUpgradeRecoversFromOneAbortedConnection(t *testing.T) {
 	var signals, relays atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/p2p/v3/relay" {
+		if r.URL.Path == "/p2p/v1/relay" {
 			if relays.Add(1) == 1 {
 				conn, _, err := w.(http.Hijacker).Hijack()
 				if err == nil {
@@ -34,14 +34,14 @@ func TestRelayUpgradeRecoversFromOneAbortedConnection(t *testing.T) {
 			return
 		}
 		defer ws.CloseNow()
-		if ws.Write(r.Context(), websocket.MessageText, []byte(`{"kind":"welcome","peer":"peer","protocol":3,"allowRelay":true}`)) != nil {
+		if ws.Write(r.Context(), websocket.MessageText, []byte(`{"kind":"welcome","peer":"peer","protocol":1,"allowRelay":true}`)) != nil {
 			return
 		}
 		_, _, _ = ws.Read(r.Context())
 	}))
 	defer server.Close()
 	var retry bool
-	ctx := connectivity.WithProgress(context.Background(), func(p connectivity.Progress) {
+	ctx := qroute.WithProgress(context.Background(), func(p qroute.Progress) {
 		if strings.Contains(p.ID, "transport-retry") {
 			retry = true
 		}

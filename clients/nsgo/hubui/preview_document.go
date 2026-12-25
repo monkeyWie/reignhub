@@ -189,7 +189,7 @@ func (d *previewDocument) view(cx *core.Scope, markdown ui.TextView, rendered bo
 		v.Selectable = core.SelectableOn
 		v.Style.WhiteSpace = core.WhiteSpaceNormal
 		if d.markdown {
-			v.Style.FontFamily = core.FontMonospace
+			v.Style.FontFamily = codeFont(cx)
 			v.Style.Padding = core.Symmetric(0, 10)
 		}
 		return v

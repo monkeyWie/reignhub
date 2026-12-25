@@ -43,25 +43,38 @@ func TestAgentSettingsRestartsOnlyAfterConfirmation(t *testing.T) {
 		return core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })
 	}, nsgotest.Size(900, 640), nsgotest.Measure())
 	app.WaitFor("id:restart-agent-codex-app", time.Second)
+	list := app.Find("id:agent-settings-list").ID
+	checkList := func() {
+		t.Helper()
+		if app.Find("id:agent-settings-list").ID != list {
+			t.Fatal("restart replaced settings")
+		}
+	}
 	app.Screenshot("agent-backend-settings")
 	if app.Exists("id:restart-agent-pi") {
 		t.Fatal("unsupported action")
 	}
+	app.Hover("id:settings-agent-codex-app")
 	app.Press("id:restart-agent-codex-app")
+	checkList()
 	app.Screenshot("agent-backend-confirm")
 	app.Press("id:cancel-agent-restart")
+	checkList()
 	if h.calls.Load() != 0 {
 		t.Fatal("cancel restarted the runtime")
 	}
+	app.Hover("id:settings-agent-codex-app")
 	app.Press("id:restart-agent-codex-app")
 	app.Press("id:confirm-agent-restart")
 	app.WaitFor("id:confirm-agent-restart-loading", time.Second)
 	h.result <- errors.New("fixture restart failed")
 	app.WaitFor("text:fixture restart failed", time.Second)
+	checkList()
 	app.Press("id:confirm-agent-restart")
 	h.result <- nil
-	app.WaitFor("id:restart-agent-codex-app", time.Second)
-	if h.calls.Load() != 2 || s.localRuntimeRevision != 1 || s.notice == "" {
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:confirm-agent-restart") })
+	checkList()
+	if h.calls.Load() != 2 || s.localRuntimeRevision != 1 || s.notice != "" {
 		t.Fatal("restart feedback or model refresh missing")
 	}
 }

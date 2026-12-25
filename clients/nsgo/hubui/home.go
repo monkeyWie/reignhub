@@ -20,37 +20,30 @@ func (s *State) home(cx *core.Scope) core.Node {
 	l := locales.For(cx)
 	ctx, cancel := context.WithCancel(s.ctx)
 	cx.Cleanup(cancel)
-	target := core.NewMemo(cx, func() string {
+	route := core.NewMemo(cx, s.homeDestination)
+	target := core.NewMemo(cx, func() string { return route.Get().host }).Get
+	ready := func() bool { return target() != "" }
+	busy := func() bool { return s.actionPending("home-workspace") }
+	capabilities := func() Object {
+		r := route.Get()
 		s.read()
-		if s.firstProjectAgent(control.LocalTarget) != "" {
-			return control.LocalTarget
-		}
-		for _, device := range s.devices {
-			id := str(device, "id")
-			if s.firstProjectAgent(id) != "" {
-				return id
+		for _, p := range s.workspace(r.host).providers {
+			if str(p, "id") == r.agent {
+				return object(p["capabilities"])
 			}
 		}
-		return ""
-	})
-	ready := func() bool { return target.Get() != "" }
-	busy := func() bool { return s.actionPending("home-workspace") }
-	type agentRoute struct{ host, agent string }
-	requested := core.NewSignal(cx, agentRoute{})
-	route := core.NewMemo(cx, func() agentRoute {
-		host := target.Get()
-		if r := requested.Get(); r.host == host && r.agent != "" && s.canCreateAt(host, r.agent) {
-			return r
-		}
-		return agentRoute{host, s.firstProjectAgent(host)}
-	})
+		return nil
+	}
+	available := core.NewMemo(cx, func() bool { r := route.Get(); return r.agent != "" && s.canCreateAt(r.host, r.agent) })
 	var stopDiscovery context.CancelFunc
 	cx.Cleanup(func() {
 		if stopDiscovery != nil {
 			stopDiscovery()
 		}
 	})
-	discover := func(r agentRoute) {
+	// A cached list is usable at once; a stale one refreshes on its own and
+	// arrives through the catalogue revision below. Only a manual refresh waits.
+	discover := func(r composerDestination, refresh bool) {
 		if stopDiscovery != nil {
 			stopDiscovery()
 		}
@@ -58,39 +51,59 @@ func (s *State) home(cx *core.Scope) core.Node {
 			s.homeModels.Set(nil)
 			return
 		}
-		path := ""
+		if !available.GetUntracked() {
+			return
+		}
+		path := r.path
 		prev := s.homeModels.GetUntracked()
-		if prev != nil && prev.source == r.host {
+		if path == "" && prev != nil && prev.source == r.host {
 			path = prev.workspace
 		}
-		pending := &modelBrowse{source: r.host, agent: r.agent, workspace: path, loading: true}
-		s.homeModels.Set(pending)
-		read, stop := context.WithTimeout(ctx, 12*time.Second)
+		base := &modelBrowse{source: r.host, agent: r.agent, workspace: path}
+		if prev != nil && prev.source == r.host && prev.agent == r.agent {
+			base.model, base.effort = prev.model, prev.effort
+			if prev.workspace == path {
+				base.permissionOptions, base.permission, base.models = prev.permissionOptions, prev.permission, prev.models
+			}
+		}
+		permissions := flag(core.Untracked(cx, capabilities), "composerSettings")
+		show := func(next *modelBrowse, current *modelBrowse) {
+			if ctx.Err() != nil || s.homeModels.GetUntracked() != current {
+				return
+			}
+			s.homeModels.Set(next)
+			if permissions && next.workspace != "" {
+				permissionCtx, cancelPermission := context.WithCancel(ctx)
+				stopDiscovery = cancelPermission
+				s.discoverHomePermission(permissionCtx, cx, r.host, r.agent, next.workspace)
+			}
+		}
+		if !refresh {
+			if models, ok := s.draftModels.lookup(s.api, composerDestination{r.host, r.agent, path}); ok {
+				show(catalogueView(base, models, nil), prev)
+				return
+			}
+		}
+		pending := *base
+		pending.loading = true
+		s.homeModels.Set(&pending)
+		// Discovery is bounded by the API. This context only ends with the view.
+		read, stop := context.WithCancel(ctx)
 		stopDiscovery = stop
 		go func() {
 			defer stop()
-			next := *pending
+			workspace := base.workspace
+			var models []Object
 			var err error
-			if next.workspace == "" {
-				next.workspace, err = s.homeWorkspacePath(read, r.host, r.agent)
+			if workspace == "" {
+				workspace, err = s.homeWorkspacePath(read, r.host, r.agent)
 			}
-			var models any
 			if err == nil {
-				models, err = rpc(read, s.api, r.host, r.agent, "", "models", Object{"fresh": true, "options": Object{"cwd": next.workspace}})
+				models, err = s.draftModels.read(read, s.api, composerDestination{r.host, r.agent, workspace}, refresh)
 			}
-			next.setCatalogue(models, err)
-			if prev != nil && prev.source == r.host && prev.agent == r.agent && prev.model != "" &&
-				slices.ContainsFunc(next.models, func(m Object) bool { return str(m, "id") == prev.model }) {
-				next.model = prev.model
-				if choices := objects(next.effortControl()["choices"]); slices.ContainsFunc(choices, func(c Object) bool { return str(c, "id") == prev.effort }) {
-					next.effort = prev.effort
-				}
-			}
-			cx.Post(func() {
-				if ctx.Err() == nil && s.homeModels.GetUntracked() == pending {
-					s.homeModels.Set(&next)
-				}
-			})
+			next := catalogueView(base, models, err)
+			next.workspace = workspace
+			cx.Post(func() { show(next, &pending) })
 		}()
 	}
 	// A confirmed local backend restart invalidates its catalogue even when
@@ -102,11 +115,18 @@ func (s *State) home(cx *core.Scope) core.Node {
 		}
 		return 0
 	})
-	cx.Effect(func() { _ = revision.Get(); discover(route.Get()) })
-	start := func() {
+	catalogue := core.NewMemo(cx, func() uint64 { s.read(); return s.modelCatalogueRevision })
+
+	cx.Effect(func() {
+		_ = revision.Get()
+		_ = available.Get()
+		_ = catalogue.Get()
+		discover(route.Get(), false)
+	})
+	start := func(onDraft func()) {
 		r := route.GetUntracked()
 		pick := s.homeModels.GetUntracked()
-		if pick == nil || pick.source != r.host || pick.agent != r.agent || pick.loading ||
+		if !available.GetUntracked() || pick == nil || pick.source != r.host || pick.agent != r.agent || pick.loading ||
 			s.selected != nil || s.dialog.GetUntracked() != "" || busy() {
 			return
 		}
@@ -120,7 +140,7 @@ func (s *State) home(cx *core.Scope) core.Node {
 			if draft := s.newProjectDraft(loc); draft != nil {
 				s.selectSession(draft)
 				s.takeHomePrompt()
-				s.send("send")
+				onDraft()
 			}
 		}
 		if pick.workspace != "" {
@@ -137,7 +157,7 @@ func (s *State) home(cx *core.Scope) core.Node {
 	}
 	disabled := func() bool {
 		pick := s.homeModels.Get()
-		return !ready() || pick == nil || pick.loading || busy() || strings.TrimSpace(s.homeDraft.Get()) == ""
+		return !available.Get() || pick == nil || pick.loading || busy() || strings.TrimSpace(s.homeDraft.Get()) == ""
 	}
 	submit := func(text string) {
 		if busy() {
@@ -145,53 +165,25 @@ func (s *State) home(cx *core.Scope) core.Node {
 		}
 		s.homeDraft.Set(text)
 		if !disabled() {
-			start()
+			start(func() { s.send("send") })
 		}
 	}
-	inputHeight := core.NewSignal(cx, core.Points(46))
-	field := editorInput{TestID: "home-input", Label: l.HomePrompt(), Placeholder: l.HomePrompt(), Value: s.homeDraft.Get, Disabled: busy, OnChange: func(text string) {
-		s.restoreSession = nil
-		s.homeDraft.Set(text)
-	}, Multiline: true, NoAutoCorrect: true, SubmitBehavior: messageSubmitBehavior(cx), OnSubmit: submit,
-	}
-	styleStartEditor(cx, &field, inputHeight)
-	project := core.Show{When: ready, Then: func(cx *core.Scope) core.Node {
-		name := func() string { s.read(); return s.environmentName(target.Get()) }
-		v := button(cx, "home-project", "", lucide.Folder, "ghost", func() {
-			s.createProject = nil
-			s.dialog.Set("create:home")
-		}).(core.View)
-		v.LabelFunc = func() string { return name() + " · ~/.reignhub/workspace · " + l.HomeChooseProject() }
-		v.Tooltip = tooltipCard(cx, dynamicText(cx, v.LabelFunc, 12, false))
-		v.Disabled = busy
-		v.Style.FlexShrink, v.Style.MinWidth = core.Shrink(1), core.Pt(0)
-		v.Children = append(v.Children, singleLine(cx, func() string {
-			if cx.Env().Window().Width < 620 {
-				return name()
-			}
-			dir := "~/.reignhub/workspace"
-			if pick := s.homeModels.Get(); pick != nil && pick.workspace != "" {
-				dir = pick.workspace
-			}
-			return name() + " · " + dir
-		}, 12, true))
-		return v
-	}}
-	action := core.Show{When: ready, Then: func(cx *core.Scope) core.Node {
+	model := core.Show{When: ready, Then: func(cx *core.Scope) core.Node {
 		return core.Dynamic(func(cx *core.Scope) core.Node {
-			host := target.Get()
+			host := target()
 			return core.Untracked(cx, func() core.Node {
 				open := core.NewSignal(cx, false)
 				cx.Effect(func() {
 					if open.Get() {
 						if pick := s.homeModels.GetUntracked(); pick != nil && pick.err != "" {
-							discover(route.GetUntracked())
+							discover(route.GetUntracked(), true)
 						}
 					}
 				})
 				return s.modelPicker(cx, host, busy, open, s.homeModels, func(id string) {
-					requested.Set(agentRoute{host, id})
-				}, func() {}, func() { discover(route.GetUntracked()) })
+					s.homeChoice = composerDestination{host: host, agent: id, path: route.GetUntracked().path}
+					s.changed()
+				}, func() {}, func() { discover(route.GetUntracked(), true) })
 			})
 		})
 	}, Else: func(cx *core.Scope) core.Node {
@@ -200,25 +192,30 @@ func (s *State) home(cx *core.Scope) core.Node {
 		}
 		return button(cx, "home-add-device", l.AddDevice(), lucide.MonitorSmartphone, "ghost", func() { s.dialog.Set("devices") })
 	}}
-	send := core.View{TestID: "home-send", Role: core.RoleButton, Label: l.HomeSend(), Disabled: disabled, Busy: busy,
-		OnPress: func(core.PressEvent) { submit(s.homeDraft.GetUntracked()) },
-		Style:   core.Style{Width: core.Pt(40), Height: core.Pt(40), CornerRadius: 20, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-		StyleFunc: func() core.Style {
-			st := filledButtonStyle(cx)
-			st.Disabled = &core.Style{Opacity: core.Alpha(.35)}
-			return st
-		}, Children: []core.Node{core.Show{When: busy, Then: func(cx *core.Scope) core.Node { return actionSpinner(cx, "home-preparing", l.HomeSend(), true, 18) }, Else: func(cx *core.Scope) core.Node {
-			return core.Icon{SVG: lucide.ArrowUp(), Style: core.Style{Width: core.Pt(18), Height: core.Pt(18)}}
-		}}}}
-	editor := core.View{TestID: "home-editor-viewport", Style: core.Style{Overflow: core.Hidden, MinWidth: core.Pt(0)}, Children: []core.Node{field}}
-	card := startComposerCard(cx, "home-composer", editor, row(project, spacer(), action, send))
+	composer := s.composerCard(cx, composerContent{
+		home: true, centered: !s.bottomStartComposer(cx),
+		disabled: busy, submit: submit, openDraft: start,
+		model: model, settings: s.homePermissionPicker,
+		canAttach: func() bool {
+			caps := capabilities()
+			return flag(caps, "imageInput") || flag(caps, "fileInput")
+		},
+		attachDisabled: func() bool {
+			pick := s.homeModels.Get()
+			return !available.Get() || pick == nil || pick.loading || busy()
+		},
+		action: composerAction{
+			id: "home-send", loadingID: "home-preparing", label: l.HomeSend,
+			disabled: disabled, busy: busy, press: func() { submit(s.homeDraft.GetUntracked()) },
+		},
+	})
 	if s.bottomStartComposer(cx) {
-		card.Style.Width = core.Length{}
-		card.Style.AlignSelf = core.AlignStretch
-		card.Style.Margin = core.Edges{Left: 10, Right: 10, Bottom: 10}
+		composer.Style.Width = core.Length{}
+		composer.Style.AlignSelf = core.AlignStretch
+		composer.Style.Margin = core.Edges{Left: 10, Right: 10, Bottom: 10}
 	}
 	return core.View{TestID: "workspace-home", Style: fill, StyleFunc: func() core.Style { return s.conversationSurface(cx) },
-		Children: []core.Node{s.startComposerLayout(cx, l.HomeHeading(), card)}}
+		Children: []core.Node{s.startComposerLayout(cx, l.HomeHeading, composer)}}
 }
 
 func (s *State) homeWorkspacePath(ctx context.Context, host, agent string) (string, error) {
@@ -229,18 +226,27 @@ func (s *State) homeWorkspacePath(ctx context.Context, host, agent string) (stri
 	if path := str(object(v), "path"); path != "" {
 		return path, nil
 	}
-	return "", errors.New("设备未返回工作目录")
+	return "", errors.New(locales.Current().DeviceNoWorkspace())
 }
 
 func (s *State) takeHomePrompt() {
+	if pick, d := s.homeModels.GetUntracked(), s.projectDraft(s.selected); pick != nil && d != nil && pick.source == d.Target && pick.agent == d.Agent && pick.permission != "" {
+		d.PermissionControl, d.Permission = str(pick.permissionOptions, "id"), pick.permission
+		d.permissionOptions = pick.permissionOptions
+		s.updateProjectEffort(d)
+		s.saveProjectDrafts()
+	}
+	s.setReferences(false, s.homeReferences)
+	s.homeReferences = nil
 	s.changeDraft(s.homeDraft.GetUntracked())
 	s.homeDraft.Set("")
+	s.homeChoice = composerDestination{}
 	s.homeModels.Set(nil)
 }
 
 func (s *State) local(cx *core.Scope) core.Node {
 	return core.Scroll{TestID: "local-dashboard", Style: fill, Children: []core.Node{
-		core.View{Style: core.Style{Padding: core.Edges{Top: 4, Right: 4, Bottom: 12}}, Children: []core.Node{s.localOverview(cx, ""), s.deviceCacheButton(cx, control.LocalTarget)}},
+		core.View{Style: core.Style{Padding: core.Edges{Top: 4, Right: 4, Bottom: 12}}, Children: []core.Node{s.localOverview(cx, ""), s.defaultHostButton(cx, control.LocalTarget), s.deviceCacheButton(cx, control.LocalTarget)}},
 	}}
 }
 
@@ -328,10 +334,11 @@ func (s *State) localAccess(cx *core.Scope) core.Node {
 		})
 		return rows
 	}, func(a, b []Object) bool { return reflect.DeepEqual(a, b) })
+	l := locales.For(cx)
 	return core.View{Style: core.Style{Gap: 20}, Children: []core.Node{
-		label(cx, "首次连接需本机确认；配置密码后，输入正确密码可自动授权。", 13, true),
-		actionRow(button(cx, "set-password", "设置访问密码", nil, "outline", func() { s.dialogReturn = "local-access"; s.dialog.Set("password") }), core.Show{When: func() bool { s.read(); return flag(s.host, "passwordEnabled") }, Then: func(cx *core.Scope) core.Node {
-			return s.actionButton(cx, "clear-password", "关闭密码访问", nil, "ghost", func() { s.call("clear-password", "host.password", Object{"clearPassword": true}, nil) })
+		label(cx, l.PasswordAccessHint(), 13, true),
+		actionRow(button(cx, "set-password", l.SetPasswordTitle(), nil, "outline", func() { s.dialogReturn = "local-access"; s.dialog.Set("password") }), core.Show{When: func() bool { s.read(); return flag(s.host, "passwordEnabled") }, Then: func(cx *core.Scope) core.Node {
+			return s.actionButton(cx, "clear-password", l.DisablePasswordAccess(), nil, "ghost", func() { s.call("clear-password", "host.password", Object{"clearPassword": true}, nil) })
 		}}),
 		sectionDivider(cx),
 		label(cx, locales.For(cx).AuthorizedControllers(), 15, false),
@@ -347,9 +354,67 @@ func (s *State) localAccess(cx *core.Scope) core.Node {
 					return locales.For(cx).ControllerAuthorizedAt(at.Format("2006-01-02 15:04"))
 				}, 11, true)
 			}}
-			return row(controllerIdentity(cx, g, authorizedAt), spacer(), s.actionButton(cx, action, "撤销授权", nil, "ghost", func() {
+			return row(controllerIdentity(cx, g, authorizedAt), spacer(), s.actionButton(cx, action, l.RevokeAuthorization(), nil, "ghost", func() {
 				s.call(action, "host.revoke", Object{"client": client}, nil)
 			}))
 		})}},
 	}}
+}
+
+// Resolve permissions independently so a slow settings read never delays the model list.
+func (s *State) discoverHomePermission(parent context.Context, cx *core.Scope, target, agent, path string) {
+	go func() {
+		v, err := rpc(parent, s.api, target, agent, "", "composer.settings", Object{"options": Object{"cwd": path}, "fresh": true})
+		if err != nil {
+			return
+		}
+		cx.Post(func() {
+			pick := s.homeModels.GetUntracked()
+			if parent.Err() != nil || pick == nil || pick.source != target || pick.agent != agent || pick.workspace != path || pick.loading {
+				return
+			}
+			for _, c := range objects(v) {
+				if str(c, "kind") == "permission" && len(objects(c["choices"])) > 0 {
+					next := *pick
+					next.permissionOptions = c
+					s.homeModels.Set(&next)
+					break
+				}
+			}
+		})
+	}()
+}
+
+func (s *State) homePermissionPicker(cx *core.Scope) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		pick := s.homeModels.Get()
+		if pick == nil || pick.permissionOptions == nil || pick.loading {
+			return nil
+		}
+		c := copyObject(pick.permissionOptions)
+		if pick.permission != "" {
+			c["selected"], c["selectedLabel"], c["selectedPermission"] = pick.permission, "", ""
+		} else if str(c, "selected") == "" {
+			c["selectedLabel"] = locales.For(cx).AgentDefault()
+		}
+		id, selected, title, options, modes, fullIDs, full := composerOptions(cx, c)
+		return permissionPicker(cx, id, title, selected, options, modes, fullIDs, full, s.narrowLayout(), func(value string) {
+			if value == selected {
+				return
+			}
+			apply := func() {
+				if s.homeModels.GetUntracked() != pick || s.selected != nil {
+					return
+				}
+				next := *pick
+				next.permission = value
+				s.homeModels.Set(&next)
+			}
+			if fullIDs[value] {
+				s.confirmFullAccess(pick.source, pick.agent, apply)
+			} else {
+				apply()
+			}
+		})
+	})
 }

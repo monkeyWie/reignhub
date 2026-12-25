@@ -10,6 +10,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"golang.org/x/image/bmp"
 )
 
@@ -38,7 +39,7 @@ func (s *State) prepareBitmapUpload(u *Upload) {
 				return
 			}
 			if err != nil {
-				u.Status, u.Error = "failed", "无法读取图片："+err.Error()
+				u.Status, u.Error = "failed", s.messages().ImageReadFailed(err.Error())
 				s.changed()
 				return
 			}
@@ -95,7 +96,7 @@ func bitmapPNG(ctx context.Context, data []byte) ([]byte, error) {
 		return nil, err
 	}
 	if config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 16_000_000 {
-		return nil, fmt.Errorf("图片尺寸超出支持范围")
+		return nil, fmt.Errorf("%s", locales.Current().ImageDimensionsUnsupported())
 	}
 	img, err := bmp.Decode(&imageInputReader{ctx: ctx, Reader: bitmapReader(data)})
 	if err != nil {
@@ -131,7 +132,7 @@ func (w *imageInputWriter) Write(b []byte) (int, error) {
 		return 0, err
 	}
 	if w.out.Len()+len(b) > 50<<20 {
-		return 0, fmt.Errorf("图片超过 50 MB")
+		return 0, fmt.Errorf("%s", locales.Current().ImageExceeds50MB())
 	}
 	return w.out.Write(b)
 }

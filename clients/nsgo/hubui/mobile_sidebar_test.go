@@ -8,37 +8,54 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestMobileSessionSwipeActions(t *testing.T) {
+func TestMobileSessionLongPressKeepsSidebar(t *testing.T) {
+	if target := nsgotest.Target(); target != "" && target != "android" && target != "ios_simulator" {
+		t.Skip("requires touch layout")
+	}
 	var s *State
+	var row, original, title string
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
-		s.setAppearance("light")
+		source := s.sessions[1]
+		source["providerId"] = "codex-app"
+		object(s.workspace("remote").providers[0]["capabilities"])["sessionRename"] = true
+		row, original, title = "id:"+sessionRowID("all", source), s.key(), str(source, "title")
 		return s.workspaceView(cx)
-	}, nsgotest.Size(320, 680), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	}, nsgotest.Size(360, 780), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
 	showSessionDirectory(t, app)
-	ss := s.sessions[2]
-	key := sessionIdentity(ss)
-	selector := func(section string) string { return "id:swipe-" + sessionRowID(section, ss) }
-	app.WaitFor(selector("pinned"), time.Second)
-	app.Drag(selector("pinned"), core.Point{X: 90})
-	app.Advance(500 * time.Millisecond)
-	app.Screenshot("swipe-session-pin")
-	app.Press(selector("pinned") + " >> role:button 取消置顶")
-	app.WaitFor(selector("all"), time.Second)
-	if s.pinned[key] != 0 {
-		t.Fatal("unpin missed the selected row")
+	openMenu := func() {
+		t.Helper()
+		app.LongPress(row)
+		if nsgotest.Target() == "" {
+			// Android can report the inner button's press on release even
+			// after the outer context menu has recognized the hold.
+			app.Report(nsgotest.Event{ID: app.Find(row).ID, Kind: nsgotest.EventPress})
+		}
+		app.Advance(350 * time.Millisecond)
+		if !app.Exists("id:mobile-sidebar") || !app.Exists("id:session-rename-action") || previewValue(app, s.key) != original {
+			t.Fatal("releasing a long press navigated away from the session menu")
+		}
 	}
-	app.Post(func() { s.setAppearance("dark"); s.changed() })
-	app.Settle()
-	app.SwipeAction(selector("all"), "pin")
-	app.WaitFor(selector("pinned"), time.Second)
-	app.Drag(selector("pinned"), core.Point{X: -90})
-	app.Advance(500 * time.Millisecond)
-	app.Screenshot("swipe-session-remove")
-	app.Press(selector("pinned") + " >> role:button 移除")
-	app.WaitUntil(time.Second, func() bool { return s.dialog.GetUntracked() == "remove-session" })
-	if sessionIdentity(s.removalTarget) != key || s.pinned[key] == 0 {
-		t.Fatal("swipe must ask before removing the selected session")
+	openMenu()
+	app.Press("id:session-rename-action")
+	app.WaitFor("id:session-name", time.Second)
+	if app.Find("id:session-name").Text != title {
+		t.Fatal("rename targeted the wrong session")
+	}
+	app.Press("id:cancel-rename-session")
+	app.WaitForGone("id:dialog-rename-session", time.Second)
+	openMenu()
+	app.Press("id:session-remove-action")
+	app.WaitFor("id:cancel-remove-session", time.Second)
+	if previewValue(app, func() string { return str(s.removalTarget, "title") }) != title {
+		t.Fatal("removal targeted the wrong session")
+	}
+	app.Press("id:cancel-remove-session")
+	app.WaitForGone("id:dialog-remove-session", time.Second)
+	app.Press(row)
+	app.WaitForGone("id:mobile-sidebar", time.Second)
+	if previewValue(app, s.key) == original {
+		t.Fatal("a normal tap after dismissal did not select the session")
 	}
 }
 

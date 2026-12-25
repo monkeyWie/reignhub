@@ -81,7 +81,7 @@ test("explicit Chinese URLs stay available and language negotiation never touche
     "/account",
     "/admin",
     "/api/search",
-    "/p2p/v3/config",
+    "/p2p/v1/config",
     "/_next/static/a.js",
     "/og/en.png",
     "/unknown",

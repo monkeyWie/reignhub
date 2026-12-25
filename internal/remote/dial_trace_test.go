@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 func TestDialTraceIdentifiesWaitingForUpgradeResponse(t *testing.T) {
@@ -20,8 +20,8 @@ func TestDialTraceIdentifiesWaitingForUpgradeResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var mu sync.Mutex
-	steps := []connectivity.Progress{}
-	ctx = connectivity.WithProgress(ctx, func(p connectivity.Progress) { mu.Lock(); steps = append(steps, p); mu.Unlock() })
+	steps := []qroute.Progress{}
+	ctx = qroute.WithProgress(ctx, func(p qroute.Progress) { mu.Lock(); steps = append(steps, p); mu.Unlock() })
 	go func() {
 		select {
 		case <-received:

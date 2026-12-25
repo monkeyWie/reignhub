@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestCopyFeedbackTimerStopsWithWorkspace(t *testing.T) {
@@ -16,7 +17,7 @@ func TestCopyFeedbackTimerStopsWithWorkspace(t *testing.T) {
 			s = newState(cx, newDemoAPI())
 			return s.copyButton(cx, "copy-fixture", "Copy", "ghost", func() string { return "fixture" })
 		}}
-	})
+	}, nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	app.Press("id:copy-fixture")
 	app.Find("role:button 已复制")
 	app.Post(func() { s.cx.Post(func() { mounted.Set(false) }) })

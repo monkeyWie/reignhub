@@ -13,7 +13,7 @@ Select checks by affected behavior. Documentation-only changes do not require na
 
 ## Go modules and build entry
 
-Root and `clients/nsgo` are separate modules. For full regression at feature or PR submission, run these commands in each affected module.
+Root, `clients/nsgo` and `sdk/qent` are separate modules. Transport changes require checks in all three. Run `QENT_CHROME=/path/to/chrome bash sdk/qent/verify.sh` for the standalone SDK, browser and local Worker integration. For full regression at feature or PR submission, run these commands in each affected module.
 
 ```sh
 GOWORK=off go vet ./...
@@ -61,6 +61,11 @@ frame crashes.
 
 After changing the locally running Mac application's runtime/UI, rebuild and restart ReignHub while preserving data. Do not restart Codex App or send real Agent messages as a fixture.
 
+Before restarting a desktop, run the installed
+executable with `agent activity`. Wait until `running` and `waiters`
+are both zero. Request a normal quit and verify the process exits before
+replacing the bundle. Leave any collaboration warning for the user.
+
 For a normal desktop launch after local installation, use
 `/usr/bin/env -i /usr/bin/open -a "$HOME/Applications/ReignHub.app"` with the installed bundle path.
 Launch Services supplies the user's GUI session environment. Running plain
@@ -87,6 +92,8 @@ pnpm exec tsx scripts/platform/smoke-worker.mts http://127.0.0.1:18788 --go-serv
 ```
 
 Despite its name, the script tests both runtimes with a fake Agent. Initialize local D1 from `packages/worker-core/schema.sql` before starting Worker; see [development](../../apps/site/content/docs/contributing/development.mdx). Do not overwrite a running debug instance, database or paired identity. CI also checks Go archives and containers; see [ci.yml](../../.github/workflows/ci.yml).
+
+The hosted site and both self-hosted servers use NSGo's split Web build. Keep the generated loader and `nsgo.json` together. The console ships the client-decoded gzip variants for code and data, so browsers need gzip support in `DecompressionStream`. Serve these files as bytes with immutable caching. Raw memory data can exceed Cloudflare's 25 MiB asset limit. For loader changes, open a release build in a fresh browser, interrupt a startup chunk and verify that retry reaches the workspace.
 
 Go defaults to HTTP 26330 and TCP/UDP probes 26331 and native relay 26332 on UDP and TCP, all configurable. Plain `go build` does not embed freshly built console assets. Use `pnpm build:web` with an external asset directory for source development, or the package builder for embedded releases. [Operations](../../deploy/service/README.md) and `scripts/ci/smoke-server.py` cover startup, assets, SQLite and probes.
 

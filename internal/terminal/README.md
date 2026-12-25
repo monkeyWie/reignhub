@@ -85,9 +85,15 @@ user to check execution after reconnecting. Reads and resizing failing during a
 pending write retain that same uncertainty. Resize requests coalesce without
 blocking the UI thread.
 
-Limits: 16 retained terminals per host, 4 concurrent terminal reads per peer
-(separate from ordinary request slots), 400 by 160 cells, 4 MiB per frame,
-512 KiB engine scrollback, 32 KiB per input RPC and 1 MiB per paste. Because NSGo's
+Limits: 16 retained terminals per host, 16 concurrent terminal control calls and
+16 concurrent terminal reads per peer (64 per host, isolated from ordinary Agent
+reads, watches and attachment transfers), 400 by 160 cells, 4 MiB per frame,
+512 KiB engine scrollback, 32 KiB per input RPC and 1 MiB per paste. Terminal
+open/attach (small snapshots), input, resize and close use `Interactive`
+transport priority; bounded `terminal.read` echo (up to 16 KiB within a 64 KiB
+burst / 64 KiB/s per-peer token bucket) uses `Normal` priority, while sustained
+floods or oversized frames demote to `Bulk` so `terminal.input` (such as
+Ctrl+C), chat and navigation remain responsive. Because NSGo's
 asynchronous input queue has no public backpressure hook, total accepted input
 is capped at 16 MiB per shell lifetime. Opening a new shell resets that budget.
 At most 4,096 terminal IDs are retained during one host lifetime. Exceeding a
@@ -101,8 +107,8 @@ requires a valid pairing and grant plus the desktop's
 persisted `RemoteTerminalEnabled` setting, which defaults to true when absent. An explicit false persists across restarts. Only local
 `host.terminal.enabled` changes it. Permission is checked before dispatch and
 again before a successful response, including an in-flight read. Revocation
-blocks further access but does not kill a running command; application shutdown
-still cleans it up.
+blocks further interactive access. The PTY remains alive until termination or
+application shutdown.
 
 The UI retries transient attachment failures up to five connection attempts with
 bounded backoff; it does not automatically repeat creation or input. Definite
@@ -110,7 +116,31 @@ permission, missing-terminal, replaced-attachment and expired-grant failures sto
 retrying. Reconnect attaches to the existing process. An exited/missing terminal
 offers explicit reopen with a new ID after confirming termination. A host without terminal support shows an update hint instead of opening a local shell.
 
+## Device Link
+
+The desktop listener limits direct work to four simultaneous operations.
+The host accepts up to four [commands](direct.go) and eight open
+[transfers](files.go). Disabling Device Link stops direct work on the host.
+The interactive terminal permission is independent. Closing the manager also cancels commands and discards partial files.
+
+Run a program with a separate argument vector and no implicit shell. The
+working directory defaults to the host user's home. Commands have two minutes
+and capture up to 64 KiB per output stream. A nonzero exit is a command
+result. Cancellation can leave side effects and never authorizes a retry.
+
+Paths must be absolute or start with `~/`. Transfer one regular file at a time
+through sequential blocks. Check source metadata and SHA-256 before publishing
+a destination. Create a private temporary file in the destination directory
+and hard-link it to the final name so a concurrent creator always wins.
+Filesystems without hard links reject publication. Discard idle handles and
+partial files after 90 seconds. A lost finish response requires checking the
+destination.
+
 ## Verification
+
+- Root `go test -race ./internal/terminal ./internal/clienthub -run TestDirect`
+  covers command and transfer limits, consent, ownership, cancellation and
+  binary round trips over an isolated encrypted relay.
 
 - Root `go test -race ./internal/terminal ./internal/control ./internal/remote -run TestTerminal`
   covers owner isolation, retained frames, cancellation, limits, duplicate input,

@@ -77,7 +77,13 @@ func TestOfflineDeviceIsolationAndForget(t *testing.T) {
 	if arr(v)[0]["autoReconnect"] == true {
 		t.Fatal("disconnect did not stop automatic reconnect")
 	}
-	_, e = a.Call(ctx, "client.forget", Object{"id": "one"}, "", nil)
+	cleanup := Object{"id": "one", "disconnectedOnly": true}
+	a.busy["one"] = func() { t.Error("cancelled a handshake for cleanup") }
+	if _, e = a.Call(ctx, "client.forget", cleanup, "", nil); e == nil {
+		t.Fatal("removed a connecting device")
+	}
+	delete(a.busy, "one")
+	_, e = a.Call(ctx, "client.forget", cleanup, "", nil)
 	if e != nil {
 		t.Fatal(e)
 	}

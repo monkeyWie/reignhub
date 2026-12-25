@@ -16,27 +16,22 @@ var brandLogos = func() map[string]*core.SVG {
 	return logos
 }()
 
-// Provider identity, rather than display names or model choices, selects the
-// artwork. Unrecognized/custom Providers retain a neutral generic Agent icon.
-func agentIcon(providerID string) *core.SVG {
-	key := ""
-	switch providerID {
-	case "codex-app":
-		key = "openai"
-	case "claude-code":
-		key = "claude"
-	case "deepseek-harness":
-		key = "deepseek"
-	case "gemini":
-		key = "googlegemini"
-	case "grok-build":
-		key = "grok"
-	case "muse-code":
-		key = "muse"
-	case "antigravity", "cursor", "kiro", "opencode", "pi", "zcode":
-		key = providerID
+func compactBrandMark(cx *core.Scope, size core.Points) core.Node {
+	return core.Icon{SVG: brandLogos["reignhub"],
+		Style:     core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.Shrink(0)},
+		StyleFunc: func() core.Style { return core.Style{Color: palette(cx).readingText} }}
+}
+
+var agentLogos = func() map[string]*core.SVG {
+	logos := map[string]*core.SVG{}
+	for id, svg := range brandicons.AgentSVGs() {
+		logos[id] = core.MustParseSVG(svg)
 	}
-	if svg := brandLogos[key]; svg != nil {
+	return logos
+}()
+
+func agentIcon(providerID string) *core.SVG {
+	if svg := agentLogos[providerID]; svg != nil {
 		return svg
 	}
 	return lucide.Bot()
@@ -44,8 +39,4 @@ func agentIcon(providerID string) *core.SVG {
 
 func agentGlyph(cx *core.Scope, providerID string, size core.Points) core.Node {
 	return glyph(cx, func() *core.SVG { return agentIcon(providerID) }, size)
-}
-
-func sessionIcon(session Object) func() *core.SVG {
-	return func() *core.SVG { return agentIcon(str(session, "providerId")) }
 }

@@ -15,15 +15,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
+	"github.com/monkeyWie/qent/packet"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 // Enrollment is returned only to the authenticated owner of this role.
 // The node checks a fresh proof of possession on every transport connection.
 type Enrollment struct {
 	Region string `json:"region,omitempty"`
-	nativepath.Endpoint
+	packet.Endpoint
 	Namespace string `json:"namespace"`
 	Issuer    string `json:"issuer,omitempty"`
 	Grant     string `json:"grant,omitempty"`
@@ -45,7 +45,7 @@ func signingMAC(key []byte, parts ...string) []byte {
 	return m.Sum(nil)
 }
 func memberKey(secret []byte, namespace, issuer, host, device, role string) []byte {
-	return signingMAC(secret, "reign-member-v2", namespace, issuer, host, device, role)
+	return signingMAC(secret, "reign-member-v1", namespace, issuer, host, device, role)
 }
 
 var regionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{0,32}$`)
@@ -77,7 +77,7 @@ func (s *Server) Enroll(namespace, host, device, role, authority string, key ed2
 			}
 			address = net.JoinHostPort(name, s.nativePort)
 		}
-		nodes = append(nodes, RelayNode{nativepath.Endpoint{Address: address, Pin: s.nativePin}, authorizationKey(key), ""})
+		nodes = append(nodes, RelayNode{packet.Endpoint{Address: address, Pin: s.nativePin}, authorizationKey(key), ""})
 	}
 	slices.SortFunc(nodes, func(a, b RelayNode) int {
 		if a.Pin == b.Pin {
@@ -206,9 +206,9 @@ func (r *Routes) Nodes() []*Enrollment {
 func (r *Routes) DiagnosticNodes(registered func(*Enrollment) bool) []map[string]any {
 	var out []map[string]any
 	for _, n := range r.Nodes() {
-		udp := connectivity.NodeAddress(n.AddressFor("QUIC"))
-		tcp := connectivity.NodeAddress(n.AddressFor("TCP"))
-		wss := connectivity.NodeAddress(n.WSS)
+		udp := qroute.NodeAddress(n.AddressFor("QUIC"))
+		tcp := qroute.NodeAddress(n.AddressFor("TCP"))
+		wss := qroute.NodeAddress(n.WSS)
 		if udp == "" && tcp == "" && wss == "" {
 			continue
 		}
@@ -238,7 +238,7 @@ func (s *RouteCredentials) Current(e *Enrollment) *Enrollment {
 	}
 	return e
 }
-func (s *RouteCredentials) Renew(ctx context.Context, l *nativepath.Link, e *Enrollment) {
+func (s *RouteCredentials) Renew(ctx context.Context, l *packet.Link, e *Enrollment) {
 	if s == nil || e == nil || e.Issuer == "" {
 		return
 	}
@@ -262,7 +262,7 @@ func (s *RouteCredentials) Renew(ctx context.Context, l *nativepath.Link, e *Enr
 				return
 			}
 			if next := n.Grant; next != last {
-				if err := l.Send(ctx, nativepath.GrantLane, []byte(next)); err != nil {
+				if err := l.Send(ctx, packet.GrantLane, []byte(next)); err != nil {
 					l.Close()
 					return
 				}

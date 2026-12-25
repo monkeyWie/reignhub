@@ -1,11 +1,15 @@
 package hubui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/monkeyWie/reignhub/pkg/persistence"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/monkeyWie/reignhub/internal/provider"
+	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
 func (s *State) refreshAfterSend(key, target, provider, session string, reconcile bool) {
@@ -37,40 +41,48 @@ func (s *State) refreshAfterSend(key, target, provider, session string, reconcil
 // Local messages are an overlay, never synthetic Agent turns. Only a fresh
 // complete snapshot may clear a definitively failed submission without an echo.
 type outgoingMessage struct {
-	PendingTitle string          `json:"pendingTitle,omitempty"`
-	ID           string          `json:"id"`
-	Text         string          `json:"text"`
-	Model        string          `json:"model,omitempty"`
-	Status       string          `json:"status"`
-	Error        string          `json:"error,omitempty"`
-	KeepForRetry bool            `json:"keepForRetry,omitempty"`
-	Timestamp    int64           `json:"timestamp"`
-	FinishedAt   time.Time       `json:"finishedAt"`
-	Attachments  []Object        `json:"attachments,omitempty"`
-	PreviousTurn string          `json:"previousTurn,omitempty"`
-	Known        map[string]bool `json:"known"`
-	Anchors      []string        `json:"anchors"`
+	PromptSpans  provider.PromptSpans `json:"promptSpans,omitempty"`
+	References   composerReferences   `json:"references,omitempty"`
+	PendingTitle string               `json:"pendingTitle,omitempty"`
+	ID           string               `json:"id"`
+	Text         string               `json:"text"`
+	Model        string               `json:"model,omitempty"`
+	Status       string               `json:"status"`
+	Error        string               `json:"error,omitempty"`
+	FailureCode  string               `json:"failureCode,omitempty"`
+	KeepForRetry bool                 `json:"keepForRetry,omitempty"`
+	Timestamp    int64                `json:"timestamp"`
+	FinishedAt   time.Time            `json:"finishedAt"`
+	Attachments  []Object             `json:"attachments,omitempty"`
+	PreviousTurn string               `json:"previousTurn,omitempty"`
+	Known        map[string]bool      `json:"known"`
+	Anchors      []string             `json:"anchors"`
 }
 
 func (s *State) restoreOutgoing(t Object) {
 	if s.outgoing == nil {
 		s.outgoing = map[string][]*outgoingMessage{}
 	}
-	if _, exists := s.outgoing[s.key()]; exists {
-		return
-	}
-	if _, exists := t["localMessages"]; !exists {
-		return
-	}
-	var pending []*outgoingMessage
-	b, _ := json.Marshal(t["localMessages"])
-	_ = json.Unmarshal(b, &pending)
-	for _, m := range pending {
-		if m.Status == "sending" {
-			m.Status, m.Error, m.FinishedAt = "uncertain", "发送结果尚未确认，连接恢复后将同步", time.Now()
+	key := s.key()
+	pending, exists := s.outgoing[key]
+	if !exists {
+		if _, exists := t["localMessages"]; !exists {
+			return
 		}
+		b, _ := json.Marshal(t["localMessages"])
+		_ = json.Unmarshal(b, &pending)
+		for _, m := range pending {
+			if m.Status == "sending" || m.Status == "queueing" {
+				m.Status, m.Error, m.FinishedAt = "uncertain", s.messages().OutgoingUnconfirmed(), time.Now()
+			}
+		}
+		s.outgoing[key] = pending
 	}
-	s.outgoing[s.key()] = pending
+	// Switching away invalidates the previous lookup. Check again on return
+	// without replacing the in-memory delivery state.
+	if len(pending) > 0 && flag(t, "_localOlder") {
+		s.checkInitialEcho(pending)
+	}
 }
 
 func (s *State) snapshotProjection() Object {
@@ -101,9 +113,9 @@ func snapshotOutgoing(messages []*outgoingMessage) []*outgoingMessage {
 	return pending
 }
 
-func newOutgoingMessage(body, model string, uploads []*Upload) *outgoingMessage {
+func newOutgoingMessage(prompt submittedPrompt, model string, uploads []*Upload) *outgoingMessage {
 	now := time.Now()
-	m := &outgoingMessage{ID: fmt.Sprintf("local-%d", now.UnixNano()), Text: body, Model: model, Status: "sending", Timestamp: now.UnixMilli(), Known: map[string]bool{}}
+	m := &outgoingMessage{ID: fmt.Sprintf("local-%d", now.UnixNano()), Text: prompt.text, PromptSpans: prompt.spans, References: prompt.references, Model: model, Status: "sending", Timestamp: now.UnixMilli(), Known: map[string]bool{}}
 	for _, u := range uploads {
 		kind := "file"
 		if strings.HasPrefix(u.MIME, "image/") {
@@ -116,6 +128,10 @@ func newOutgoingMessage(body, model string, uploads []*Upload) *outgoingMessage 
 }
 
 func (s *State) queueOutgoing(body string, uploads []*Upload, title string) *outgoingMessage {
+	return s.queueOutgoingFor(submittedPrompt{text: body}, uploads, title, s.inputMethod(activeTurn(s.transcript) != nil))
+}
+
+func (s *State) queueOutgoingFor(body submittedPrompt, uploads []*Upload, title, method string) *outgoingMessage {
 	if s.reading != nil {
 		s.latestPage()
 	}
@@ -140,19 +156,38 @@ func (s *State) queueOutgoing(body string, uploads []*Upload, title string) *out
 		}
 	}
 	s.outgoing[s.key()] = append(s.outgoing[s.key()], m)
-	d := s.drafts[s.key()]
-	d.History = nil
-	s.drafts[s.key()] = d
-	s.submittedDraft, s.submittedDraftSession = s.draft.GetUntracked(), s.key()
-	s.draft.Set("")
-	s.uploads = nil
-	s.persistDraft()
+
+	s.consumeDraft()
+	if method == "queue.add" {
+		// The queue has its own preview. Keep only the unconfirmed receipt
+		// until the host accepts the input or the editor needs recovery.
+		m.Status = "queueing"
+		s.persistSending()
+		return m
+	}
 	// Append the local row directly. Hashing and snapshot serialization must
 	// not delay the send button's first pending frame.
-	s.messageRows = append(s.messageRows, Message{ID: m.ID, Role: "user", Text: m.Text, Timestamp: m.Timestamp, Attachments: m.Attachments, Delivery: m.Status})
+	s.messageRows = append(s.messageRows, Message{ID: m.ID, Role: "user", Text: m.Text, PromptSpans: m.PromptSpans, Timestamp: m.Timestamp, Attachments: m.Attachments, Delivery: m.Status})
 	s.persistSending()
 	s.timeline.jumpToLatest()
 	return m
+}
+
+func (s *State) consumeDraft() {
+	d := s.drafts[s.key()]
+	d.History, d.References = nil, nil
+	s.drafts[s.key()] = d
+	s.submittedDraft, s.submittedDraftSession = s.draft.GetUntracked(), s.key()
+	s.draft.Set("")
+	if s.composerComposing && s.composerRef != nil {
+		// A native editor can defer the controlled clear while text is marked.
+		// An empty edit at a collapsed caret ends composition without blurring
+		// the field or deleting a selection. Keep this in the send batch.
+		s.composerRef.SetSelection(0, 0)
+		s.composerRef.InsertText("")
+	}
+	s.uploads = nil
+	s.persistDraft()
 }
 
 // Queue delivery immediately, including when the first transcript is still loading.
@@ -176,15 +211,13 @@ func (s *State) retryOutgoing(id string) {
 		for _, a := range m.Attachments {
 			ids = append(ids, str(a, "id"))
 		}
-		method := "send"
-		if activeTurn(s.transcript) != nil {
-			method = "steer"
-		}
+		method := s.inputMethod(activeTurn(s.transcript) != nil)
 		extra := Object{"text": m.Text, "attachments": ids, "turn": str(activeTurn(s.transcript), "id")}
 		if m.Model != "" {
 			extra["model"] = m.Model
 		}
 		m.Status, m.Error, m.FinishedAt = "sending", "", time.Time{}
+		m.FailureCode = ""
 		m.KeepForRetry = false
 		// Change only the local delivery row before the first pending frame;
 		// retrying does not require projecting the entire remote history again.
@@ -192,6 +225,7 @@ func (s *State) retryOutgoing(id string) {
 		for i := range rows {
 			if rows[i].ID == m.ID {
 				rows[i].Delivery, rows[i].DeliveryError = m.Status, ""
+				rows[i].FailureCode = ""
 			}
 		}
 		s.messageRows = rows
@@ -202,17 +236,20 @@ func (s *State) retryOutgoing(id string) {
 }
 
 func matchesOutgoing(m *outgoingMessage, row Message) bool {
-	if row.Role != "user" || m.Known[row.ID] || strings.TrimSpace(displayText(row)) != m.Text {
+	if row.Role != "user" || m.Known[row.ID] || strings.TrimSpace(executionText(row)) != m.Text {
 		return false
 	}
-	if len(m.Attachments) != len(row.Attachments) {
+	// Files linked from the message body are not uploads. Older cached
+	// Codex rows can contain both in the same attachment collection.
+	inputs := userInputAttachments(row)
+	if len(m.Attachments) != len(inputs) {
 		return false
 	}
 	// Attachment IDs change when Codex imports inputs; content hashes remain stable.
 	used := map[int]bool{}
 	for _, a := range m.Attachments {
 		found := false
-		for i, remote := range row.Attachments {
+		for i, remote := range inputs {
 			if !used[i] && str(a, "sha256") != "" && str(a, "sha256") == str(remote, "sha256") {
 				found, used[i] = true, true
 				break
@@ -241,25 +278,11 @@ func (s *State) reconcileOutgoing(freshSince time.Time) {
 		for _, row := range rows {
 			if !used[row.ID] && matchesOutgoing(m, row) {
 				used[row.ID], found = true, true
-				if s.confirmedRowKeys == nil {
-					s.confirmedRowKeys = make(map[string]string)
-				}
-				s.confirmedRowKeys[row.ID] = m.ID
-				s.replaceOutgoingAnchor(m.ID, []string{row.ID})
-				for _, other := range s.outgoing[s.key()] {
-					if other != m {
-						if other.Known == nil {
-							other.Known = map[string]bool{}
-						}
-						other.Known[row.ID] = true
-					}
-				}
+				s.confirmOutgoing(m, row.ID)
 				break
 			}
 		}
 		if found {
-			m.Status = "confirmed"
-			s.markOutgoingRemoved(m.ID)
 			continue
 		}
 		// An accepted command can precede its history echo, even after a fresh read.
@@ -271,18 +294,117 @@ func (s *State) reconcileOutgoing(freshSince time.Time) {
 		}
 		kept = append(kept, m)
 	}
+	removed := len(kept) < len(s.outgoing[s.key()])
 	s.outgoing[s.key()] = kept
+	if removed && s.snapshots != nil && s.snapshots.storage != nil {
+		// Even an offline cache hit must retire the accepted copy durably.
+		s.persistSending()
+	}
+}
+
+func (s *State) confirmOutgoing(m *outgoingMessage, id string) {
+	if s.confirmedRowKeys == nil {
+		s.confirmedRowKeys = make(map[string]string)
+	}
+	s.confirmedRowKeys[id] = m.ID
+	s.replaceOutgoingAnchor(m.ID, []string{id})
+	for _, other := range s.outgoing[s.key()] {
+		if other != m {
+			if other.Known == nil {
+				other.Known = map[string]bool{}
+			}
+			other.Known[id] = true
+		}
+	}
+
+	m.Status = "confirmed"
+	s.markOutgoingRemoved(m.ID)
+}
+
+// Opening a long conversation may restore the pending first message without
+// the original user item. Read only that landmark from the local store.
+// Never ask an Agent for more history or reissue a submission here.
+func (s *State) checkInitialEcho(pending []*outgoingMessage) {
+	if s.snapshots == nil || s.cx == nil {
+		return
+	}
+	store := s.snapshots.storage
+	nav, ok := store.(persistence.NavigationDAO)
+	if !ok {
+		return
+	}
+	index := slices.IndexFunc(pending, func(m *outgoingMessage) bool {
+		return m.Status == "accepted" && m.PreviousTurn == "" && len(m.Anchors) == 0 && m.Timestamp > 0
+	})
+	if index < 0 {
+		return
+	}
+	m := pending[index]
+	key, generation := s.key(), s.sessionGeneration
+	route := persistence.Session{Env: s.target, Provider: str(s.selected, "providerId"), ID: str(s.selected, "id")}
+	go func() {
+		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+		defer cancel()
+		first, ok := firstCachedUser(ctx, store, nav, route)
+		if !ok {
+			return
+		}
+		s.cx.Post(func() {
+			if s.ctx.Err() != nil || s.key() != key || s.sessionGeneration != generation || m.Status != "accepted" {
+				return
+			}
+			i := slices.Index(s.outgoing[key], m)
+			if i < 0 || !matchesInitialEcho(m, first) {
+				return
+			}
+			s.confirmOutgoing(m, first.ID)
+			s.outgoing[key] = slices.Delete(s.outgoing[key], i, i+1)
+			s.persistSending()
+			s.rebuildMessages()
+			s.changed()
+		})
+	}()
+}
+
+func firstCachedUser(ctx context.Context, store historyStorage, nav persistence.NavigationDAO, route persistence.Session) (Message, bool) {
+	landmarks, err := nav.Navigation(ctx, route)
+	if err != nil || len(landmarks) == 0 {
+		return Message{}, false
+	}
+	first := landmarks[0]
+	before := first.Position
+	before.Item++
+	page, err := store.ReadPage(ctx, route, persistence.PageQuery{Before: &before, Limit: 1})
+	if err != nil {
+		return Message{}, false
+	}
+	for _, row := range messages(page.View()) {
+		if row.ID == first.ID && row.Role == "user" {
+			return row, true
+		}
+	}
+	return Message{}, false
+}
+
+func matchesInitialEcho(m *outgoingMessage, first Message) bool {
+	// An older page can begin with a previous identical request. Require
+	// corroborating time evidence before matching outside the loaded window.
+	const tolerance = 30 * time.Second
+	return first.Timestamp > 0 && m.Timestamp > 0 && time.UnixMilli(first.Timestamp).Sub(time.UnixMilli(m.Timestamp)).Abs() <= tolerance && matchesOutgoing(m, first)
 }
 
 // A different controller may own other pending sends in this same session.
 func (s *State) markOutgoingRemoved(id string) {
+	s.markOutgoingRemovedFor(s.key(), id)
+}
+
+func (s *State) markOutgoingRemovedFor(key, id string) {
 	if s.snapshots == nil || s.snapshots.storage == nil {
 		return
 	}
 	if s.outgoingRemoved == nil {
 		s.outgoingRemoved = make(map[string]map[string]bool)
 	}
-	key := s.key()
 	if s.outgoingRemoved[key] == nil {
 		s.outgoingRemoved[key] = make(map[string]bool)
 	}
@@ -327,6 +449,8 @@ func (s *State) liveDisplay() Object {
 }
 
 func (s *State) rebuildMessages() {
+	defer s.indexLoadedPrompts()
+	defer s.insertActivityRows()
 	s.livePage = s.projectLivePage()
 	var questions map[historyRowID]string
 	for _, a := range s.approvals {
@@ -394,6 +518,9 @@ func (s *State) rebuildMessages() {
 	}
 	buckets := make([][]Message, len(s.messageRows)+1)
 	for _, m := range s.outgoing[s.key()] {
+		if m.Status == "queueing" {
+			continue
+		}
 		position := -1
 		if m.Anchors == nil {
 			position = len(s.messageRows) - 1
@@ -405,7 +532,7 @@ func (s *State) rebuildMessages() {
 			}
 		}
 		positions[m.ID] = position
-		buckets[position+1] = append(buckets[position+1], Message{ID: m.ID, Role: "user", Text: m.Text, Timestamp: m.Timestamp, Attachments: m.Attachments, Delivery: m.Status, DeliveryError: m.Error})
+		buckets[position+1] = append(buckets[position+1], Message{ID: m.ID, Role: "user", Text: m.Text, PromptSpans: m.PromptSpans, Timestamp: m.Timestamp, Attachments: m.Attachments, Delivery: m.Status, DeliveryError: m.Error, FailureCode: m.FailureCode})
 	}
 	rows := make([]Message, 0, len(s.messageRows)+len(s.outgoing[s.key()]))
 	rows = append(rows, buckets[0]...)

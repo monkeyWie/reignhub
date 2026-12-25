@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/clienthub"
 	"github.com/monkeyWie/reignhub/internal/config"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/host"
 	"github.com/monkeyWie/reignhub/internal/provider"
@@ -54,7 +54,7 @@ func TestDeployedWorkerNativeRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hub.Close()
-	trace := connectivity.WithProgress(ctx, func(p connectivity.Progress) { t.Log(p.Stage, p.Message, p.Detail) })
+	trace := qroute.WithProgress(ctx, func(p qroute.Progress) { t.Log(p.Stage, p.Message, p.Detail) })
 	saved, err := hub.Connect(trace, origin, info["connectionId"].(string), info["public"].(string), "isolated-fixture-password", "Isolated relay test controller", true)
 	if err != nil {
 		t.Fatal(err)

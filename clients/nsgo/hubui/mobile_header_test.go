@@ -125,3 +125,93 @@ func testMobileHeader(t *testing.T, dark bool) {
 func waitCompactConnection(app *nsgotest.App, status string) {
 	app.WaitUntil(time.Second, func() bool { return app.Find("id:connection-status-demo-device").Props.Label == status })
 }
+
+func TestCompactTitleInformation(t *testing.T)     { testCompactTitleInformation(t, false) }
+func TestCompactTitleInformationDark(t *testing.T) { testCompactTitleInformation(t, true) }
+
+func testCompactTitleInformation(t *testing.T, dark bool) {
+	if target := nsgotest.Target(); target != "" && target != "android" && target != "ios_simulator" {
+		t.Skip("phone layout")
+	}
+	var s *State
+	const title = "排查 Linux 桌面通知在后台不显示的问题"
+	const host = "Studio Mac mini"
+	providerID, agent := choose(dark, "claude-code", "codex-app"), choose(dark, "Claude Code", "Codex")
+	mode := choose(dark, "dark", "light")
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, newDemoAPI())
+		s.applyColors()
+		s.setAppearance(mode)
+		s.width.Set(320)
+		s.target = "demo-device"
+		s.devices = []Object{{"id": s.target, "name": host, "platform": "darwin", "connected": true}}
+		s.providers = []Object{{"id": providerID, "name": agent}}
+		s.selected = Object{"id": "compact-title", "providerId": providerID, "title": title, "cwd": "/Users/demo/Projects/gopeed"}
+		s.applyCataloguePage(providerID, []Object{s.selected}, false)
+		s.model = choose(dark, "Claude Opus", "GPT-5.4")
+		s.setTranscript(outgoingTranscript(Object{"id": "answer", "role": "assistant", "text": "已检查通知服务，接下来验证后台发送和点击打开的行为。"}))
+		return core.View{Style: fill.Merge(core.Style{PaddingEnv: core.EnvEdges{Bottom: core.EnvSafeArea}}), Children: []core.Node{s.conversation(cx, true)}}
+	}, nsgotest.Size(320, 690), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN", Dark: dark}))
+	const pill, info, subtitle, field = "id:conversation-title-pill", "id:conversation-info-panel", "id:conversation-subtitle", "id:chat-input"
+	app.Settle()
+	bounds := func(id string) core.Bounds { return globalBounds(app.Find(id)) }
+	box, icon := bounds(pill), bounds("id:conversation-agent-icon")
+	if icon.Origin.X < box.Origin.X+box.Size.Width/2 || icon.Origin.Y < box.Origin.Y+box.Size.Height/2 || icon.Origin.X+icon.Size.Width > box.Origin.X+box.Size.Width || app.Find(subtitle).Text != "gopeed" {
+		t.Fatalf("bad title layout: %v %v %v", box, icon, bounds(subtitle))
+	}
+	entry := app.Find(field).ID
+	if label := app.Find(pill).Props.Label; !strings.Contains(label, host) || !strings.Contains(label, agent) {
+		t.Fatalf("missing device or Agent in title label %q", label)
+	}
+	app.Screenshot("compact-title-" + mode)
+	app.Press(pill)
+	app.WaitFor(info, time.Second)
+	app.Settle()
+	panel := app.Find(info).ID
+	app.Find("id:conversation-info-device >> text:" + host)
+	app.Find("id:conversation-info-agent >> text:" + agent)
+	app.Find("id:conversation-info-path >> text:\"/Users/demo/Projects/gopeed\"")
+	app.Screenshot("compact-details-" + mode)
+	app.Post(func() {
+		s.devices[0]["name"] = "Office workstation"
+		s.selected["title"] = "检查通知"
+		s.selected["cwd"] = ""
+		s.changed()
+	})
+	app.WaitFor("id:conversation-info-device >> text:Office workstation", time.Second)
+	if app.Find(info).ID != panel || app.Exists("id:conversation-info-path") || app.Find(subtitle).Text != "Office workstation" {
+		t.Fatal("metadata refresh lost panel or retained stale content")
+	}
+	app.Back()
+	app.WaitForGone(info, time.Second)
+	if app.Find(field).ID != entry || bounds(pill) != box {
+		t.Fatal("inspecting conversation replaced input or shifted header")
+	}
+	app.Press(field)
+	app.Type(field, "保留草稿")
+	if nsgotest.Target() == "android" {
+		app.WaitUntil(3*time.Second, func() bool {
+			return previewValue(app, func() bool { return s.cx.Env().KeyboardHeight() > 0 })
+		})
+		app.Advance(350 * time.Millisecond)
+	}
+	app.Post(func() {
+		s.devices[0]["name"] = "Remote development machine — Shanghai office, Linux workstation 02"
+		s.selected["cwd"] = "/srv/" + strings.Repeat("long-project-directory/", 12)
+		s.changed()
+	})
+	app.Settle()
+	app.Press(pill)
+	app.WaitFor(info, time.Second)
+	app.Settle()
+	app.Screenshot("compact-details-keyboard-" + mode)
+	details := bounds(info)
+	if details.Origin.X < 0 || details.Origin.X+details.Size.Width > bounds("id:conversation").Size.Width || app.Find(field).Text != "保留草稿" {
+		t.Fatal("overflowing details or draft lost", details)
+	}
+	app.Post(func() {
+		s.selected = Object{"id": "another", "providerId": "pi", "title": "另一个会话"}
+		s.changed()
+	})
+	app.WaitForGone(info, time.Second)
+}

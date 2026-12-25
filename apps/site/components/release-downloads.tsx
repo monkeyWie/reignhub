@@ -160,7 +160,7 @@ export function ReleaseDownloads({
             <Code2 size={25} />
             <h2>{t("从源码构建")}</h2>
             <p className="download-arch">Go + NSGo · Next.js</p>
-            <span className="site-tag">MIT</span>
+            <span className="site-tag">MITNC-1.0</span>
             <p>
               {t(
                 "使用自己的默认服务地址，或为目标平台构建原生客户端。版本与工具链以仓库为准。",

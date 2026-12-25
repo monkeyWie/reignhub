@@ -23,6 +23,8 @@ type Call func(context.Context, string, Request) (Response, error)
 
 type Mapping struct {
 	Origin    string
+	upstream  string
+	call      Call
 	listeners []net.Listener
 	server    *http.Server
 	cancel    context.CancelFunc
@@ -62,7 +64,7 @@ func Listen(parent context.Context, source *url.URL, localPort, storageScope str
 		authority = net.JoinHostPort(name, port)
 	}
 	authority = strings.TrimSuffix(authority, ":80")
-	m := &Mapping{Origin: "http://" + authority, listeners: listeners, cancel: cancel}
+	m := &Mapping{Origin: "http://" + authority, upstream: Origin(source), call: call, listeners: listeners, cancel: cancel}
 	// Cookie domains span ports. Only forward upstream cookies belonging to this mapping.
 	cookiePrefix := "rh_" + token() + "_"
 	hosts := map[string]bool{authority: true}
@@ -171,6 +173,21 @@ func (m *Mapping) URL(u *url.URL) *url.URL {
 
 func (m *Mapping) Port() string { return strconv.Itoa(m.listeners[0].Addr().(*net.TCPAddr).Port) }
 
+// Probe checks the owning device, not the controller's live loopback listener.
+// Any HTTP response proves reachability, including 404 and 405. Never replay
+// a page route, its query, or browser cookies during this check.
+func (m *Mapping) Probe(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, m.upstream+"/", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (roundTripper{call: m.call}).RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
 func (m *Mapping) stop() {
 	// Serve may not have registered its listener yet when a mapping is
 	// immediately closed and the controller reuses its chosen local port.
@@ -206,6 +223,9 @@ func (t roundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if v.ID == "" || v.Status < 100 || v.Status > 599 {
 		return nil, errors.New("无效的预览响应")
+	}
+	if v.Header == nil {
+		v.Header = make(http.Header)
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	body := &remoteBody{id: v.ID, ctx: ctx, cancel: cancel, call: t.call}

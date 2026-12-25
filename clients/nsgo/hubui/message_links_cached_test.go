@@ -132,3 +132,78 @@ func TestPhoneScreenshotLinksFromReopenedOlderPage(t *testing.T) {
 		app.Press("id:preview-close")
 	}
 }
+
+func TestPhoneDownloadFromCachedAgentLink(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses an isolated directory picker")
+	}
+	const agent, session, turn, item = "codex-app", "chat", "earlier", "answer"
+	home, cwd, save := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	file := filepath.Join(home, "Downloads", "preview.apk")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte("test apk"), 10240)
+	if err := os.WriteFile(file, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	text := "[下载测试包](<" + filepath.ToSlash(file) + ">)"
+	store := assets.New(t.TempDir())
+	row := provider.Item{ID: item, Type: "agentMessage", Role: "assistant", Text: text}
+	store.ExportMessageLinks(t.Context(), assets.Scope(agent, session), cwd, turn, &row, nil)
+	host := &control.Dispatcher{Providers: map[string]provider.Provider{agent: codex.New(config.Config{}, "", nil, store)}, Assets: store}
+	api := &linkHost{demoAPI: newDemoAPI(), host: host}
+	var pick func(string, error)
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, api)
+		s.target, s.selected = "remote", Object{"providerId": agent, "id": session}
+		s.downloads.pick = func(_ *core.Scope, done func(string, error)) { pick = done }
+		message := Message{ID: turn + "|" + item, Turn: turn, Role: "assistant", Text: text}
+		return core.View{Style: fill, Children: []core.Node{s.message(cx, func() Message { return message }), s.downloadButton(cx)}}
+	}, nsgotest.Size(360, 780), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	app.PressAt("text:下载测试包", core.Point{X: 10, Y: 12})
+	app.WaitUntil(2*time.Second, func() bool { return pick != nil })
+	app.Post(func() { pick(save, nil) })
+	app.WaitUntil(3*time.Second, func() bool {
+		data, err := os.ReadFile(filepath.Join(save, "preview.apk"))
+		return err == nil && bytes.Equal(data, want)
+	})
+}
+
+func TestInlineImageFromArchivedExportWithoutMetadata(t *testing.T) {
+	const agent, session = "codex-app", "chat"
+	home, cwd := t.TempDir(), t.TempDir()
+	pictures := filepath.Join(home, "Pictures", "ReignHub")
+	if err := os.MkdirAll(pictures, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(pictures, "compact-title-light.png")
+	data := gridPhotoPNG(t, 360, 96)
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	body := "**默认状态**\n\n![顶部概要](<" + filepath.ToSlash(file) + ">)"
+	store := assets.New(t.TempDir())
+	item := provider.Item{ID: "answer", Type: "agentMessage", Role: "assistant", Text: body}
+	store.ExportMessageLinks(t.Context(), assets.Scope(agent, session), cwd, "turn", &item, nil)
+	if len(item.Attachments) != 1 || item.Attachments[0].State != "ready" {
+		t.Fatal("expected an archived image")
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	api := &linkHost{demoAPI: newDemoAPI(), host: &control.Dispatcher{Providers: map[string]provider.Provider{agent: codex.New(config.Config{}, "", nil, store)}, Assets: store}}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, api)
+		s.target, s.selected = "remote", Object{"id": session, "providerId": agent}
+		m := Message{ID: "turn|answer", Role: "assistant", Turn: "turn", Text: body}
+		return core.View{Style: fill, Children: []core.Node{s.message(cx, func() Message { return m }), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
+	}, nsgotest.Size(320, 700), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	selector := "id:attachment-" + item.Attachments[0].ID
+	app.WaitFor(selector, 3*time.Second)
+	app.Press(selector)
+	app.WaitFor("id:preview-image", time.Second)
+	app.WaitUntil(3*time.Second, func() bool { return bytes.Equal(app.Find("id:preview-image").Image.Source.Data, data) })
+}

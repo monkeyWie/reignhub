@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm AS go-toolchain
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS go-toolchain
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS build
 COPY --from=go-toolchain /usr/local/go /usr/local/go
 COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
@@ -9,6 +9,7 @@ COPY package.json pnpm-lock.yaml ./
 RUN apt-get update && apt-get install -y --no-install-recommends zip && rm -rf /var/lib/apt/lists/*
 RUN corepack pnpm install --frozen-lockfile --ignore-scripts
 COPY go.mod go.sum LICENSE ./
+COPY sdk/qent ./sdk/qent
 COPY internal ./internal
 COPY pkg ./pkg
 COPY cmd/reignhub-server ./cmd/reignhub-server

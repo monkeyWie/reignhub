@@ -34,7 +34,7 @@ public final class ConnectionService extends Service {
     private static final ArrayList<NsgoView.HostReply> pending = new ArrayList<>();
     static Consumer<Boolean> listener;
     static Runnable networkListener;
-    private final HashMap<String,String> taskStates = new HashMap<>();
+    private final HashMap<String,JSONObject> runningTasks = new HashMap<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
@@ -123,10 +123,11 @@ public final class ConnectionService extends Service {
     private Notification.Builder notification(String channel, String title, String body, JSONObject task) {
         Intent open = new Intent(this, RasActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        if (task != null) open.putExtra(SESSION, task.toString());
-        int request = task == null ? CONNECTION : task.optString("key").hashCode();
-        PendingIntent press = PendingIntent.getActivity(this, request, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, channel).setSmallIcon(android.R.drawable.stat_notify_sync)
+        // PendingIntent identity ignores extras. Distinguish sessions even
+        // when their Java hash codes collide, and update the current route.
+        if (task != null) open.setAction(SESSION + "." + task.optString("key")).putExtra(SESSION, task.toString());
+        PendingIntent press = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_stat_reignhub)
                 .setContentTitle(title).setContentText(body).setContentIntent(press)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setShowWhen(false);
     }
@@ -155,22 +156,24 @@ public final class ConnectionService extends Service {
     private void updateTask(JSONObject task) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
             return;
-        String key = task.optString("key"), state = task.optString("status");
-        String version = state + ":" + task.optBoolean("connected");
-        String previousVersion = taskStates.put(key, version);
-        String previous = previousVersion == null ? "" : previousVersion.split(":", 2)[0];
-        if (!version.equals(previousVersion)) {
-            boolean running = "inProgress".equals(state);
-            // Completion is meaningful only for a run this process observed.
-            if (running || "inProgress".equals(previous)) {
-                String label = running && !task.optBoolean("connected") ? "连接中断，等待同步" : task.optString("label");
-                Notification.Builder b = notification(running ? CHANNEL : TASKS, task.optString("title", "Agent 会话"), label, task)
-                        .setOngoing(running).setAutoCancel(!running).setShowWhen(true);
-                if (running) b.setProgress(0, 0, task.optBoolean("connected")).setOnlyAlertOnce(true);
-                else if (state.equals(previous)) b.setOnlyAlertOnce(true);
-                getSystemService(NotificationManager.class).notify("task:" + key, 0, b.build());
-            }
+        String key = task.optString("key"), turn = task.optString("turnId");
+        boolean running = "inProgress".equals(task.optString("status"));
+        boolean connected = task.optBoolean("connected");
+        JSONObject previous = runningTasks.get(key);
+        boolean sameTurn = previous != null && turn.equals(previous.optString("turnId"));
+        if (running) {
+            if (sameTurn && connected == previous.optBoolean("connected")) return;
+            runningTasks.put(key, task);
+        } else {
+            // A late completion must not replace a newer run in the same session.
+            if (!sameTurn) return;
+            runningTasks.remove(key);
         }
+        String label = running && !connected ? "连接中断，等待同步" : task.optString("label");
+        Notification.Builder b = notification(running ? CHANNEL : TASKS, task.optString("title", "Agent 会话"), label, task)
+                .setOngoing(running).setAutoCancel(!running).setShowWhen(true);
+        if (running) b.setProgress(0, 0, connected).setOnlyAlertOnce(true);
+        getSystemService(NotificationManager.class).notify("task:" + key, 0, b.build());
     }
 
     private void renewWake() {
@@ -194,8 +197,7 @@ public final class ConnectionService extends Service {
         // Do not leave a running notification after the user disconnects or
         // removes the app's task; retain completed notifications for reading.
         NotificationManager manager = getSystemService(NotificationManager.class);
-        for (Map.Entry<String,String> task : taskStates.entrySet())
-            if (task.getValue().startsWith("inProgress:")) manager.cancel("task:" + task.getKey(), 0);
+        for (String key : runningTasks.keySet()) manager.cancel("task:" + key, 0);
         stopForeground(STOP_FOREGROUND_REMOVE);
         if (listener != null) listener.accept(false);
         super.onDestroy();

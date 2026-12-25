@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/config"
+	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 	"github.com/monkeyWie/reignhub/pkg/codediff"
@@ -53,21 +57,22 @@ type zcodeRuntime struct {
 	newSession     bool
 	mode, cwd      string
 	stopStandalone context.CancelFunc
-	settings       zcodeModelSettings
+	settings       zcodeSettings
 	catalogSlot    chan struct{}
 	catalogCWD     string
 	catalogAccount string
 	catalogAt      time.Time
-	catalog        zcodeModelSettings
+	catalog        zcodeSettings
 	account        string // fingerprint of the overlay this process last received
 	memory         bool
+	v4             bool
 	// 0 sends every preference, 1 drops the one runtimes before 4.0 reject and
 	// 2 is the reply every runtime accepts.
 	preferencesLevel int
 }
 
 func newZCode(ctx context.Context, p *Provider, id string) (*zcodeRuntime, error) {
-	cmd, err := agentCommand(p.life, p.def, nil, "")
+	cmd, err := agentCommand(p.life, p.sessionDefinition(id), nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -87,19 +92,118 @@ func newZCode(ctx context.Context, p *Provider, id string) (*zcodeRuntime, error
 		}
 		return nil, err
 	}
+	// Prefer the v4 command gateway when available (enables mid-turn guide/steer)
+	// and fall back cleanly to v1 session/* on older runtimes.
+	r.v4 = r.probeV4(ctx)
 	// Each process owns its provider registry. Discovery is best effort: models
 	// that need no account stay usable when the overlay cannot be pushed.
 	_ = r.pushAccountConfig(ctx)
 	return r, nil
 }
 
+func (r *zcodeRuntime) probeV4(ctx context.Context) bool {
+	var response struct {
+		Clock *struct {
+			InstanceID string `json:"instanceId"`
+		} `json:"clock"`
+	}
+	params := map[string]any{
+		"commands": []map[string]any{{"sessionId": nil, "commandId": "reignhub-v4-probe"}},
+		"clock":    true,
+	}
+	err := r.client.Call(ctx, "v4/commands/query", params, &response)
+	return err == nil && response.Clock != nil && response.Clock.InstanceID != ""
+}
+
+func (r *zcodeRuntime) supportsV4() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.v4
+}
+
+func (r *zcodeRuntime) disableV4() {
+	r.mu.Lock()
+	r.v4 = false
+	r.mu.Unlock()
+}
+
 func (r *zcodeRuntime) Close() error { return r.client.Close() }
 func (r *zcodeRuntime) Alive() bool  { return r.client.Alive() }
 func (r *zcodeRuntime) Capabilities() provider.Capabilities {
-	return provider.Capabilities{ComposerSettings: true, History: true, Create: true, Send: true, Streaming: true, Interrupt: true, Approvals: true}
+	return provider.Capabilities{Steer: r.supportsV4(), QueueInput: true, ImageInput: true, FileInput: true, Usage: r.host != nil && r.host.zcodeLogin != nil, ComposerSettings: true, History: true, Create: true, Send: true, Streaming: true, Interrupt: true, Approvals: true}
 }
-func (r *zcodeRuntime) Steer(context.Context, string) error {
-	return errors.New("请等待 ZCode 完成当前回复")
+
+type zcodeV4Ack struct {
+	CommandID  string `json:"commandId"`
+	Status     string `json:"status"`
+	ReasonCode string `json:"reasonCode"`
+	Message    string `json:"message"`
+	Result     *struct {
+		Type     string `json:"type"`
+		Delivery string `json:"delivery"`
+		InputID  string `json:"inputId"`
+	} `json:"result"`
+}
+
+func (r *zcodeRuntime) callV4Command(ctx context.Context, sessionID, cmdType string, payload map[string]any) (zcodeV4Ack, error) {
+	var ack zcodeV4Ack
+	params := map[string]any{
+		"commandId": device.Random()[:16],
+		"clientId":  "reignhub",
+		"sessionId": sessionID,
+		"type":      cmdType,
+		"payload":   payload,
+		"issuedAt":  time.Now().UnixMilli(),
+	}
+	err := r.client.Call(ctx, "v4/command", params, &ack)
+	return ack, err
+}
+
+func zcodeMethodNotFound(err error) bool {
+	var refused *rpc.Error
+	return errors.As(err, &refused) && refused.Code == -32601
+}
+
+func (r *zcodeRuntime) Steer(ctx context.Context, text string) error {
+	r.mu.Lock()
+	v4, standalone, id, active := r.v4, r.standalone, r.native, r.turnDone != nil
+	r.mu.Unlock()
+	if !v4 || standalone {
+		return errors.New("请等待 ZCode 完成当前回复")
+	}
+	if id == "" || !active {
+		return provider.ErrTurnChanged
+	}
+	steerCtx, cancel := context.WithTimeout(ctx, zcodeSendTimeout)
+	ack, err := r.callV4Command(steerCtx, id, "sendText", map[string]any{
+		"text":              text,
+		"requestedDelivery": "guide",
+	})
+	cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		if zcodeMethodNotFound(err) {
+			r.disableV4()
+			return errors.New("当前 ZCode 版本不支持生成中插话")
+		}
+		return r.sendFailure(err)
+	}
+	if ack.Status == "" {
+		return errZCodeSendUnconfirmed
+	}
+	if ack.Status != "accepted" {
+		msg := strings.ToLower(ack.Message)
+		if ack.ReasonCode == "activePrompt" || strings.Contains(msg, "no_active_turn") || strings.Contains(msg, "turn_not_steerable") {
+			return provider.ErrTurnChanged
+		}
+		if known := ack.rejection(); known != nil {
+			return known
+		}
+		return errors.New("ZCode 未接受插话消息")
+	}
+	return nil
 }
 
 func (r *zcodeRuntime) Open(ctx context.Context, cwd, native string) (string, error) {
@@ -142,8 +246,8 @@ func (r *zcodeRuntime) Open(ctx context.Context, cwd, native string) (string, er
 	r.mu.Lock()
 	r.native = id
 	r.newSession = native == ""
-	r.settings = snapshot.Settings.Model
-	current := r.settings.Current.ProviderID
+	r.settings = snapshot.Settings
+	current := r.settings.Model.Current.ProviderID
 	if current == "" {
 		current = snapshot.Settings.Model.LastUsed.ProviderID
 	}
@@ -157,7 +261,7 @@ func (r *zcodeRuntime) Open(ctx context.Context, cwd, native string) (string, er
 		}
 	}
 	r.standalone = r.useStandalone(current)
-	r.cwd, r.mode = cwd, snapshot.Session.Mode
+	r.cwd, r.mode = cwd, snapshot.Settings.liveMode()
 	r.mu.Unlock()
 	params = map[string]any{"sessionId": id, "deliveryKind": "desktop-continuous"}
 	if err := r.client.Call(ctx, "session/subscribe", params, nil); err != nil {
@@ -210,9 +314,104 @@ func (r *zcodeRuntime) bindNewSession(id string) error {
 	return r.host.persist(r.localID)
 }
 
-func (r *zcodeRuntime) Prompt(ctx context.Context, text string, files []provider.Attachment, _ []string, model string) error {
-	if len(files) != 0 {
-		return errors.New("ZCode 暂时仅支持发送文本")
+// ZCode receives paths verified by the host's session-scoped input store.
+type zcodeAttachment struct {
+	Type string `json:"type"`
+	Path string `json:"path"`
+}
+
+type zcodeV4Attachment struct {
+	Ref      string `json:"ref"`
+	FileName string `json:"fileName"`
+	MIME     string `json:"mime"`
+	Bytes    int64  `json:"bytes"`
+}
+
+func zcodeAttachments(paths []string) []zcodeAttachment {
+	out := make([]zcodeAttachment, 0, len(paths))
+	for _, path := range paths {
+		kind := "file"
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".gif", ".jpeg", ".jpg", ".png", ".webp":
+			kind = "image"
+		case ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi":
+			kind = "video"
+		case ".pdf":
+			kind = "pdf"
+		}
+		out = append(out, zcodeAttachment{Type: kind, Path: path})
+	}
+	return out
+}
+
+func zcodeAttachmentMIME(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".pdf":
+		return "application/pdf"
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".mov":
+		return "video/quicktime"
+	case ".webm":
+		return "video/webm"
+	case ".mkv":
+		return "video/x-matroska"
+	case ".avi":
+		return "video/x-msvideo"
+	}
+	if typ := mime.TypeByExtension(filepath.Ext(path)); typ != "" {
+		if semi := strings.IndexByte(typ, ';'); semi >= 0 {
+			typ = strings.TrimSpace(typ[:semi])
+		}
+		if typ != "" {
+			return typ
+		}
+	}
+	return "application/octet-stream"
+}
+
+func zcodeV4Attachments(files []provider.Attachment, paths []string) []zcodeV4Attachment {
+	out := make([]zcodeV4Attachment, 0, len(paths))
+	for i, path := range paths {
+		var name, mimeType string
+		var size int64
+		if i < len(files) {
+			name, mimeType, size = strings.TrimSpace(files[i].Name), strings.TrimSpace(files[i].MIME), files[i].Size
+		}
+		if name == "" {
+			name = filepath.Base(path)
+		}
+		if mimeType == "" {
+			mimeType = zcodeAttachmentMIME(path)
+		}
+		if size <= 0 {
+			if info, err := os.Stat(path); err == nil {
+				size = info.Size()
+			}
+		}
+		out = append(out, zcodeV4Attachment{Ref: path, FileName: name, MIME: mimeType, Bytes: size})
+	}
+	return out
+}
+
+// The standalone runtime requires nonempty prompt text. A neutral marker
+// lets both native writers retain a user turn for an attachment-only prompt.
+const zcodeAttachmentOnly = "📎"
+
+func (r *zcodeRuntime) Prompt(ctx context.Context, text string, files []provider.Attachment, paths []string, model string) error {
+	if len(files) > 0 && strings.TrimSpace(text) == "" {
+		text = zcodeAttachmentOnly
+	}
+	if len(files) != len(paths) {
+		return errors.New("ZCode 附件未就绪")
 	}
 	if model != "" {
 		if err := r.configure(ctx, provider.ComposerChange{Control: "model", Value: model}); err != nil {
@@ -236,41 +435,28 @@ func (r *zcodeRuntime) Prompt(ctx context.Context, text string, files []provider
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); r.turnDone = nil; r.turnCtx = nil; r.stopStandalone = nil; r.mu.Unlock() }()
 	if standalone {
-		return r.standalonePrompt(ctx, text)
+		return r.standalonePrompt(ctx, text, paths)
 	}
-	return r.hostedPrompt(ctx, text, done)
+	return r.hostedPrompt(ctx, text, files, paths, done)
 }
 
 // hostedPrompt submits once on the original conversation and waits for its
 // terminal event. A lost acknowledgement is never retried: the prompt may
 // already be running, and a second submission would duplicate the user's turn.
-func (r *zcodeRuntime) hostedPrompt(ctx context.Context, text string, done <-chan error) error {
+func (r *zcodeRuntime) hostedPrompt(ctx context.Context, text string, files []provider.Attachment, paths []string, done <-chan error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	r.mu.Lock()
-	id, newSession := r.native, r.newSession
+	id, newSession, useV4 := r.native, r.newSession, r.v4
 	r.mu.Unlock()
 	if newSession {
 		if err := r.bindNewSession(id); err != nil {
 			return err
 		}
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, zcodeSendTimeout)
-	var ack struct{ Accepted *bool }
-	err := r.client.Call(sendCtx, "session/send", map[string]string{"sessionId": id, "content": text}, &ack)
-	cancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil {
-		return r.sendFailure(err)
-	}
-	if ack.Accepted == nil {
-		return errZCodeSendUnconfirmed
-	}
-	if !*ack.Accepted {
-		return errors.New("ZCode 未接受消息")
+	if err := r.submitHostedPrompt(ctx, id, text, files, paths, useV4); err != nil {
+		return err
 	}
 	ticker := time.NewTicker(zcodeStopInterval)
 	defer ticker.Stop()
@@ -300,10 +486,89 @@ func (r *zcodeRuntime) hostedPrompt(ctx context.Context, text string, done <-cha
 				return context.Canceled
 			}
 			stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_ = r.client.Call(stopCtx, "session/stop", map[string]string{"sessionId": id}, nil)
+			_ = r.stopTurn(stopCtx, id)
 			cancel()
 		}
 	}
+}
+
+func (r *zcodeRuntime) submitHostedPrompt(ctx context.Context, id, text string, files []provider.Attachment, paths []string, useV4 bool) error {
+	if useV4 {
+		payload := map[string]any{"text": text, "requestedDelivery": "startNow"}
+		if len(paths) > 0 {
+			payload["attachments"] = zcodeV4Attachments(files, paths)
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, zcodeSendTimeout)
+		ack, err := r.callV4Command(sendCtx, id, "sendText", payload)
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			if ack.Status == "" {
+				return errZCodeSendUnconfirmed
+			}
+			if ack.Status != "accepted" {
+				return r.v4CommandFailure(ack)
+			}
+			return nil
+		}
+		if !zcodeMethodNotFound(err) {
+			return r.sendFailure(err)
+		}
+		// Method not found confirms v4/command is unavailable on this runtime
+		// and nothing ran, so falling back to v1 session/send cannot duplicate.
+		r.disableV4()
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, zcodeSendTimeout)
+	var ack struct{ Accepted *bool }
+	params := map[string]any{"sessionId": id, "content": text}
+	if len(paths) > 0 {
+		params["attachments"] = zcodeAttachments(paths)
+	}
+	err := r.client.Call(sendCtx, "session/send", params, &ack)
+	cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return r.sendFailure(err)
+	}
+	if ack.Accepted == nil {
+		return errZCodeSendUnconfirmed
+	}
+	if !*ack.Accepted {
+		return errors.New("ZCode 未接受消息")
+	}
+	return nil
+}
+
+func (r *zcodeRuntime) v4CommandFailure(ack zcodeV4Ack) error {
+	if ack.ReasonCode == "activePrompt" || strings.Contains(strings.ToLower(ack.Message), "already running") {
+		return errZCodeSessionBusy
+	}
+	if known := ack.rejection(); known != nil {
+		return known
+	}
+	return errZCodeTurnFailed
+}
+
+func (ack zcodeV4Ack) rejection() error {
+	if known := zcodeKnownError(ack.ReasonCode); known != nil {
+		return known
+	}
+	return zcodeKnownError(ack.Message)
+}
+
+func (r *zcodeRuntime) stopTurn(ctx context.Context, id string) error {
+	if r.supportsV4() {
+		_, err := r.callV4Command(ctx, id, "stop", map[string]any{})
+		if err == nil || !zcodeMethodNotFound(err) {
+			return err
+		}
+		r.disableV4()
+	}
+	return r.client.Call(ctx, "session/stop", map[string]string{"sessionId": id}, nil)
 }
 
 // sendFailure separates a refusal the runtime delivered from a submission with
@@ -337,7 +602,7 @@ func (r *zcodeRuntime) Cancel(ctx context.Context) error {
 	if id == "" {
 		return nil
 	}
-	return r.client.Call(ctx, "session/stop", map[string]string{"sessionId": id}, nil)
+	return r.stopTurn(ctx, id)
 }
 
 func (r *zcodeRuntime) observe(m rpc.Message, reply func(context.Context, any) error) {

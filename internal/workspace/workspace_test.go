@@ -127,3 +127,36 @@ func TestRepositoryIdentityAcrossDevices(t *testing.T) {
 		t.Fatal("local origin acquired global identity")
 	}
 }
+
+func TestCheckoutKeyRequiresExactSubdirectory(t *testing.T) {
+	root := t.TempDir()
+	for _, path := range []string{".git", "src/ui", "other"} {
+		if err := os.MkdirAll(filepath.Join(root, path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var r Resolver
+	if r.CheckoutKey(root) != "" || r.CheckoutKey("relative") != "" {
+		t.Fatal("accepted an unverified origin")
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "config"), []byte("[remote \"origin\"]\nurl = git@example.org:team/repo.git\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r = Resolver{}
+	src, ui := filepath.Join(root, "src"), filepath.Join(root, "src", "ui")
+	key := r.CheckoutKey(ui)
+	if key == "" || r.MatchCheckout(src, key) != CanonicalPath(ui) || r.MatchCheckout(root, key) != CanonicalPath(ui) || r.MatchCheckout(ui, key) != CanonicalPath(ui) {
+		t.Fatal("lost exact directory")
+	}
+	for _, invalid := range []string{r.CheckoutKey(root), r.CheckoutKey(filepath.Join(root, "other")), key + "/missing", key + "/../../other", key + "/..", "git:fake:src/ui"} {
+		if dir := r.MatchCheckout(src, invalid); dir != "" {
+			t.Fatal("accepted unrelated path", dir)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "other"), filepath.Join(src, "jump")); err != nil {
+		t.Skip(err)
+	}
+	if r.MatchCheckout(src, r.CheckoutKey(src)+"/jump") != "" {
+		t.Fatal("escaped the registered project")
+	}
+}

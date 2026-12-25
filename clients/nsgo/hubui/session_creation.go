@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/base"
@@ -338,23 +337,10 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 		return nil
 	}}
 	return core.Show{When: p.manual.Get, Then: func(cx *core.Scope) core.Node {
-		return core.Show{When: func() bool { return p.editor.stage.Get() == "folders" }, Then: func(cx *core.Scope) core.Node {
-			target := p.target.GetUntracked()
-			return p.folderBrowser(cx, d, target, p.editor.agent(target), close)
-		}, Else: func(cx *core.Scope) core.Node {
-			form := d
-			form.Style.Width = core.Pt(504)
-			form.Style.Padding = core.All(18)
-			form.Style.Gap = 14
-			form.Children = []core.Node{escape, core.View{OnFocusIn: focusInput, OnFocusOut: blurInput, Children: []core.Node{p.manualView(cx)}}, feedback}
-			form.Footer = []core.Node{core.Show{When: func() bool { return p.editor.stage.Get() == "form" }, Then: func(cx *core.Scope) core.Node { return p.editor.footer(cx) }}}
-			return modalWithHeader(cx, form, p.editor.header(cx))
-		}}
+		return p.editorDialog(cx, d, close)
 	}, Else: func(cx *core.Scope) core.Node {
 		d.Children = []core.Node{escape, p.projectsView(cx), feedback}
-		folder := sidebarIconButton(cx, "choose-other-folder", l.NewProject(), lucide.FolderPlus, func() {
-			p.editor.start(nil)
-		})
+		folder := sidebarIconButton(cx, "choose-other-folder", l.NewProject(), lucide.FolderPlus, p.editor.start)
 		open := core.NewSignal(cx, false)
 		search := searchField{iconInset: projectChoiceInset, editorInput: editorInput{
 			TestID: "project-search", Label: l.SearchProjects(), Ref: &core.Ref{},
@@ -366,6 +352,32 @@ func (s *State) creationDialog(cx *core.Scope, d ui.Dialog, close func()) core.N
 			}
 		})
 		return modalWithHeader(cx, d, row(search, p.s.filterMenu(cx, "project-picker", p.filters, open), folder))
+	}}
+}
+
+func (p *projectPicker) editorDialog(cx *core.Scope, d ui.Dialog, close func()) core.Node {
+	d.LabelFunc = p.editor.title
+	d.ContentStyle = core.Style{Gap: 6, Padding: core.All(12)}
+	d.Style.CornerRadius = 16
+	editing := core.NewSignal(cx, false)
+	focusInput := func() { editing.Set(true) }
+	blurInput := func() { editing.Set(false) }
+	escape := core.Show{When: editing.Get, Then: func(cx *core.Scope) core.Node {
+		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, close)
+		return nil
+	}}
+	feedback := core.Show{When: func() bool { return p.feedback.Get() != "" }, Then: func(cx *core.Scope) core.Node { return dynamicText(cx, p.feedback.Get, 12, true) }}
+	return core.Show{When: func() bool { return p.editor.stage.Get() == "folders" }, Then: func(cx *core.Scope) core.Node {
+		target := p.target.GetUntracked()
+		return p.folderBrowser(cx, d, target, p.editor.agent(target), close)
+	}, Else: func(cx *core.Scope) core.Node {
+		form := d
+		form.Style.Width = core.Pt(504)
+		form.Style.Padding = core.All(18)
+		form.Style.Gap = 14
+		form.Children = []core.Node{escape, core.View{OnFocusIn: focusInput, OnFocusOut: blurInput, Children: []core.Node{p.manualView(cx)}}, feedback}
+		form.Footer = []core.Node{core.Show{When: func() bool { return p.editor.stage.Get() == "form" }, Then: func(cx *core.Scope) core.Node { return p.editor.footer(cx) }}}
+		return modalWithHeader(cx, form, p.editor.header(cx))
 	}}
 }
 
@@ -397,9 +409,7 @@ func (p *projectPicker) loadProjects(ctx context.Context, cx *core.Scope, result
 				if ctx.Err() != nil {
 					return
 				}
-				read, stop := context.WithTimeout(ctx, 10*time.Second)
-				v, err := rpc(read, p.s.api, src.target, src.agent, "", "projects", Object{"fresh": true})
-				stop()
+				v, err := rpc(ctx, p.s.api, src.target, src.agent, "", "projects", Object{"fresh": true})
 				cx.Post(func() {
 					if ctx.Err() != nil {
 						return
@@ -465,7 +475,7 @@ func (p *projectPicker) projectsView(cx *core.Scope) core.Node {
 						return nil
 					}
 					loc := choices[i]
-					return core.Untracked(cx, func() core.Node { return p.choiceWithEdit(cx, loc) })
+					return core.Untracked(cx, func() core.Node { return p.projectRow(cx, loc) })
 				})
 			}}
 		}, Else: func(cx *core.Scope) core.Node {
@@ -535,13 +545,14 @@ func (p *projectPicker) projectRow(cx *core.Scope, loc projectChoice) core.Node 
 	}
 }
 func (p *projectPicker) manualView(cx *core.Scope) core.Node {
-	l := locales.For(cx)
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		stage, target := p.editor.stage.Get(), p.target.Get()
-		switch stage {
-		case "reading":
-			return p.s.loadingRing("project-reading", l.LoadingFolders(), 16)
+		switch p.editor.stage.Get() {
+		case "reading", "failed", "unknown", "unregistered":
+			return p.editor.readStatus(cx)
+		case "matches":
+			return p.editor.matchList(cx)
 		case "form":
+			target := p.target.Get()
 			return core.Untracked(cx, func() core.Node { return p.editor.form(cx, target) })
 		}
 		return p.deviceChoices(cx, func(id string) { p.feedback.Set(""); p.target.Set(id); p.editor.stage.Set("form") })

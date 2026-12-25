@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -165,12 +166,12 @@ func touchPhotoView(cx *core.Scope, img core.Image, size func() core.Size, full 
 		Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0),
 		TransformOrigin: core.ObjectPosition{X: core.PositionStart, Y: core.PositionStart},
 		Animated:        &core.AnimatedStyle{TranslateX: x, TranslateY: y, Scale: zoom},
-	}, Children: []core.Node{img}}
+	}, Children: []core.Node{galleryPhoto(cx, img)}}
 	return core.View{TestID: "preview-zoom", Role: core.RoleGroup, LabelFunc: func() string { return fmt.Sprintf("%s · %.0f%%", img.Label, 100*current.Get().scale) },
 		Style: fill.Merge(core.Style{AlignSelf: core.AlignStretch, Overflow: core.Hidden}), OnLayout: func(b core.Bounds) { area.Set(b.Size) },
 		Children: []core.Node{core.View{TestID: "preview-zoom-pointer", Style: fill, Role: core.RoleButton, LabelFunc: func() string {
 			if full() {
-				return "切换图片工具栏"
+				return locales.For(cx).ToggleImageToolbar()
 			}
 			return img.Label
 		}, OnPinch: pinch, OnPan: pan, OnPress: press, OnWheel: wheel, Children: []core.Node{image}}},

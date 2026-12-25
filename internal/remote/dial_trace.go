@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 // A trace explains where the stage budget was spent. It never records headers,
@@ -68,7 +68,7 @@ func (t *socketDialTrace) begin(phase, message, detail string) {
 	t.mu.Lock()
 	t.phase, t.message = phase, message
 	t.mu.Unlock()
-	connectivity.Note(t.ctx, t.prefix+phase, t.stage, message, detail, "running")
+	qroute.Note(t.ctx, t.prefix+phase, t.stage, message, detail, "running")
 }
 func (t *socketDialTrace) result(phase, message, detail string, err error) {
 	state := "success"
@@ -80,14 +80,14 @@ func (t *socketDialTrace) result(phase, message, detail string, err error) {
 		}
 		detail += err.Error()
 	}
-	connectivity.Note(t.ctx, t.prefix+phase, t.stage, message, detail, state)
+	qroute.Note(t.ctx, t.prefix+phase, t.stage, message, detail, state)
 }
 func (t *socketDialTrace) finish(response *http.Response, err error) error {
 	t.mu.Lock()
 	phase, message := t.phase, t.message
 	t.mu.Unlock()
 	if err == nil {
-		connectivity.Note(t.ctx, t.prefix+"http-upgrade", t.stage, "WebSocket 升级成功", "HTTP 101", "success")
+		qroute.Note(t.ctx, t.prefix+"http-upgrade", t.stage, "WebSocket 升级成功", "HTTP 101", "success")
 		return nil
 	}
 	detail := err.Error()
@@ -96,8 +96,8 @@ func (t *socketDialTrace) finish(response *http.Response, err error) error {
 	}
 	// The stage context may already have expired. Emit its final diagnostic using
 	// the observer directly rather than Note, which suppresses canceled events.
-	if observe := connectivity.Observer(t.ctx); observe != nil {
-		observe(connectivity.Progress{ID: t.prefix + phase, Stage: t.stage, Message: "WebSocket 建连未完成", Detail: message + " · " + detail, State: "warning"})
+	if observe := qroute.Observer(t.ctx); observe != nil {
+		observe(qroute.Progress{ID: t.prefix + phase, Stage: t.stage, Message: "WebSocket 建连未完成", Detail: message + " · " + detail, State: "warning"})
 	}
 	return fmt.Errorf("%s: %w", message, err)
 }

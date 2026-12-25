@@ -20,7 +20,7 @@ func TestMessageTableOverflowThumbRevealsLastColumn(t *testing.T) {
 		return core.View{Style: fill.Merge(core.Style{Padding: core.All(20), MaxWidth: core.Pt(360)}), StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{s.message(cx, func() Message {
 			return Message{ID: "table", Role: "assistant", Text: message.Get()}
 		})}}
-	}, nsgotest.Size(360, 640), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}), nsgotest.Measure())
+	}, nsgotest.Size(360, 640), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}), nsgotest.Measure())
 	const thumb = "label:水平滚动条"
 	app.Advance(time.Second)
 	bar := app.FindMounted(thumb)
@@ -56,7 +56,7 @@ func TestMessageCodeScrollbarFollowsAndDrags(t *testing.T) {
 				return Message{ID: "code", Role: "assistant", Text: "~~~text\n" + code + "\n~~~"}
 			})}}
 		}}
-	}, nsgotest.Size(600, 220), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}), nsgotest.Measure())
+	}, nsgotest.Size(600, 220), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}), nsgotest.Measure())
 	const rail = "label:水平滚动条"
 	scroll := func() *nsgotest.View {
 		for n := app.FindMounted("text:" + code); n != nil; n = n.Parent {

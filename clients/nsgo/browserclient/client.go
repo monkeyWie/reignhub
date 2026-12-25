@@ -3,7 +3,6 @@ package browserclient
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -16,9 +15,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/monkeyWie/qent/packet"
+	qframe "github.com/monkeyWie/qent/packet/frame"
+	"github.com/monkeyWie/qent/packet/secure"
+	qroute "github.com/monkeyWie/qent/route"
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/transport"
@@ -46,7 +49,13 @@ type frame struct {
 	Kind       string        `json:"kind"`
 	Body       []byte        `json:"body"`
 }
-type chunk = transport.Chunk
+
+const (
+	maxAssemblies = 128
+	maxChunkBytes = 20 << 20
+)
+
+type chunk = qframe.Chunk
 type assembly struct {
 	encoding    string
 	rawSize     int
@@ -68,10 +77,10 @@ type cached struct {
 	bytes    int
 }
 type Client struct {
-	routes       *connectivity.PathPool[*Client]
-	node         *nativepath.Link
+	routes       *qroute.PathPool[*Client]
+	node         *packet.Link
 	hostFeatures control.HostFeatures
-	addresses    connectivity.CandidateAddresses
+	addresses    qroute.CandidateAddresses
 	meter        transport.Meter
 	mu           sync.Mutex
 	sender       transport.Sender
@@ -81,17 +90,18 @@ type Client struct {
 	dataWS       atomic.Pointer[websocket.Conn]
 	p            Pairing
 	id, nonce    string
-	base, crypto *cryptor
+	base, crypto *secure.Cipher
 	ready        chan struct{}
 	readyOnce    sync.Once
 	closeOnce    sync.Once
 	heartbeat    atomic.Int64
 	relayBeat    atomic.Int64
 	signalLost   atomic.Bool
-	progress     func(connectivity.Progress)
+	progress     func(qroute.Progress)
 	pc           peer
 	pending      map[string]*pendingCall
 	chunks       map[string]*assembly
+	chunkBytes   int
 	cache        map[string]cached
 	cacheBytes   int
 }
@@ -110,7 +120,6 @@ func id() string {
 	}
 	return hex.EncodeToString(b[:])
 }
-func sum(s string) string { v := sha256.Sum256([]byte(s)); return hex.EncodeToString(v[:]) }
 func Connect(ctx context.Context, p Pairing) (*Client, error) {
 	return connectivity.RetrySetup(ctx, func(setup context.Context) (*Client, error) {
 		return connectOnce(setup, p)
@@ -118,22 +127,23 @@ func Connect(ctx context.Context, p Pairing) (*Client, error) {
 }
 
 func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
+	l := locales.Current()
 	u, e := url.Parse(p.Relay)
 	rawKey, ke := hex.DecodeString(p.Key)
 	if e != nil || u.User != nil || u.Host == "" || u.Scheme != "wss" && !(u.Scheme == "ws" && CleartextAllowed(u.Hostname())) || ke != nil || len(rawKey) != 32 || len(p.Host) < 16 || p.Token == "" {
-		return nil, errors.New("无效或不安全的配对信息")
+		return nil, errors.New(l.BcInvalidPairing())
 	}
-	u.Path = "/p2p/v3/signal"
+	u.Path = "/p2p/v1/signal"
 	u.RawQuery = url.Values{"id": {p.Host}, "role": {"client"}}.Encode()
-	connectivity.Report(ctx, "signal", "正在建立信令连接", connectivity.StageTimeout)
-	connectivity.Note(ctx, "signal-endpoint", "signal", "信令服务地址", u.Scheme+"://"+u.Host+u.Path, "info")
-	signalCtx, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
+	qroute.Report(ctx, "signal", l.BcOpeningSignal(), qroute.StageTimeout)
+	qroute.Note(ctx, "signal-endpoint", "signal", l.BcSignalEndpoint(), u.Scheme+"://"+u.Host+u.Path, "info")
+	signalCtx, stop := context.WithTimeout(ctx, qroute.StageTimeout)
 	ws, welcome, e := openSocket(signalCtx, u.String(), p.Token)
 	stop()
 	if e != nil {
-		return nil, fmt.Errorf("建立信令连接失败: %w", e)
+		return nil, wrapError(l.BcSignalFailed(e.Error()), e)
 	}
-	connectivity.Note(ctx, "signal", "signal", "信令连接已建立", u.Host, "success")
+	qroute.Note(ctx, "signal", "signal", l.BcSignalConnected(), u.Host, "success")
 	// Connection lifetime outlives pairing and all ordinary business requests.
 	c, e := newClient(ctx, p, ws, welcome.Peer)
 	p.credentials.Push(welcome.RoutePlan)
@@ -141,18 +151,18 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 		return nil, e
 	}
 	if welcome.AllowRelay && !p.directOnly {
-		u.Path = "/p2p/v3/relay"
+		u.Path = "/p2p/v1/relay"
 		q := u.Query()
 		q.Set("peer", c.id)
 		u.RawQuery = q.Encode()
-		connectivity.Note(ctx, "relay-endpoint", "relay", "中继服务地址", u.Scheme+"://"+u.Host+u.Path, "info")
+		qroute.Note(ctx, "relay-endpoint", "relay", l.BcRelayEndpoint(), u.Scheme+"://"+u.Host+u.Path, "info")
 		if p.RelayOnly {
-			relayCtx, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
+			relayCtx, stop := context.WithTimeout(ctx, qroute.StageTimeout)
 			data, err := c.openRelay(relayCtx, u.String())
 			stop()
 			if err != nil {
 				c.Close()
-				return nil, fmt.Errorf("建立备用中继连接失败: %w", err)
+				return nil, wrapError(l.BcRelaySetupFailed(err.Error()), err)
 			}
 			c.dataWS.Store(data)
 		}
@@ -175,28 +185,28 @@ func connectOnce(ctx context.Context, p Pairing) (*Client, error) {
 	go c.keepAlive(welcome.IdleSignal)
 	if p.RelayOnly && c.dataWS.Load() == nil {
 		c.Close()
-		return nil, errors.New("当前服务未提供中继权限，请尝试直连")
+		return nil, errors.New(l.BcNoRelayPermission())
 	}
 	return c.verify(ctx)
 }
 func newClient(ctx context.Context, p Pairing, ws *websocket.Conn, peerID string) (*Client, error) {
 	life, cancel := context.WithCancel(context.Background())
-	c := &Client{ctx: life, cancel: cancel, ws: ws, p: p, id: peerID, nonce: id() + id(), ready: make(chan struct{}), pending: map[string]*pendingCall{}, chunks: map[string]*assembly{}, cache: map[string]cached{}, progress: connectivity.Observer(ctx)}
+	c := &Client{ctx: life, cancel: cancel, ws: ws, p: p, id: peerID, nonce: id() + id(), ready: make(chan struct{}), pending: map[string]*pendingCall{}, chunks: map[string]*assembly{}, cache: map[string]cached{}, progress: qroute.Observer(ctx)}
 	c.heartbeat.Store(time.Now().UnixNano())
 	var e error
-	c.base, e = newCryptor(sum("reign/p2p/peer/" + c.id + "/" + p.Key))
+	c.base, e = secure.Handshake(p.Key, c.id)
 	if e != nil {
 		c.Close()
 		return nil, e
 	}
-	c.base.random = true
 	return c, nil
 }
 func (c *Client) verify(ctx context.Context) (*Client, error) {
+	l := locales.Current()
 	p := c.p
-	connectivity.Report(ctx, "handshake", "正在与被控设备建立加密握手", connectivity.StageTimeout)
-	handshake, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
-	hello, _ := json.Marshal(Object{"rpc": transport.Version, "clientNonce": c.nonce, "connection": p.logical})
+	qroute.Report(ctx, "handshake", l.BcStartingHandshake(), qroute.StageTimeout)
+	handshake, stop := context.WithTimeout(ctx, qroute.StageTimeout)
+	hello, _ := json.Marshal(Object{"rpc": qframe.Version, "clientNonce": c.nonce, "connection": p.logical})
 	e := c.relaySend("hello", hello)
 	if e == nil {
 		select {
@@ -204,23 +214,23 @@ func (c *Client) verify(ctx context.Context) (*Client, error) {
 		case <-handshake.Done():
 			e = handshake.Err()
 		case <-c.ctx.Done():
-			e = errors.New("连接已断开")
+			e = errors.New(l.BcConnectionLost())
 		}
 	}
 	stop()
 	if e != nil {
 		c.Close()
-		return nil, fmt.Errorf("配对握手失败: %w", e)
+		return nil, wrapError(l.BcHandshakeFailed(e.Error()), e)
 	}
-	connectivity.Note(ctx, "handshake", "handshake", "端到端加密握手完成", "已验证设备配对密钥", "success")
-	connectivity.Report(ctx, "direct", "优先尝试 WebRTC 直连，必要时使用中继", connectivity.StageTimeout)
+	qroute.Note(ctx, "handshake", "handshake", l.BcHandshakeComplete(), l.BcHandshakeVerifiedDetail(), "success")
+	qroute.Report(ctx, "direct", l.BcTryingDirect(), qroute.StageTimeout)
 	if !p.RelayOnly {
 		ice := p.ICE
 		if p.ICEServers != nil {
 			ice = p.ICEServers(ctx)
 		}
 		for _, u := range ice {
-			c.note("stun:"+u, "udp", "WebRTC STUN 节点", u, "info")
+			c.note("stun:"+u, "udp", l.BcStunNode(), u, "info")
 		}
 		pc, err := newPeer(c, ice)
 		if err == nil {
@@ -228,21 +238,21 @@ func (c *Client) verify(ctx context.Context) (*Client, error) {
 			if c.ctx.Err() != nil {
 				c.mu.Unlock()
 				pc.Close()
-				return nil, errors.New("连接已取消")
+				return nil, errors.New(l.WebConnectionCancelled())
 			}
 			c.pc = pc
 			c.mu.Unlock()
 			// Keep the path budget independent of browser candidate gathering.
 			go func() {
 				if err := pc.Offer(); err != nil {
-					c.note("ice", "udp", "WebRTC 探测未能启动", err.Error(), "warning")
+					c.note("ice", "udp", l.BcWebRTCProbeFailed(), err.Error(), "warning")
 				}
 			}()
 		} else {
-			c.note("ice", "udp", "当前环境无法使用 WebRTC", err.Error(), "warning")
+			c.note("ice", "udp", l.BcWebRTCUnavailable(), err.Error(), "warning")
 		}
 	}
-	pathCtx, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
+	pathCtx, stop := context.WithTimeout(ctx, qroute.StageTimeout)
 	tick := time.NewTicker(20 * time.Millisecond)
 	for {
 		c.mu.Lock()
@@ -253,9 +263,9 @@ func (c *Client) verify(ctx context.Context) (*Client, error) {
 		}
 		select {
 		case <-pathCtx.Done():
-			e = fmt.Errorf("直连失败，且没有可用中继: %w", pathCtx.Err())
+			e = wrapError(l.BcDirectFailedNoRelay(pathCtx.Err().Error()), pathCtx.Err())
 		case <-c.ctx.Done():
-			e = errors.New("连接已断开")
+			e = errors.New(l.BcConnectionLost())
 		case <-tick.C:
 		}
 		if e != nil {
@@ -268,21 +278,22 @@ func (c *Client) verify(ctx context.Context) (*Client, error) {
 		c.Close()
 		return nil, e
 	}
-	connectivity.Report(ctx, "verify", "正在验证设备响应", connectivity.StageTimeout)
+	qroute.Report(ctx, "verify", l.BcVerifyingResponse(), qroute.StageTimeout)
 	go c.watchPaths()
-	verify, stop := context.WithTimeout(ctx, connectivity.StageTimeout)
+	verify, stop := context.WithTimeout(ctx, qroute.StageTimeout)
 	network, e := c.Call(verify, Object{"method": "network"})
 	stop()
 	if e != nil {
 		c.Close()
-		return nil, fmt.Errorf("设备响应验证失败: %w", e)
+		return nil, wrapError(l.BcVerifyFailed(e.Error()), e)
 	}
 	if status, ok := network.(Object); ok {
 		c.hostFeatures.Platform, _ = status["platform"].(string)
 		c.hostFeatures.Terminal, _ = status["terminal"].(bool)
 		c.hostFeatures.TerminalProfiles, _ = status["terminalProfiles"].(bool)
+		c.hostFeatures.Delegation, _ = status["delegation"].(bool)
 	}
-	c.note("connected", "connected", "设备连接成功", c.Path(), "success")
+	c.note("connected", "connected", l.BcConnectedSuccess(), c.Path(), "success")
 	c.meter.Connected()
 	return c, nil
 }
@@ -291,7 +302,7 @@ func (c *Client) openRelay(ctx context.Context, endpoint string) (*websocket.Con
 	data, f, err := openSocket(ctx, endpoint, c.p.Token)
 	if err == nil && f.Peer != c.id {
 		_ = closeSocket(data)
-		err = errors.New("中继设备身份不匹配")
+		err = errors.New(locales.Current().BcRelayIdentityMismatch())
 	}
 	return data, err
 }
@@ -307,14 +318,15 @@ func (c *Client) runRelay(endpoint string) {
 			case <-timer.C:
 			}
 		}
+		l := locales.Current()
 		socket := c.dataWS.Load()
 		if socket == nil {
-			c.note("relay-ready", "relay", "后台准备备用中继通道", "与直连协商并行", "running")
-			setup, stop := context.WithTimeout(c.ctx, connectivity.StageTimeout)
+			c.note("relay-ready", "relay", l.BcPreparingBackupRelay(), l.BcPreparingBackupRelayDetail(), "running")
+			setup, stop := context.WithTimeout(c.ctx, qroute.StageTimeout)
 			data, err := c.openRelay(setup, endpoint)
 			stop()
 			if err != nil {
-				c.note("relay-ready", "relay", "备用中继暂不可用，继续尝试直连", err.Error(), "warning")
+				c.note("relay-ready", "relay", l.BcBackupRelayUnavailable(), err.Error(), "warning")
 				continue
 			}
 			socket = data
@@ -326,12 +338,12 @@ func (c *Client) runRelay(endpoint string) {
 			return
 		}
 		c.relayBeat.Store(time.Now().UnixNano())
-		c.note("relay-ready", "relay", "备用中继通道已就绪", "直连优先，备用通道独立维护", "success")
+		c.note("relay-ready", "relay", l.BcBackupRelayReady(), l.BcBackupRelayReadyDetail(), "success")
 		life, cancel := context.WithCancel(c.ctx)
 		go c.keepRelayAlive(life, socket)
 		for {
 			if _, _, err := socket.Read(life); err != nil {
-				c.note("relay-lost", "relay", "备用中继连接已断开", err.Error(), "warning")
+				c.note("relay-lost", "relay", locales.Current().BcBackupRelayLost(), err.Error(), "warning")
 				break
 			}
 			c.relayBeat.Store(time.Now().UnixNano())
@@ -357,7 +369,8 @@ func (c *Client) keepRelayAlive(life context.Context, socket *websocket.Conn) {
 			}
 			lastTick = time.Now()
 			if time.Since(time.Unix(0, c.relayBeat.Load())) > 85*time.Second {
-				c.note("relay-heartbeat", "relay", "中继心跳未收到响应", "85s 内未收到中继控制帧", "warning")
+				l := locales.Current()
+				c.note("relay-heartbeat", "relay", l.BcRelayHeartbeatMissed(), l.BcRelayHeartbeatMissedDetail(), "warning")
 				closeSocket(socket)
 				return
 			}
@@ -365,7 +378,7 @@ func (c *Client) keepRelayAlive(life context.Context, socket *websocket.Conn) {
 			confirmed, err := pingSocket(ctx, socket)
 			stop()
 			if err != nil {
-				c.note("relay-heartbeat", "relay", "中继心跳发送失败", err.Error(), "warning")
+				c.note("relay-heartbeat", "relay", locales.Current().BcRelayHeartbeatFailed(), err.Error(), "warning")
 				closeSocket(socket)
 				return
 			}
@@ -383,7 +396,8 @@ func openSocket(ctx context.Context, endpoint, token string) (*websocket.Conn, f
 		if err == nil || attempt >= connectivity.SetupAttempts || ctx.Err() != nil || !connectivity.RetryableSetup(err) {
 			return ws, f, err
 		}
-		connectivity.Note(ctx, fmt.Sprintf("socket-retry:%d", attempt), "signal", "服务连接未能就绪，正在重试", fmt.Sprintf("第 %d/%d 次", attempt+1, connectivity.SetupAttempts), "warning")
+		l := locales.Current()
+		qroute.Note(ctx, fmt.Sprintf("socket-retry:%d", attempt), "signal", l.BcSocketRetrying(), l.BcSocketRetryAttempt(attempt+1, connectivity.SetupAttempts), "warning")
 		if err := connectivity.RetryPause(ctx, attempt); err != nil {
 			return nil, frame{}, err
 		}
@@ -391,14 +405,14 @@ func openSocket(ctx context.Context, endpoint, token string) (*websocket.Conn, f
 }
 func openSocketOnce(ctx context.Context, endpoint, token string) (*websocket.Conn, frame, error) {
 	var f frame
-	ws, _, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{Subprotocols: []string{"reign.p2p", "auth." + base64.RawURLEncoding.EncodeToString([]byte(token))}})
+	ws, _, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{Subprotocols: []string{"reign.p2p.v1", "auth." + base64.RawURLEncoding.EncodeToString([]byte(token))}})
 	if err != nil {
 		return nil, f, err
 	}
 	ws.SetReadLimit(2 << 20)
 	_, raw, err := ws.Read(ctx)
-	if err == nil && (json.Unmarshal(raw, &f) != nil || f.Kind != "welcome" || f.Protocol != 3 || len(f.Peer) != 32) {
-		err = errors.New("无效服务握手")
+	if err == nil && (json.Unmarshal(raw, &f) != nil || f.Kind != "welcome" || f.Protocol != 1 || len(f.Peer) != 32) {
+		err = errors.New(locales.Current().BcInvalidServiceHandshake())
 	}
 	if err != nil {
 		closeSocket(ws)
@@ -408,7 +422,7 @@ func openSocketOnce(ctx context.Context, endpoint, token string) (*websocket.Con
 }
 func (c *Client) note(id, stage, message, detail, state string) {
 	if c.progress != nil && c.ctx.Err() == nil {
-		c.progress(connectivity.Progress{ID: id, Stage: stage, Message: message, Detail: detail, State: state})
+		c.progress(qroute.Progress{ID: id, Stage: stage, Message: message, Detail: detail, State: state})
 	}
 }
 func (c *Client) relayAvailable() bool {
@@ -430,7 +444,7 @@ func (c *Client) Resume(ctx context.Context) error {
 		p, release := c.routes.Acquire()
 		defer release()
 		if p == nil {
-			return connectivity.ErrNoRoute
+			return qroute.ErrNoRoute
 		}
 		return p.Resume(ctx)
 	}
@@ -438,13 +452,13 @@ func (c *Client) Resume(ctx context.Context) error {
 	defer tick.Stop()
 	for c.Path() == "Disconnected" {
 		if !c.recoveringICE() {
-			return errors.New("连接已断开")
+			return errors.New(locales.Current().BcConnectionLost())
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-c.ctx.Done():
-			return errors.New("连接已断开")
+			return errors.New(locales.Current().BcConnectionLost())
 		case <-tick.C:
 		}
 	}
@@ -471,7 +485,7 @@ func (c *Client) watchPaths() {
 			// ICE disconnected is transient: allow the existing DTLS/SCTP
 			// channel to recover before destroying it and its encryption state.
 			if !c.recoveringICE() || time.Since(lost) >= 20*time.Second {
-				c.note("paths-lost", "transport", "所有数据路径不可用，开始恢复连接", fmt.Sprintf("recoveringICE=%t elapsed=%s", c.recoveringICE(), time.Since(lost).Round(time.Millisecond)), "warning")
+				c.note("paths-lost", "transport", locales.Current().BcPathsLost(), fmt.Sprintf("recoveringICE=%t elapsed=%s", c.recoveringICE(), time.Since(lost).Round(time.Millisecond)), "warning")
 				c.Close()
 				return
 			}
@@ -495,7 +509,8 @@ func (c *Client) keepAlive(idleSignal bool) {
 			}
 			lastTick = time.Now()
 			if time.Since(time.Unix(0, c.heartbeat.Load())) > 85*time.Second {
-				c.note("signal-heartbeat", "signal", "信令心跳未收到响应", "85s 内未收到信令控制帧", "warning")
+				l := locales.Current()
+				c.note("signal-heartbeat", "signal", l.BcSignalHeartbeatMissed(), l.BcSignalHeartbeatMissedDetail(), "warning")
 				c.signalLost.Store(true)
 				_ = closeSocket(c.ws)
 				return
@@ -512,7 +527,7 @@ func (c *Client) keepAlive(idleSignal bool) {
 			}
 			stop()
 			if err != nil {
-				c.note("signal-heartbeat", "signal", "信令心跳发送失败", err.Error(), "warning")
+				c.note("signal-heartbeat", "signal", locales.Current().BcSignalHeartbeatFailed(), err.Error(), "warning")
 				c.signalLost.Store(true)
 				_ = closeSocket(c.ws)
 				return
@@ -521,11 +536,7 @@ func (c *Client) keepAlive(idleSignal bool) {
 	}
 }
 func (c *Client) aad(kind string, out bool) string {
-	direction := "h2c"
-	if out {
-		direction = "c2h"
-	}
-	return "reign/p2p/" + c.id + "/" + direction + "/" + kind
+	return secure.AAD(c.id, kind, !out)
 }
 func (c *Client) relaySend(kind string, b []byte) error { return c.relayFrame(kind, b, false) }
 func (c *Client) relayFrame(kind string, b []byte, probe bool) error {
@@ -536,9 +547,9 @@ func (c *Client) relayFrame(kind string, b []byte, probe bool) error {
 	}
 	c.mu.Unlock()
 	if crypto == nil {
-		return errors.New("握手未完成")
+		return errors.New(locales.Current().BcHandshakeIncomplete())
 	}
-	packet, e := crypto.seal(c.aad(kind, true), b)
+	packet, e := crypto.Seal(c.aad(kind, true), b)
 	if e != nil {
 		return e
 	}
@@ -556,10 +567,10 @@ func (c *Client) relayFrame(kind string, b []byte, probe bool) error {
 		return c.node.Send(ctx, 0, append([]byte{2}, raw...))
 	}
 	socket := c.ws
-	if kind == "chunk" || kind == "data" {
+	if kind == "chunk" {
 		socket = c.dataWS.Load()
 		if socket == nil || c.signalLost.Load() {
-			return errors.New("直连失败，服务未提供中继权限")
+			return errors.New(locales.Current().BcDirectFailedNoRelayPerm())
 		}
 	}
 	return socket.Write(ctx, websocket.MessageText, raw)
@@ -569,10 +580,11 @@ func (c *Client) readLoop() {
 	for {
 		_, raw, e := c.ws.Read(c.ctx)
 		if e != nil {
+			l := locales.Current()
 			c.signalLost.Store(true)
-			c.note("signal-lost", "signal", "信令连接已断开", e.Error(), "warning")
+			c.note("signal-lost", "signal", l.BcSignalLost(), e.Error(), "warning")
 			if strings.HasPrefix(c.Path(), "P2P") {
-				c.note("signal-independent", "signal", "信令暂不可用，保留现有直连", "数据通信继续使用已建立的加密通道", "info")
+				c.note("signal-independent", "signal", l.BcSignalIndependent(), l.BcSignalIndependentDetail(), "info")
 			}
 			return
 		}
@@ -596,7 +608,7 @@ func (c *Client) handleFrame(f frame) {
 	crypto := c.crypto
 	c.mu.Unlock()
 	if f.Kind == "hello" && crypto == nil {
-		plain, e := c.base.open(c.aad("hello", false), f.Body)
+		plain, e := c.base.Open(c.aad("hello", false), f.Body)
 		if e != nil {
 			return
 		}
@@ -608,19 +620,19 @@ func (c *Client) handleFrame(f frame) {
 		if json.Unmarshal(plain, &hello) != nil || hello.Logical != c.p.logical || hello.ClientNonce != c.nonce || len(hello.HostNonce) != 64 {
 			return
 		}
-		if hello.RPC != transport.Version {
-			c.note("protocol-mismatch", "handshake", "设备协议版本不一致，请同时更新控制端和被控端", "当前加密 RPC 协议为第 4 版", "warning")
+		if hello.RPC != qframe.Version {
+			l := locales.Current()
+			c.note("protocol-mismatch", "handshake", l.BcProtocolMismatch(), l.BcProtocolMismatchDetail(), "warning")
 			c.Close()
 			return
 		}
 		if _, e = hex.DecodeString(hello.HostNonce); e != nil {
 			return
 		}
-		next, e := newCryptor(sum("reign/p2p/session/" + c.p.Key + "/" + c.id + "/" + c.nonce + "/" + hello.HostNonce))
+		next, e := secure.Session(c.p.Key, c.id, c.nonce, hello.HostNonce, false)
 		if e != nil {
 			return
 		}
-		next.prefix = [4]byte{1}
 		c.mu.Lock()
 		c.crypto = next
 		c.mu.Unlock()
@@ -633,13 +645,8 @@ func (c *Client) handleFrame(f frame) {
 	switch f.Kind {
 	case "chunk":
 		_ = c.receiveChunk(f.Body)
-	case "data":
-		b, e := crypto.open(c.aad("data", false), f.Body)
-		if e == nil {
-			c.response(b)
-		}
 	case "signal":
-		b, e := crypto.open(c.aad("signal", false), f.Body)
+		b, e := crypto.Open(c.aad("signal", false), f.Body)
 		if e != nil {
 			return
 		}
@@ -660,41 +667,55 @@ func (c *Client) receiveChunk(packet []byte) error {
 	crypto := c.crypto
 	c.mu.Unlock()
 	if crypto == nil {
-		return errors.New("握手未完成")
+		return errors.New(locales.Current().BcHandshakeIncomplete())
 	}
-	plain, e := crypto.open(c.aad("chunk", false), packet)
+	plain, e := crypto.Open(c.aad("chunk", false), packet)
 	if e != nil {
 		return e
 	}
 	var part chunk
-	if json.Unmarshal(plain, &part) != nil || !part.Valid() {
-		return errors.New("无效分片")
+	if part.UnmarshalBinary(plain) != nil {
+		return errors.New(locales.Current().BcInvalidChunk())
 	}
 	c.meter.Received(len(plain))
 	c.mu.Lock()
-	if c.pending[part.Request] == nil {
+	pending := c.pending[part.Request]
+	if pending == nil {
 		for id, a := range c.chunks {
 			if a.request == part.Request {
+				c.chunkBytes -= a.size
 				delete(c.chunks, id)
 			}
 		}
 		c.mu.Unlock()
 		return nil
 	}
-	c.pending[part.Request].idle.Touch()
-	if c.pending[part.Request].method != "network" {
+	pending.idle.Touch()
+	if pending.method != "network" {
 		c.meter.Progress()
+	}
+	// Single-chunk control, cancel and live replies bypass the multi-chunk
+	// reassembly table so heavy transfer backlogs can never drop them.
+	if part.Total == 1 && part.Index == 0 {
+		c.mu.Unlock()
+		decoded, err := qframe.Decode(part.Data, part.Encoding, part.RawSize)
+		if err != nil {
+			return err
+		}
+		c.response(decoded)
+		return nil
 	}
 	for k, a := range c.chunks {
 		if time.Since(a.updated) > 2*time.Minute {
+			c.chunkBytes -= a.size
 			delete(c.chunks, k)
 		}
 	}
 	a := c.chunks[part.ID]
 	if a == nil {
-		if len(c.chunks) >= 64 {
+		if len(c.chunks) >= maxAssemblies || c.chunkBytes+len(part.Data) > maxChunkBytes {
 			c.mu.Unlock()
-			return errors.New("过多分片")
+			return errors.New(locales.Current().BcTooManyChunks())
 		}
 		a = &assembly{parts: make([][]byte, part.Total), updated: time.Now(), request: part.Request, encoding: part.Encoding, rawSize: part.RawSize}
 		c.chunks[part.ID] = a
@@ -703,30 +724,29 @@ func (c *Client) receiveChunk(packet []byte) error {
 		c.mu.Unlock()
 		return nil
 	}
+	if a.size+len(part.Data) > qframe.MaxPayload || c.chunkBytes+len(part.Data) > maxChunkBytes {
+		c.chunkBytes -= a.size
+		delete(c.chunks, part.ID)
+		c.mu.Unlock()
+		return errors.New(locales.Current().BcChunkTooLarge())
+	}
 	a.updated = time.Now()
 	a.parts[part.Index] = part.Data
 	a.count++
 	a.size += len(part.Data)
-	total := 0
-	for _, x := range c.chunks {
-		total += x.size
-	}
-	if a.size > 16<<20 || total > 20<<20 {
-		delete(c.chunks, part.ID)
-		c.mu.Unlock()
-		return errors.New("分片过大")
-	}
+	c.chunkBytes += len(part.Data)
 	if a.count != part.Total {
 		c.mu.Unlock()
 		return nil
 	}
+	c.chunkBytes -= a.size
 	delete(c.chunks, part.ID)
 	out := make([]byte, 0, a.size)
 	for _, p := range a.parts {
 		out = append(out, p...)
 	}
 	c.mu.Unlock()
-	decoded, err := transport.Decode(out, a.encoding, a.rawSize)
+	decoded, err := qframe.Decode(out, a.encoding, a.rawSize)
 	if err != nil {
 		return err
 	}
@@ -757,7 +777,7 @@ func (c *Client) Call(ctx context.Context, request Object) (value any, callErr e
 		v, release := c.routes.Acquire()
 		defer release()
 		if v == nil {
-			return nil, connectivity.ErrNoRoute
+			return nil, qroute.ErrNoRoute
 		}
 		value, err := v.Call(ctx, request)
 		if errors.Is(err, context.DeadlineExceeded) || v.Path() == "Disconnected" {
@@ -780,7 +800,7 @@ func (c *Client) Call(ctx context.Context, request Object) (value any, callErr e
 	c.mu.Lock()
 	previous := c.cache[cacheKey]
 	c.mu.Unlock()
-	if read && previous.revision != "" && (r["progress"] != true || (method == "transcript" && r["historyItems"] != nil)) {
+	if control.ConditionalRead(method) && previous.revision != "" && (r["progress"] != true || (method == "transcript" && r["historyItems"] != nil)) {
 		delete(r, "progress")
 		r["revision"] = previous.revision
 	}
@@ -796,7 +816,7 @@ func (c *Client) Call(ctx context.Context, request Object) (value any, callErr e
 	c.mu.Lock()
 	if c.pending[requestID] != nil {
 		c.mu.Unlock()
-		return nil, errors.New("重复的指令 ID")
+		return nil, errors.New(locales.Current().BcDuplicateRequestID())
 	}
 	c.pending[requestID] = &pendingCall{ctx: ctx, responses: pending, idle: idle, method: method}
 	c.mu.Unlock()
@@ -806,13 +826,14 @@ func (c *Client) Call(ctx context.Context, request Object) (value any, callErr e
 		delete(c.pending, requestID)
 		for id, a := range c.chunks {
 			if a.request == requestID {
+				c.chunkBytes -= a.size
 				delete(c.chunks, id)
 			}
 		}
 	}()
 	raw, _ = json.Marshal(r)
 	if len(raw) > 1<<20 {
-		return nil, errors.New("指令过长")
+		return nil, errors.New(locales.Current().BcRequestTooLarge())
 	}
 	cancelRead := func() {
 		if !control.CancellableRead(method) {
@@ -859,7 +880,7 @@ func (c *Client) Call(ctx context.Context, request Object) (value any, callErr e
 				}
 				historyBytes += len(raw)
 				if historyBytes > 16<<20 {
-					return nil, errors.New("消息历史超过 16 MiB，请缩小查询范围")
+					return nil, errors.New(locales.Current().BcHistoryTooLarge())
 				}
 				var fragment provider.Transcript
 				if err := json.Unmarshal(raw, &fragment); err != nil {
@@ -879,33 +900,34 @@ func (c *Client) Call(ctx context.Context, request Object) (value any, callErr e
 				continue
 			}
 			cancelRead()
-			return nil, errors.New("设备读取连续 30 秒没有进展，已取消本次读取，请重试")
+			return nil, errors.New(locales.Current().BcReadStalled())
 		case <-ctx.Done():
 			cancelRead()
 			if read || method == "watch" || method == "attachment.read" {
 				return nil, ctx.Err()
 			}
-			return nil, fmt.Errorf("结果尚未确认，请刷新后再决定是否重试: %w", ctx.Err())
+			return nil, wrapError(locales.Current().BcWriteUnconfirmed(ctx.Err().Error()), ctx.Err())
 		case <-c.ctx.Done():
 			if read {
-				return nil, errors.New("连接已断开，请重新连接")
+				return nil, errors.New(locales.Current().BcDisconnectedReconnect())
 			}
-			return nil, errors.New("连接已断开，指令结果尚未确认")
+			return nil, errors.New(locales.Current().BcDisconnectedUnconfirmed())
 		}
 		break
 	}
 	if e, _ := response["error"].(string); e != "" {
 		code, _ := response["code"].(string)
 		if code == control.ConnectionAuthorizationExpired {
-			c.note("authorization-renewal", "retry", "连接授权需要续期，重新建立连接", "复用设备配对，无需重新登录", "warning")
+			l := locales.Current()
+			c.note("authorization-renewal", "retry", l.BcAuthRenewing(), l.BcAuthRenewingDetail(), "warning")
 			c.Close()
-			return nil, errors.New("连接授权需要续期，请在连接恢复后重试")
+			return nil, errors.New(l.BcAuthRenewalRetry())
 		}
 		return nil, &control.ResponseError{Code: code, Message: e}
 	}
 	if response["notModified"] == true {
 		if response["revision"] != previous.revision || previous.revision == "" {
-			return nil, errors.New("无效快照响应")
+			return nil, errors.New(locales.Current().BcInvalidSnapshot())
 		}
 		return previous.result, nil
 	}
@@ -930,7 +952,7 @@ func (c *Client) Call(ctx context.Context, request Object) (value any, callErr e
 			return nil, err
 		}
 	}
-	if read {
+	if control.ConditionalRead(method) {
 		revision, _ := response["revision"].(string)
 		b, _ := json.Marshal(result)
 		if revision != "" && len(b) <= 16<<20 {
@@ -958,42 +980,46 @@ func (c *Client) send(ctx context.Context, requestID, method string, raw []byte)
 	pc, crypto := c.pc, c.crypto
 	c.mu.Unlock()
 	if crypto == nil || c.ctx.Err() != nil {
-		return errors.New("连接已关闭")
+		return errors.New(locales.Current().BcConnectionClosed())
 	}
 	direct := pc != nil && pc.Direct()
-	priority := transport.PriorityFor(transport.WithMethod(ctx, method), len(raw))
+	sendCtx := transport.WithRequest(ctx, method, requestID)
+	priority := transport.PriorityFor(sendCtx, len(raw))
 	rawSize := len(raw)
-	raw, encoding, err := transport.Encode(raw)
+	raw, encoding, err := qframe.Encode(raw)
 	if err != nil {
 		return err
 	}
-	count := max(1, (len(raw)+transport.ChunkSize-1)/transport.ChunkSize)
+	count := max(1, (len(raw)+qframe.ChunkSize-1)/qframe.ChunkSize)
 	transfer := id()
 	for i := 0; i < count; i++ {
-		part, _ := json.Marshal(chunk{Request: requestID, ID: transfer, Index: i, Total: count, Encoding: encoding, RawSize: rawSize, Data: raw[i*transport.ChunkSize : min(len(raw), (i+1)*transport.ChunkSize)]})
-		if err := c.sender.Send(ctx, c.ctx, priority, func() error { return c.sendPart(part, pc, crypto, direct, transport.IsProbe(method)) }); err != nil {
+		part, err := (chunk{Request: requestID, ID: transfer, Index: i, Total: count, Encoding: encoding, RawSize: rawSize, Data: raw[i*qframe.ChunkSize : min(len(raw), (i+1)*qframe.ChunkSize)]}).MarshalBinary()
+		if err != nil {
+			return err
+		}
+		if err := c.sender.Send(sendCtx, c.ctx, priority, func() error { return c.sendPart(part, pc, crypto, direct, transport.IsProbe(method)) }); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Client) sendPart(part []byte, pc peer, crypto *cryptor, direct, probe bool) (sendErr error) {
+func (c *Client) sendPart(part []byte, pc peer, crypto *secure.Cipher, direct, probe bool) (sendErr error) {
 	defer func() {
 		if sendErr == nil {
 			c.meter.Sent(len(part))
 		}
 	}()
 	if direct {
-		packet, e := crypto.seal(c.aad("chunk", true), part)
+		packet, e := crypto.Seal(c.aad("chunk", true), part)
 		if e != nil {
 			return e
 		}
 		if e = pc.Send(packet); e != nil {
-			return fmt.Errorf("直连发送失败，结果未确认，请先刷新：%w", e)
+			return wrapError(locales.Current().BcDirectSendUnconfirmed(e.Error()), e)
 		}
 	} else if c.p.directOnly {
-		return errors.New("直连已断开")
+		return errors.New(locales.Current().BcDirectDisconnected())
 	} else if e := c.relayFrame("chunk", part, probe); e != nil {
 		return e
 	}
@@ -1064,6 +1090,7 @@ func (c *Client) Close() {
 		pc := c.pc
 		c.pc = nil
 		c.chunks = map[string]*assembly{}
+		c.chunkBytes = 0
 		c.mu.Unlock()
 		if pc != nil {
 			pc.Close()
@@ -1114,3 +1141,13 @@ func (c *Client) Metrics() map[string]any {
 	}
 	return c.meter.Snapshot()
 }
+
+type wrappedError struct {
+	msg string
+	err error
+}
+
+func (e wrappedError) Error() string { return e.msg }
+func (e wrappedError) Unwrap() error { return e.err }
+
+func wrapError(msg string, err error) error { return wrappedError{msg: msg, err: err} }

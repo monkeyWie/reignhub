@@ -66,8 +66,8 @@ func TestWorkSummaryPreservesIncompleteUnknownAndSteeredReplies(t *testing.T) {
 		if !slices.ContainsFunc(rows, func(m Message) bool { return m.ID == "t|checked" }) {
 			t.Fatalf("only available response disappeared for %s", status)
 		}
-		if slices.ContainsFunc(rows, func(m Message) bool { return m.Role == "work" }) {
-			t.Fatal("folded process without a final answer")
+		if slices.ContainsFunc(rows, func(m Message) bool { return m.Role == "work" }) != (status == "failed" || status == "interrupted") {
+			t.Fatal("unexpected process disclosure", status)
 		}
 	}
 	transcript := workSummaryTranscript("completed", true)
@@ -293,12 +293,42 @@ func TestFailedTurnFeedbackSurvivesRefresh(t *testing.T) {
 	app.WaitUntil(time.Second, func() bool { return !app.Exists(cause) && app.Exists("text:本轮执行失败。") })
 }
 
+func TestZCodeAuthorizationFeedback(t *testing.T) {
+	for _, theme := range []string{"light", "dark"} {
+		t.Run(theme, func(t *testing.T) {
+			var turns []Object
+			for _, code := range []string{"agentAuthNetworkError", "agentAuthTimeout", "agentAuthUnavailable", "agentLoginExpired"} {
+				turns = append(turns, Object{"id": code, "status": "failed", "failureCode": code, "items": []Object{{"id": code + "-request", "role": "user", "text": "请帮我检查下载流程。"}}})
+			}
+			app := startRenderedView(t, func(cx *core.Scope) core.Node {
+				s := newState(cx, newDemoAPI())
+				s.setAppearance(theme)
+				s.selected = Object{"id": "s", "providerId": "zcode"}
+				s.setTranscript(Object{"turns": turns})
+				return s.conversation(cx, false)
+			}, nsgotest.Size(345, 790), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+			for _, title := range []string{
+				"无法连接 ZCode 授权服务，请检查网络或稍后再试。",
+				"连接 ZCode 授权服务超时，请稍后再试。",
+				"ZCode 授权服务暂时不可用，请稍后再试。",
+				"ZCode 授权已过期，请在运行 ZCode 的设备上打开「设置 → Agent 管理」重新授权。",
+			} {
+				app.WaitFor("text:"+title, time.Second)
+			}
+			if app.Exists("text:本轮执行失败。") {
+				t.Fatal("generic failure duplicated the specific cause")
+			}
+			app.Screenshot("zcode-authorization-" + theme)
+		})
+	}
+}
+
 // A refused, unconfirmed or disconnected send each name their own outcome: only
 // the unconfirmed one asks the user to check the original conversation first.
 // A login ReignHub may not read, and an unavailable plan, each say where to act.
 func TestUncertainTurnFeedbackNamesTheOutcome(t *testing.T) {
 	turns := []Object{}
-	for n, code := range []string{"sessionBusy", "sendUnconfirmed", "replyDisconnected", "credentialLocked", "planUnavailable", ""} {
+	for n, code := range []string{"sessionBusy", "sendUnconfirmed", "replyDisconnected", "credentialLocked", "planUnavailable", "safetyPolicyBlocked", ""} {
 		id := "t" + strconv.Itoa(n)
 		turn := Object{"id": id, "status": "failed", "items": []Object{{"id": "u" + id, "role": "user", "text": "Request " + id}}}
 		if code != "" {
@@ -319,6 +349,7 @@ func TestUncertainTurnFeedbackNamesTheOutcome(t *testing.T) {
 		"text:与 Agent 的连接已中断。消息已经发出，请在被控端的原会话中查看回复。",
 		"text:无法读取 Agent 的授权，请在被控端重新授权。",
 		"text:账号的套餐当前不可用，请在被控端的 Agent 应用中确认。",
+		"text:Codex 安全策略拦截了本次请求。请检查任务内容和会话上下文。",
 		"text:本轮执行失败。",
 	} {
 		app.WaitFor(title, time.Second)
@@ -327,4 +358,32 @@ func TestUncertainTurnFeedbackNamesTheOutcome(t *testing.T) {
 		}
 	}
 	app.Screenshot("uncertain-turn-feedback")
+}
+
+func TestToolOnlyHostRestart(t *testing.T) {
+	tr := workSummaryTranscript("failed", false)
+	turn := objects(tr["turns"])[0]
+	items := objects(turn["items"])
+	turn["items"] = []Object{items[0], items[2]}
+	turn["failureCode"] = "hostRestarted"
+	projected, _ := displayRecords(tr)
+	for _, snapshot := range []Object{tr, projected} {
+		rows := messages(snapshot)
+		if len(rows) != 3 || rows[1].Role != "work" || len(rows[1].Details) != 1 || len(rows[1].Details[0].Tools) != 1 || rows[2].FailureCode != "hostRestarted" {
+			t.Fatal("missing tool history or interruption reason")
+		}
+	}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, newDemoAPI())
+		s.applyColors()
+		s.selected = Object{"id": "s", "providerId": "antigravity"}
+		s.setTranscript(projected)
+		return s.conversation(cx, false)
+	}, nsgotest.Size(360, 700), nsgotest.Environment(core.Environment{Locale: "zh-CN", Idiom: core.IdiomPhone}))
+	app.WaitFor("text:"+locales.In("zh-Hans").TurnHostRestarted(), time.Second)
+	app.Press("id:work-toggle-t|work|t|tools|tool")
+	app.WaitFor("id:work-details-t|work|t|tools|tool", time.Second)
+	if app.Exists("text:RAW_OUTPUT_SENTINEL") {
+		t.Fatal("raw tool output displayed")
+	}
 }

@@ -1,27 +1,40 @@
 ---
 title: Connect your agents
-description: Codex, Claude Code, Pi and ACP agents, together across your devices.
+description: Choose an agent for installation, sign-in and setup instructions.
 ---
 
-## Choose your agent
+Set up the agent **on the computer that runs it**. For example, if you control a Mac from your phone or browser, install the agent on the Mac. Start a new chat, select that computer and choose the agent in the model picker.
 
-| Agent                            | Integration                    | Setup                                              |
-| -------------------------------- | ------------------------------ | -------------------------------------------------- |
-| Codex                            | Current session owner          | [Codex](/docs/agents/codex)                        |
-| Claude Code                      | Claude Agent ACP adapter       | [ACP setup](/docs/agents/acp)                      |
-| Cursor, OpenCode, Grok Build     | Official ACP entry points      | [ACP setup](/docs/agents/acp)                      |
-| Antigravity, Kiro, Muse Code     | ACP                            | [ACP setup](/docs/agents/acp)                      |
-| DeepSeek Harness, Gemini CLI     | ACP                            | [ACP setup](/docs/agents/acp)                      |
-| Pi                               | Native RPC with tool approvals | [Pi setup](/docs/agents/pi)                        |
-| Your own ACP agent               | Configurable local executable  | [Add an ACP agent](/docs/agents/acp#custom-agents) |
+## Choose a guide
 
-Install and authenticate the agent on your host computer. ReignHub connects automatically when it is ready. Each Agent has a switch, on by default; unavailable integrations show installation or setup guidance. Controllers use the same session and message interface on desktop, Android and the Web. Model access and usage are supplied by your agent service.
+| Installation and setup                            | What you need                                  |
+| ------------------------------------------------- | ---------------------------------------------- |
+| [Codex](/docs/agents/codex)                       | Codex app or CLI                               |
+| [Claude Code](/docs/agents/claude-code)           | Claude Code and the `claude-agent-acp` adapter |
+| [Pi](/docs/agents/pi)                             | Pi CLI (`pi`)                                  |
+| [ZCode](/docs/agents/zcode)                       | Desktop app on Mac or ZCode CLI                |
+| [Antigravity](/docs/agents/antigravity)           | Google’s `agy` CLI                             |
+| [Cursor](/docs/agents/cursor)                     | Cursor CLI (`cursor-agent`)                    |
+| [DeepSeek Harness](/docs/agents/deepseek-harness) | `dsh` and a model provider key                 |
+| [Gemini CLI](/docs/agents/gemini)                 | Google’s `gemini` CLI                          |
+| [Grok Build](/docs/agents/grok-build)             | xAI’s `grok` CLI                               |
+| [Kiro](/docs/agents/kiro)                         | Kiro CLI (`kiro-cli`)                          |
+| [Muse Code](/docs/agents/muse-code)               | Meta’s `muse` CLI                              |
+| [OpenCode](/docs/agents/opencode)                 | OpenCode CLI (`opencode`)                      |
+
+If your agent supports ACP and is missing from this list, [add a custom agent](/docs/agents/acp).
+
+## Why is there no switch in Settings?
+
+- **Install** means ReignHub could not find the program. Check the command in the guide above. Some desktop apps require a separate command-line tool.
+- **Setup guide** indicates a startup problem. Open it to see the error, then check your sign-in, executable path and arguments.
+- **The switch** defaults to on. If you turned it off, enable it again. Quit ReignHub from the tray or menu bar and reopen it after installation or configuration changes.
 
 ## Shared experience
 
 All integrations use ReignHub's pairing, encrypted transport, project groups, history cache and live messages. Model selection, image/file input and native history recovery depend on capabilities reported by the agent. ReignHub only enables supported operations.
 
-ACP and Pi launch local agent processes for ReignHub conversations. They use the agent's credentials and project environment; they do not attach to an arbitrary already-running terminal conversation. ACP native sessions are discovered when the agent supports both listing and loading. Message histories load when you open a session.
+ACP and Pi launch local agent processes for ReignHub conversations. They use the agent's credentials and project environment. Existing terminal processes stay separate. ACP native sessions are discovered when the agent supports both listing and loading. Message histories load when you open a session.
 
 ## Extend ReignHub
 

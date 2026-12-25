@@ -170,13 +170,14 @@ func (r *piRuntime) Discover(ctx context.Context) ([]nativeSession, error) {
 }
 
 type piStoredMessage struct {
-	ToolCallID, ToolName string
-	IsError              bool
-	Details              json.RawMessage
-	Role                 string
-	Content              json.RawMessage
-	Timestamp            int64
-	StopReason           string
+	ToolCallID, ToolName   string
+	IsError                bool
+	Details                json.RawMessage
+	Role                   string
+	Content                json.RawMessage
+	Timestamp              int64
+	StopReason             string
+	Provider, ErrorMessage string
 }
 
 func (m piStoredMessage) text() string {

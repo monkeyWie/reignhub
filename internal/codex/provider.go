@@ -17,6 +17,7 @@ import (
 
 	"github.com/monkeyWie/reignhub/internal/assets"
 	"github.com/monkeyWie/reignhub/internal/config"
+	"github.com/monkeyWie/reignhub/internal/delegation"
 	"github.com/monkeyWie/reignhub/internal/events"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
@@ -31,6 +32,7 @@ type pending struct {
 	hidden           bool
 }
 type Provider struct {
+	usageCache       provider.UsageCache
 	composerSettings map[string]codexSettings
 	assets           *assets.Store
 	cfg              config.Config
@@ -50,12 +52,12 @@ type Provider struct {
 	observeMu     sync.Mutex
 	questionReads sync.Map
 
-	live            *liveStream
-	projectMu       sync.Mutex
-	projectsAt      time.Time
-	projects        *projectIndex
-	recencies       map[string]sessionRecencyEntry
-	recencySequence uint64
+	live              *liveStream
+	projectMu         sync.Mutex
+	projectsRefreshAt time.Time
+	projects          *projectIndex
+	recencies         map[string]sessionRecencyEntry
+	recencySequence   uint64
 }
 
 func New(c config.Config, _ string, b *events.Broker, stores ...*assets.Store) *Provider {
@@ -105,7 +107,7 @@ func (p *Provider) Status(ctx context.Context) provider.Status {
 	p.mu.Lock()
 	c, b, last, endpoint := p.client, p.ipc, p.lastError, p.endpoint
 	p.mu.Unlock()
-	s := provider.Status{ID: "codex-app", Name: "Codex", State: "unavailable", Installed: app != "" || cli != "", Running: len(instances) > 0, InstallPath: app, Instances: instances, LastError: last, Capabilities: provider.Capabilities{ComposerSettings: true, SessionRemoval: "archive", SessionRename: true, SessionFork: true, ProjectList: true, ProjectManage: true, ProjectCreate: true, Streaming: true, History: true, Create: true, Send: true, Steer: true, Interrupt: true, Approvals: true, Desktop: true, ImageInput: true, FileInput: true}}
+	s := provider.Status{UsageRevision: p.usageCache.Revision(), ID: "codex-app", Name: "Codex", State: "unavailable", Installed: app != "" || cli != "", Running: len(instances) > 0, InstallPath: app, Instances: instances, LastError: last, Capabilities: provider.Capabilities{Usage: true, ComposerSettings: true, SessionDetach: true, SessionDelete: true, SessionRename: true, SessionFork: true, ProjectList: true, ProjectManage: true, ProjectCreate: true, Streaming: true, History: true, Create: true, Send: true, Steer: true, QueueInput: true, Interrupt: true, Approvals: true, Desktop: true, ImageInput: true, FileInput: true}}
 	if appErr != nil {
 		s.LastError = appErr.Error()
 	}
@@ -223,9 +225,20 @@ func (p *Provider) Sessions(ctx context.Context, cursor string) (provider.Sessio
 	if err := p.call(ctx, "thread/list", params, &out); err != nil {
 		return provider.SessionPage{}, err
 	}
+	ids := make([]string, len(out.Data))
+	for i := range out.Data {
+		ids[i] = out.Data[i].ID
+	}
+	detached, err := p.detachedSessions(ctx, ids)
+	if err != nil {
+		return provider.SessionPage{}, err
+	}
 	p.refreshProjects(ctx)
 	page := provider.SessionPage{Sessions: []provider.Session{}, NextCursor: out.NextCursor}
 	for _, t := range out.Data {
+		if detached[t.ID] {
+			continue
+		}
 		s := p.session(t)
 		if provider.SyncSession(s) {
 			page.Sessions = append(page.Sessions, s)
@@ -252,6 +265,9 @@ func (p *Provider) TurnStatus(ctx context.Context, session, turn string) (provid
 func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.Transcript, error) {
 	result, err := p.transcript(ctx, id, cursor)
 	if err == nil {
+		if check := delegation.CheckFor(ctx); check != nil && check.Session == id && cursor == "" && result.Session.ID == id && len(result.Turns) > 0 {
+			p.stream().verifyCommand(ctx, check, result.Turns[len(result.Turns)-1])
+		}
 		return result, nil
 	}
 	var code string
@@ -368,9 +384,21 @@ func (p *Provider) transcript(ctx context.Context, id, cursor string) (provider.
 			out.Queue = p.messageQueue(ctx, id, cursor, accepted)
 		}
 	}
+	if q := out.Queue; metadata.Thread.Status.Type == "idle" && q != nil && q.State == "ready" && len(q.Messages) > 0 && !q.Messages[0].ReadOnly && q.Messages[0].Status == "queued" {
+		q.Messages[0].Status = "paused"
+	}
+	var fullPartial map[string]any
 	if n := provider.HistoryItems(ctx); n > 0 {
 		var visible []map[string]any
 		visible, out.NextCursor, out.PartialTurn = itemWindow(queueTurns, n, id, cursor, out.NextCursor, false)
+		if out.PartialTurn != "" {
+			for _, qt := range queueTurns {
+				if stringValue(qt["id"]) == out.PartialTurn {
+					fullPartial = qt
+					break
+				}
+			}
+		}
 		turns.Data = make([]json.RawMessage, len(visible))
 		for i, t := range visible {
 			turns.Data[len(visible)-1-i] = rawJSON(t)
@@ -381,18 +409,14 @@ func (p *Provider) transcript(ctx context.Context, id, cursor string) (provider.
 	}
 	for i := len(turns.Data) - 1; i >= 0; i-- {
 		normalized := normalizeTurn(turns.Data[i])
-		attachmentItems := turns.Data[i]
-		if normalized.ID == out.PartialTurn {
-			for _, full := range queueTurns {
-				if stringValue(full["id"]) == normalized.ID {
-					attachmentItems = rawJSON(full)
-					break
-				}
-			}
-		}
-		p.attachments(ctx, id, metadata.Thread.Cwd, &normalized, attachmentItems)
+		p.offloadTurnDiffs(id, &normalized)
+		p.attachments(ctx, id, metadata.Thread.Cwd, &normalized, turns.Data[i])
 		if anchor == nil || !anchor.SplitTurn || anchor.Turn != normalized.ID {
-			p.appendTurnDiff(id, &normalized)
+			var fullRaw map[string]any
+			if out.PartialTurn == normalized.ID {
+				fullRaw = fullPartial
+			}
+			p.appendTurnDiff(id, &normalized, fullRaw)
 		}
 		out.Turns = append(out.Turns, normalized)
 		out.Session.RecencyAt = max(out.Session.RecencyAt, provider.ConversationRecency([]provider.Turn{normalized}))
@@ -448,16 +472,39 @@ func normalizeTurn(raw json.RawMessage) provider.Turn {
 				i.Content = i.Input
 				item.Status = i.Status
 			}
-			var content []struct{ Type, Text string }
+			var content []struct {
+				Type, Text string
+				Elements   []struct {
+					Range       struct{ Start, End int } `json:"byteRange"`
+					Placeholder string
+				} `json:"text_elements"`
+			}
 			if len(i.Content) > 0 && json.Unmarshal(i.Content, &content) != nil {
 				continue
 			}
 			for _, c := range content {
+				// Native resources are context for the existing visible text.
+				if c.Type == "skill" || c.Type == "mention" {
+					continue
+				}
 				if c.Text != "" {
+					if c.Type == "text" && len(c.Elements) > 0 && len(c.Elements) <= 256 {
+						for _, element := range c.Elements {
+							span := provider.PromptSpan{Start: element.Range.Start, End: element.Range.End, Label: element.Placeholder}
+							if _, ok := span.Route(c.Text); ok {
+								span.Start += len(item.Text)
+								span.End += len(item.Text)
+								item.PromptSpans = append(item.PromptSpans, span)
+							}
+						}
+					}
 					item.Text += c.Text + "\n"
 				} else if c.Type != "localImage" && c.Type != "image" {
 					item.Text += "[" + c.Type + "]\n"
 				}
+			}
+			if !item.PromptSpans.Valid(item.Text) {
+				item.PromptSpans = nil
 			}
 		case "agentMessage":
 			item.Role = "assistant"
@@ -518,12 +565,26 @@ func normalizeTurn(raw json.RawMessage) provider.Turn {
 	return out
 }
 func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provider.Session, error) {
+	return p.create(ctx, o, nil)
+}
+
+func (p *Provider) CreateWorkspace(ctx context.Context, roots []string) (provider.Session, error) {
+	if len(roots) == 0 {
+		return provider.Session{}, provider.ErrUnavailable
+	}
+	return p.create(ctx, provider.CreateOptions{CWD: roots[0]}, roots)
+}
+
+func (p *Provider) create(ctx context.Context, o provider.CreateOptions, workspaceRoots []string) (provider.Session, error) {
 	params := map[string]any{}
 	if o.CWD != "" {
 		params["cwd"] = o.CWD
 	}
 	if o.Model != "" {
 		params["model"] = o.Model
+	}
+	if len(workspaceRoots) > 0 {
+		params["runtimeWorkspaceRoots"] = workspaceRoots
 	}
 	selection, err := readDesktopPermission(ctx, codexProjectHome())
 	if err != nil {
@@ -533,20 +594,16 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 		return provider.Session{}, err
 	}
 	if o.ProjectID != "" {
-		var out struct{ Project codexProject }
-		if err := p.call(ctx, "project/read", map[string]string{"projectId": o.ProjectID}, &out); err != nil {
+		project, err := p.ReadProject(ctx, o.ProjectID)
+		if err != nil {
 			return provider.Session{}, err
 		}
-		project := out.Project
-		roots := make([]string, 0, len(project.Roots))
-		for _, root := range project.Roots {
-			roots = append(roots, root.Path)
-		}
-		if project.ID != o.ProjectID || len(roots) == 0 {
+		roots := project.Roots
+		if len(roots) == 0 {
 			return provider.Session{}, errors.New("所选 Codex 项目或目录已不可用")
 		}
 		cwd := workspace.CanonicalPath(o.CWD)
-		if o.CWD != "" && !slices.ContainsFunc(roots, func(root string) bool { return workspace.CanonicalPath(root) == cwd }) {
+		if o.CWD != "" && !slices.ContainsFunc(roots, func(root string) bool { return workspace.SameProjectRoot(workspace.CanonicalPath(root), cwd) }) {
 			return provider.Session{}, errors.New("所选目录已不属于这个 Codex 项目")
 		}
 		if o.CWD == "" {
@@ -557,8 +614,7 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 		if err != nil {
 			return provider.Session{}, err
 		}
-		info := project.info()
-		session.Project = &info
+		session.Project = &project
 		session.ProjectAssigned = true
 		return session, nil
 	}
@@ -611,9 +667,9 @@ func (p *Provider) createThread(ctx context.Context, params map[string]any, sour
 	if out.Thread.ID == "" || out.Thread.ID == source {
 		return provider.Session{}, serverWriteError(method, errors.New("Codex did not return a new thread ID"))
 	}
-	if id, ok := params["projectId"].(string); ok {
-		roots := params["runtimeWorkspaceRoots"].([]string)
-		if out.Thread.ProjectID != id || !slices.Equal(out.RuntimeWorkspaceRoots, roots) {
+	if roots, ok := params["runtimeWorkspaceRoots"].([]string); ok {
+		id, _ := params["projectId"].(string)
+		if out.Thread.ProjectID != id || !slices.EqualFunc(out.RuntimeWorkspaceRoots, roots, workspace.SameProjectRoot) {
 			return provider.Session{}, serverWriteError(method, errors.New("Codex 未确认新会话的项目和工作目录"))
 		}
 	}
@@ -754,6 +810,11 @@ func (p *Provider) Models(ctx context.Context) ([]provider.Model, error) {
 	}
 	models := make([]provider.Model, 0, len(catalogue))
 	for _, m := range catalogue {
+		if len(m.Efforts) > 0 {
+			effort := &provider.ComposerControl{ID: "effort", Kind: "effort", Choices: m.Efforts}
+			provider.NormalizeEffortControl(effort)
+			m.Model.Effort = effort
+		}
 		models = append(models, m.Model)
 	}
 	return models, nil
@@ -788,7 +849,9 @@ func (p *Provider) ProjectModels(ctx context.Context, cwd string) ([]provider.Mo
 			if !slices.ContainsFunc(item.Efforts, func(choice provider.ComposerChoice) bool { return choice.ID == selected }) {
 				selected = ""
 			}
-			m.Effort = &provider.ComposerControl{ID: "effort", Kind: "effort", Selected: selected, Choices: item.Efforts}
+			effort := &provider.ComposerControl{ID: "effort", Kind: "effort", Selected: selected, Choices: item.Efforts}
+			provider.NormalizeEffortControl(effort)
+			m.Effort = effort
 		}
 		models = append(models, m)
 	}
@@ -917,6 +980,7 @@ func (p *Provider) addPending(m rpc.Message, reply func(context.Context, any) er
 	}
 	a = p.addPendingLocked(a, reply, route, string(m.ID))
 	p.mu.Unlock()
+	p.stream().log.Publish(provider.StreamEvent{SessionID: a.SessionID, TurnID: a.TurnID, Kind: "approval"})
 	p.broker.Publish("codex", "approval", a)
 	return a.ID
 }
@@ -927,7 +991,17 @@ func (p *Provider) addPendingLocked(a provider.Approval, reply func(context.Cont
 	p.pending[a.ID] = pending{approval: a, reply: reply, route: route, requestID: requestID}
 	return a
 }
-func (p *Provider) removePending(id string) { p.mu.Lock(); delete(p.pending, id); p.mu.Unlock() }
+func (p *Provider) approvalChangedLocked(id string) {
+	if a, ok := p.pending[id]; ok && !a.hidden && p.live != nil {
+		p.live.log.Publish(provider.StreamEvent{SessionID: a.approval.SessionID, TurnID: a.approval.TurnID, Kind: "approval"})
+	}
+}
+func (p *Provider) removePending(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.approvalChangedLocked(id)
+	delete(p.pending, id)
+}
 func (p *Provider) Decide(ctx context.Context, id string, d provider.Decision) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1017,11 +1091,20 @@ func (p *Provider) hidePending(id string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if current, ok := p.pending[id]; ok {
+		p.approvalChangedLocked(id)
 		current.hidden = true
 		p.pending[id] = current
 	}
 }
 func (p *Provider) observe(m rpc.Message, reply func(context.Context, any) error) {
+	switch m.Method {
+	case "account/updated":
+		p.usageCache.Invalidate()
+	case "account/rateLimits/updated":
+		p.observeLimits(m.Params)
+	case "turn/completed":
+		p.usageCache.Changed(nil)
+	}
 	defer func() {
 		if b := p.appBridge(); b != nil {
 			b.observe(m)
@@ -1092,6 +1175,7 @@ func (p *Provider) resolvePending(route string, m rpc.Message) {
 		completed := m.Method == "turn/completed" && meta.Turn.ID != "" && a.approval.SessionID == meta.ThreadID && a.approval.TurnID == meta.Turn.ID && a.approval.Method != asyncQuestionMethod
 		closed := m.Method == "thread/closed" && (a.route == route || route == "service" && a.route == serverQuestionRoute) && a.approval.SessionID == meta.ThreadID
 		if resolved || completed || closed {
+			p.approvalChangedLocked(id)
 			delete(p.pending, id)
 		}
 	}

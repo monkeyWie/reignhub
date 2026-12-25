@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/device"
+	"net/url"
 	"strings"
 	"time"
 
@@ -39,13 +40,20 @@ func (s *State) accountName() string {
 	return ""
 }
 
+func (s *State) accountInitial() string {
+	initial := graphemes.FromString(s.accountName())
+	if initial.Next() {
+		return strings.ToUpper(initial.Value())
+	}
+	return ""
+}
+
 func (s *State) accountAvatar(cx *core.Scope, size core.Points) core.Node {
 	return core.View{TestID: "account-avatar", Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: size / 2, FlexShrink: core.Shrink(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 		StyleFunc: func() core.Style { return core.Style{Background: palette(cx).selected} },
 		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-			initial := graphemes.FromString(s.accountName())
-			if initial.Next() {
-				return label(cx, strings.ToUpper(initial.Value()), size/2, false)
+			if initial := s.accountInitial(); initial != "" {
+				return label(cx, initial, size/2, false)
 			}
 			return glyph(cx, lucide.User, size/2)
 		})},
@@ -65,6 +73,38 @@ func (s *State) accountEndpoint() (prefix, origin string) {
 		origin = serviceOrigin()
 	}
 	return "client.account.", origin
+}
+
+func controllerServiceURL(raw string) string {
+	origin := strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	return origin
+}
+
+func (s *State) saveControllerService(origin string) bool {
+	if origin == "" || s.api.CanHost() {
+		return false
+	}
+	if _, current := s.accountEndpoint(); current == origin {
+		return true
+	}
+	if err := s.cx.Storage().SetItem("account-service", origin); err != nil {
+		s.error = err.Error()
+		s.changed()
+		return false
+	}
+	// Approvals and account directories belong to the service that issued them.
+	s.stopAccountWatch()
+	s.accountGeneration++
+	s.accountLogin, s.accountStatus = nil, Object{"linked": false}
+	s.applyAccountDirectory(origin, nil)
+	s.changed()
+	s.refreshAccountStatus()
+	return true
 }
 
 func (s *State) didSignIn(origin, email string) {
@@ -122,9 +162,7 @@ func (s *State) refreshAccountStatus() {
 	requestedOrigin := origin
 	params := Object{"service": origin, "name": s.clientName}
 	go func() {
-		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-		defer cancel()
-		v, err := s.api.Call(ctx, prefix+"status", params, "", nil)
+		v, err := s.api.Call(s.ctx, prefix+"status", params, "", nil)
 		var directory []Object
 		if err == nil && flag(object(v), "linked") {
 			directory = objects(object(v)["devices"])
@@ -239,11 +277,11 @@ func (s *State) sidebarMenu(cx *core.Scope) core.Node {
 		v.Style.JustifyContent = core.JustifyStart
 		return v
 	}
+	msg := locales.For(cx)
 	refresh := s.refreshSessionsButton(cx).(core.View)
 	refresh.Style.JustifyContent = core.JustifyStart
-	refresh.Children = append(refresh.Children, label(cx, "刷新会话", 13, false))
+	refresh.Children = append(refresh.Children, label(cx, msg.SidebarRefreshSessions(), 13, false))
 	linked := core.NewMemo(cx, func() bool { s.read(); return flag(s.accountStatus, "linked") })
-	msg := locales.For(cx)
 	menuLabel := func() string {
 		if name := s.accountName(); name != "" {
 			return name + " · " + msg.AccountMenu()
@@ -281,10 +319,15 @@ func (s *State) sidebarMenu(cx *core.Scope) core.Node {
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				return action("account-menu", choose(linked.Get(), msg.AccountTitle(), msg.ConfirmLogin()), lucide.User, func() { s.dialog.Set("account") })
 			}),
-			action("server-settings", "设置", lucide.Settings, func() { s.openSettings("general") }),
-			action("theme-toggle", "切换主题", lucide.SunMoon, s.toggleTheme),
+			core.Show{When: func() bool { return cx.Env().Desktop() || isWeb() }, Then: func(cx *core.Scope) core.Node {
+				v := action("open-commands", msg.ShortcutPalette(), lucide.Command, func() { s.dialog.Set("commands") }).(core.View)
+				v.Children = append(v.Children, spacer(), dynamicText(cx, func() string { return cx.KeyLabel(s.shortcutKey(keyCommands)) }, 12, true))
+				return v
+			}},
+			action("server-settings", msg.CommandSettings(), lucide.Settings, func() { s.openSettings("general") }),
+			action("theme-toggle", msg.SidebarToggleTheme(), lucide.SunMoon, s.toggleTheme),
 			refresh,
-			action("sidebar-help", "帮助", lucide.Info, func() { s.openSettings("about") }),
+			action("sidebar-help", msg.SidebarHelp(), lucide.Info, func() { s.openSettings("about") }),
 			core.Show{When: linked.Get, Then: func(cx *core.Scope) core.Node {
 				return leftButton(s.actionButton(cx, "account-logout", msg.SignOut(), lucide.LogOut, "ghost", func() { s.signOut(func() { open.Set(false) }) }))
 			}},

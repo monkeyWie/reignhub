@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/qent/punch"
 	"github.com/monkeyWie/reignhub/internal/deviceservice"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/webui"
@@ -35,8 +35,8 @@ type Runtime struct {
 	http      *http.Server
 	listener  net.Listener
 	directory *deviceservice.Server
-	udp       *connectivity.STUNServer
-	tcp       *connectivity.TCPSTUNServer
+	udp       *punch.STUNServer
+	tcp       *punch.TCPSTUNServer
 	errors    chan error
 }
 
@@ -55,14 +55,14 @@ func Start(c Config) (_ *Runtime, err error) {
 		r.HTTPAddr = r.listener.Addr()
 	}
 	if c.STUNListen != "" {
-		r.udp, err = connectivity.ListenSTUN(c.STUNListen)
+		r.udp, err = punch.ListenSTUN(c.STUNListen)
 		if err != nil {
 			return nil, fmt.Errorf("UDP STUN listen: %w", err)
 		}
 		r.UDPAddr = r.udp.Addr()
 	}
 	if c.TCPSTUNListen != "" {
-		r.tcp, err = connectivity.ListenTCPSTUN(c.TCPSTUNListen)
+		r.tcp, err = punch.ListenTCPSTUN(c.TCPSTUNListen)
 		if err != nil {
 			return nil, fmt.Errorf("TCP STUN listen: %w", err)
 		}
@@ -131,7 +131,7 @@ func Start(c Config) (_ *Runtime, err error) {
 func handler(c Config, directory *deviceservice.Server, web http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.URL.Path == "/p2p/v3/node" {
+		if r.URL.Path == "/p2p/v1/node" {
 			if !c.WebSocket {
 				http.NotFound(w, r)
 				return
@@ -156,7 +156,7 @@ func handler(c Config, directory *deviceservice.Server, web http.Handler) http.H
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = io.WriteString(w, `{"deployment":"self-hosted","account":null,"providers":[],"plans":[]}`)
 		case strings.HasPrefix(r.URL.Path, "/p2p/"):
-			if r.URL.Path == "/p2p/v3/relay" && !c.WebSocket {
+			if r.URL.Path == "/p2p/v1/relay" && !c.WebSocket {
 				http.NotFound(w, r)
 				return
 			}

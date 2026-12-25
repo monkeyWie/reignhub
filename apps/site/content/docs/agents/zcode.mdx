@@ -1,0 +1,39 @@
+---
+title: ZCode
+description: Use the bundled CLI on macOS or configure the ZCode CLI on another host.
+---
+
+## Install ZCode
+
+**macOS** Download [ZCode](https://zcode.z.ai/en/docs/install) for your Mac, drag it into Applications and open it once. ReignHub looks for `zcode` first, then checks the desktop app for a bundled CLI.
+
+**Windows or Linux** Install a ZCode CLI with `app-server` support on the host. If you have the `zcode` command, run `zcode app-server --help` to check it. With only the desktop app, try the manual setup below.
+
+## Configure a CLI manually
+
+If the installation contains `resources/glm/zcode.cjs`, install a compatible [Node.js](https://nodejs.org/). In **Settings → Agent Management**, right-click ZCode and choose **Edit ZCode configuration**. Set `command` to the full path to Node. Put the full script path and `app-server` in `args`. Replace both sample Windows paths with your own.
+
+```json
+{
+  "name": "ZCode",
+  "protocol": "zcode",
+  "command": "C:/Program Files/nodejs/node.exe",
+  "args": ["D:/ZCode/resources/glm/zcode.cjs", "app-server"]
+}
+```
+
+Save and restart. If the script is missing, follow the [official CLI build instructions](https://github.com/zai-org/ZCode/tree/main/apps/zcode-cli) to build `zcode.cjs` and keep the adjacent runtime resources.
+
+## Sign in and authorize
+
+Sign in to ZCode and configure a model. In ReignHub, go to **Settings → Agent Management**. If **Authorize** appears next to ZCode, select it, finish signing in through the browser and wait for the prompt to disappear.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed ZCode.
+2. Open **Settings → Agent Management** and find **ZCode**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **ZCode** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+If history is visible but subscription models are missing, check the account and model connection in ZCode and look for an authorization prompt in ReignHub. You can open existing history without creating a project.

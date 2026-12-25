@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 func browserConnectLatency(t *testing.T) {
@@ -34,7 +34,7 @@ func browserConnectLatency(t *testing.T) {
 	// A fast direct connection skips the spare relay. Hold ICE until the
 	// slow relay is actually dialing so this exercises its lifetime.
 	dialing := make(chan struct{}, 1)
-	setup = connectivity.WithProgress(setup, func(event connectivity.Progress) {
+	setup = qroute.WithProgress(setup, func(event qroute.Progress) {
 		if event.ID == "relay-ready" && event.State == "running" {
 			select {
 			case dialing <- struct{}{}:

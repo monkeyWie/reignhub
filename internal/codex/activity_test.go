@@ -110,3 +110,33 @@ func TestUserImageInputHasNoSyntheticTextMarker(t *testing.T) {
 		t.Fatalf("image marker leaked: %+v", turn.Items)
 	}
 }
+
+func TestIntegrationActivityOnlyExportsTitleAndKnownTarget(t *testing.T) {
+	for _, tc := range []struct{ server, surface, kind, name string }{
+		{"cua_repl", `{"kind":"computerUse","app":{"kind":"appId","appId":"com.apple.Safari"}}`, "browser", "Safari"},
+		{"cua_repl", `{"kind":"computerUse","app":{"kind":"appId","appId":"dev.agenthub.nsgo"}}`, "integration", "ReignHub"},
+		{"cua_repl", `{"kind":"computerUse"}`, "integration", ""},
+		{"cua_repl", `{"kind":"computerUse","app":{"appId":"private.example"}}`, "integration", ""},
+		{"node_repl", `{"kind":"browserUse","browserFamily":"edge","history":{"provider":"chrome"}}`, "browser", "Edge"},
+		{"cua_repl", `{"kind":"browserUse","history":{"provider":"chrome","url":"private"}}`, "browser", "Chrome"},
+		{"node_repl", `{"kind":"browserUse","history":{"provider":"iab"}}`, "browser", ""},
+		{"cua_repl", `null`, "integration", ""},
+		{"node_repl", `null`, "tool", ""},
+		{"other", `{"kind":"browserUse"}`, "tool", ""},
+	} {
+		raw := `{"id":"turn","status":"completed","items":[{"type":"mcpToolCall","server":"` + tc.server + `","tool":"js","status":"failed","arguments":{"code":"private Safari script","title":"  核对\n  菜单 "},"result":{"content":["private output"],"_meta":{"codex/toolSurface":` + tc.surface + `}}}]}`
+		turn := normalizeTurn(json.RawMessage(raw))
+		item := turn.Items[0]
+		title := "核对 菜单"
+		if tc.kind == "tool" {
+			title = "调用 " + tc.server + ".js"
+		}
+		if item.Status != "failed" || len(item.Activities) != 1 || item.Activities[0] != (provider.Activity{Kind: tc.kind, Title: title, Detail: tc.name}) {
+			t.Fatalf("unexpected activity for %s: %+v", tc.server, item)
+		}
+		encoded, _ := json.Marshal(turn)
+		if strings.Contains(string(encoded), "private") {
+			t.Fatal("tool data leaked")
+		}
+	}
+}

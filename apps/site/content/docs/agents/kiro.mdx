@@ -1,0 +1,28 @@
+---
+title: Kiro
+description: Install Kiro CLI and sign in with the account you want to use in ReignHub.
+---
+
+## Install Kiro CLI
+
+Select **CLI** and your operating system in the [Kiro installation guide](https://kiro.dev/docs/getting-started/installation/). On macOS you can also run the installer in a terminal.
+
+```sh
+curl -fsSL https://cli.kiro.dev/install | bash
+```
+
+Open a new terminal and run `kiro-cli --version`. Check this command even if you already use the Kiro editor.
+
+## Sign in
+
+Run `kiro-cli login`, choose your personal or organization sign-in method and finish in the browser. See [Kiro authentication](https://kiro.dev/docs/getting-started/authentication/) for organization accounts.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed Kiro.
+2. Open **Settings → Agent Management** and find **Kiro**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **Kiro** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+Run `kiro-cli acp --help` to check [ACP support](https://kiro.dev/docs/cli/acp/). ReignHub uses `kiro-cli acp --agent-engine=v3 --auth-method=cli`. Update Kiro CLI if it rejects those flags. A CLI installed only in WSL is unavailable to ReignHub running on Windows.

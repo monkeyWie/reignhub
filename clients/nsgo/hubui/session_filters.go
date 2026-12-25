@@ -42,6 +42,11 @@ func hasMultipleProjectRoots(ss Object) bool {
 	return false
 }
 
+// The picker groups visible names per device independently of repository ownership.
+func projectFilterKey(ss Object) string {
+	return str(ss, "deviceId") + "\x00" + strings.TrimSpace(projectDirectory(ss).Title)
+}
+
 func sessionProjectKey(ss Object) string {
 	identity := []string{"repository", str(ss, "projectKey")}
 	if id := assignedProjectID(ss); id != "" && hasMultipleProjectRoots(ss) {
@@ -74,7 +79,7 @@ func (s *State) matchCatalogue(f sessionFilters, query string) []Object {
 			continue
 		}
 		if f.matches(str(ss, "deviceId"), s.sessionAgent(ss)) &&
-			(len(f.Projects) == 0 || f.Projects[sessionProjectKey(ss)]) &&
+			(len(f.Projects) == 0 || f.Projects[projectFilterKey(ss)]) &&
 			(query == "" || strings.Contains(strings.ToLower(str(ss, "title")), query)) {
 			filtered = append(filtered, ss)
 		}
@@ -83,7 +88,15 @@ func (s *State) matchCatalogue(f sessionFilters, query string) []Object {
 }
 
 func (s *State) filtersChanged() {
-	s.searchPrompts(50)
+	if len(s.filters.Devices) > 0 {
+		for key := range s.filters.Projects {
+			device, _, _ := strings.Cut(key, "\x00")
+			if !s.filters.Devices[device] {
+				delete(s.filters.Projects, key)
+			}
+		}
+	}
+	s.searchPrompts(promptPageSize)
 	s.catalogueVersion++
 	s.changed()
 }
@@ -124,7 +137,8 @@ func sortedAgentOptions(agents map[string]string, ready map[string]bool) []sessi
 		options = append(options, sessionFilterOption{id, name})
 	}
 	sort.Slice(options, func(i, j int) bool {
-		if order := availabilityOrder(ready[options[i].Key], ready[options[j].Key]); order != 0 {
+		a, b := options[i].Key, options[j].Key
+		if order := compareAgents(a, b, ready[a], ready[b]); order != 0 {
 			return order < 0
 		}
 		if options[i].Title == options[j].Title {

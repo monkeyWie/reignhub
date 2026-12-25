@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 type PresenceTarget struct {
@@ -51,7 +51,7 @@ func directoryState(err error) string {
 // ReportService observes a completed HTTP exchange during connection setup.
 func ReportService(ctx context.Context, err error) {
 	if state := directoryState(err); state != "" {
-		connectivity.Note(ctx, "directory", "directory", "中控服务响应", state, "info")
+		qroute.Note(ctx, "directory", "directory", "中控服务响应", state, "info")
 	}
 }
 
@@ -63,7 +63,7 @@ func ReportLookup(ctx context.Context, err error, online bool) {
 		if online {
 			status = "online"
 		}
-		connectivity.Note(ctx, "directory-device", "directory-device", "设备在线状态", status, "info")
+		qroute.Note(ctx, "directory-device", "directory-device", "设备在线状态", status, "info")
 	}
 }
 
@@ -99,9 +99,9 @@ func Presence(ctx context.Context, targets []PresenceTarget) []DeviceStatus {
 				var result struct {
 					Devices []DeviceStatus `json:"devices"`
 				}
-				call, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
+				call, cancel := context.WithTimeout(ctx, qroute.StageTimeout)
 				defer cancel()
-				err := Post(call, service, targets[batch[0]].Token, "/p2p/v3/devices/status", map[string]any{"hosts": hosts}, &result)
+				err := Post(call, service, targets[batch[0]].Token, "/p2p/v1/devices/status", map[string]any{"hosts": hosts}, &result)
 				serviceState := directoryState(err)
 				checked := time.Now().UnixMilli()
 				byHost := map[string]DeviceStatus{}

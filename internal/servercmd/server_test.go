@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/qent/packet"
+	"github.com/monkeyWie/qent/punch"
 	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/monkeyWie/reignhub/internal/deviceservice"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/pion/stun/v3"
 )
 
@@ -96,7 +96,7 @@ func checkProbes(t *testing.T, r *Runtime) {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	mapped, err := connectivity.TCPBinding(ctx, c)
+	mapped, err := punch.TCPBinding(ctx, c)
 	if err != nil || mapped.String() != c.LocalAddr().String() {
 		t.Fatal(mapped, err)
 	}
@@ -146,7 +146,7 @@ func TestAllFeaturesRestartAndGracefulSocketShutdown(t *testing.T) {
 	c := testConfig(t)
 	web := t.TempDir()
 	c.Web = web
-	for name, content := range map[string]string{"index.html": "<title>ReignHub</title>", "nsgo.json": "{}", "app.0123456789.part-000.bin": "part"} {
+	for name, content := range map[string]string{"index.html": "<title>ReignHub</title>", "nsgo.json": "{}", "boot-1.0123456789.wasm.gzip": "chunk"} {
 		if err := os.WriteFile(filepath.Join(web, name), []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +157,7 @@ func TestAllFeaturesRestartAndGracefulSocketShutdown(t *testing.T) {
 	}
 	defer r.Close()
 	base := "http://" + r.HTTPAddr.String()
-	for _, path := range []string{"/healthz", "/chat/", "/assets/chat/nsgo.json", "/api/account"} {
+	for _, path := range []string{"/healthz", "/chat/", "/assets/chat/nsgo.json", "/assets/chat/boot-1.0123456789.wasm.gzip", "/api/account"} {
 		res, err := http.Get(base + path)
 		if err != nil {
 			t.Fatal(err)
@@ -176,7 +176,7 @@ func TestAllFeaturesRestartAndGracefulSocketShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws, _, err := websocket.Dial(ctx, "ws://"+r.HTTPAddr.String()+"/p2p/v3/signal?id="+identity.ID+"&role=host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + identity.Token}}})
+	ws, _, err := websocket.Dial(ctx, "ws://"+r.HTTPAddr.String()+"/p2p/v1/signal?id="+identity.ID+"&role=host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + identity.Token}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestConfiguredListenersAndRoutes(t *testing.T) {
 			if r.HTTPAddr == nil {
 				return
 			}
-			for path, available := range map[string]bool{"/healthz": true, "/chat/": tc.control, "/api/account": tc.control, "/p2p/v3/config": tc.control, "/p2p/v3/signal": tc.control, "/p2p/v3/relay": tc.control && tc.websocket, "/p2p/v3/node": tc.websocket, "/p2p/node": false} {
+			for path, available := range map[string]bool{"/healthz": true, "/chat/": tc.control, "/api/account": tc.control, "/p2p/v1/config": tc.control, "/p2p/v1/signal": tc.control, "/p2p/v1/relay": tc.control && tc.websocket, "/p2p/v1/node": tc.websocket, "/p2p/node": false} {
 				res, err := http.Get("http://" + r.HTTPAddr.String() + path)
 				if err != nil {
 					t.Fatal(err)
@@ -348,7 +348,7 @@ func TestPrintRelayCredentialMatchesRunningAndStoppedRelay(t *testing.T) {
 	if len(parts) != 3 || parts[0] != "rh1" {
 		t.Fatal("invalid node credential format")
 	}
-	dialer := tls.Dialer{Config: nativepath.ClientTLS(parts[1])}
+	dialer := tls.Dialer{Config: packet.ClientTLS(parts[1])}
 	conn, err := dialer.DialContext(ctx, "tcp", r.native.Addr().String())
 	if err != nil {
 		t.Fatal("printed pin did not authenticate the running relay", err)

@@ -17,7 +17,7 @@ func ensureSidebarMenu(app *nsgotest.App) {
 }
 func sidebarMenuAction(app *nsgotest.App, id string) {
 	ensureSidebarMenu(app)
-	activateTestControl(app, id)
+	app.Press("id:" + id)
 }
 
 func openSessionFilters(app *nsgotest.App) {

@@ -14,19 +14,26 @@ build:
   installers: true
   jobs: 1
   targets: [macos_arm64, windows_x64, linux_x64, ios, android_arm64, web]
+wasm:
+  split: always
+  mode: shared
+  max_chunk_bytes: 4194304
+  externalize_data: true
 licenses:
   # The BSD-licensed memory module also ships a LICENSE-LOGO URL for its artwork.
-  allow: [modernc.org/memory]
+  # Both first-party Go modules use LicenseRef-MITNC-1.0.
+  allow: [modernc.org/memory, github.com/monkeyWie/reignhub, github.com/monkeyWie/qent]
 android:
   loopback_cleartext: true
   permissions: [android.permission.INTERNET, android.permission.CAMERA, android.permission.POST_NOTIFICATIONS]
 windows:
   installer_icon: assets/Setup.ico
   uninstaller_icon: assets/Setup.ico
+  before_uninstall: [agent, uninstall-skill]
 linux:
   maintainer: "liwei <liwei2633@gmail.com>"
   summary: One workspace for your AI agents
-  license: MIT
+  license: LicenseRef-MITNC-1.0
 apple:
   info:
     NSAppTransportSecurity:

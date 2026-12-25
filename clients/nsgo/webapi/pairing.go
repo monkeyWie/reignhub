@@ -18,7 +18,9 @@ import (
 	"net/url"
 	"strings"
 
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/clients/nsgo/browserclient"
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/device"
 )
@@ -74,9 +76,9 @@ func randomHex(n int) string {
 func post(ctx context.Context, service, token, path string, v Object) (Object, error) {
 	u, e := url.Parse(service)
 	if e != nil || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" || u.Scheme != "https" && !(u.Scheme == "http" && browserclient.CleartextAllowed(u.Hostname())) {
-		return nil, errors.New("服务地址必须使用 HTTP 或 HTTPS")
+		return nil, errors.New(locales.Current().WebServiceMustBeHTTP())
 	}
-	ctx, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
+	ctx, cancel := context.WithTimeout(ctx, qroute.StageTimeout)
 	defer cancel()
 	b, e := json.Marshal(v)
 	if e != nil {
@@ -160,7 +162,7 @@ func openEnvelope(identity Object, public, context, packet string) (Object, erro
 	}
 	b, e := base64.StdEncoding.DecodeString(packet)
 	if e != nil || len(b) < a.NonceSize()+a.Overhead() {
-		return nil, errors.New("无效授权包")
+		return nil, errors.New(locales.Current().WebInvalidGrantPackage())
 	}
 	plain, e := a.Open(nil, b[:a.NonceSize()], b[a.NonceSize():], []byte(context))
 	if e != nil {

@@ -9,40 +9,52 @@ import (
 
 type removalProvider struct {
 	provider.Provider
-	mode, session string
-	calls         int
+	caps    provider.Capabilities
+	session string
+	opts    provider.RemovalOptions
+	calls   int
 }
 
 func (p *removalProvider) Status(context.Context) provider.Status {
-	return provider.Status{State: "ready", Capabilities: provider.Capabilities{SessionRemoval: p.mode}}
+	return provider.Status{State: "ready", Capabilities: p.caps}
 }
-func (p *removalProvider) RemoveSession(_ context.Context, id string) error {
-	p.session = id
+func (p *removalProvider) RemoveSession(_ context.Context, id string, opts provider.RemovalOptions) error {
+	p.session, p.opts = id, opts
 	p.calls++
 	return nil
 }
 
 func TestSessionRemovalUsesSharedMutationBoundary(t *testing.T) {
-	p := &removalProvider{mode: "archive"}
+	p := &removalProvider{caps: provider.Capabilities{SessionDetach: true, SessionDelete: true}}
 	receipts := 0
 	d := Dispatcher{Providers: map[string]provider.Provider{"test": p}, Execute: func(r Request, call func() Response) Response { receipts++; return call() }}
-	for _, remote := range []bool{false, true} {
-		r := Request{ID: "remove", Method: "session.remove", Provider: "test", Session: "chosen"}
-		var response Response
-		if remote {
-			response = d.HandleRemote(context.Background(), r)
-		} else {
-			response = d.HandleRequest(context.Background(), r)
+	for _, method := range []string{"session.detach", "session.delete"} {
+		if ReadOnly(method) || CancellableRead(method) {
+			t.Fatal("removal must remain a mutation")
 		}
-		if response.Error != "" || response.Revision != "" || response.NotModified || p.session != "chosen" {
-			t.Fatal(response, p.session)
+		for _, remote := range []bool{false, true} {
+			r := Request{ID: "remove", Method: method, Provider: "test", Session: "chosen"}
+			var response Response
+			if remote {
+				response = d.HandleRemote(context.Background(), r)
+			} else {
+				response = d.HandleRequest(context.Background(), r)
+			}
+			if response.Error != "" || response.Revision != "" || response.NotModified || p.session != "chosen" || p.opts.DeleteOriginal != (method == "session.delete") {
+				t.Fatal(response, p.session, p.opts)
+			}
 		}
 	}
-	if receipts != 2 || p.calls != 2 || ReadOnly("session.remove") || CancellableRead("session.remove") {
+	if receipts != 4 || p.calls != 4 {
 		t.Fatal("removal bypassed mutation semantics")
 	}
-	p.mode = ""
-	if r := d.HandleRequest(context.Background(), Request{Method: "session.remove", Provider: "test", Session: "chosen"}); r.Error == "" || p.calls != 2 {
-		t.Fatal("unsupported provider accepted removal")
+	p.caps.SessionDelete = false
+	for _, r := range []Request{
+		{Method: "session.delete", Provider: "test", Session: "chosen"},
+		{Method: "session.detach", Provider: "test", Session: " "},
+	} {
+		if response := d.HandleRemote(context.Background(), r); response.Error == "" || p.calls != 4 {
+			t.Fatal("unsafe removal accepted", r)
+		}
 	}
 }

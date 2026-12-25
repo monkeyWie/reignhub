@@ -4,11 +4,12 @@
 package service
 
 import (
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"net/http"
+
+	"github.com/monkeyWie/qent/punch"
 	"github.com/monkeyWie/reignhub/internal/deviceservice"
 	"github.com/monkeyWie/reignhub/internal/webui"
 	"gorm.io/gorm"
-	"net/http"
 )
 
 type Server = deviceservice.Server
@@ -21,5 +22,5 @@ func WithDatabase(db *gorm.DB, origins []string) (*Server, error) {
 }
 func Web() http.Handler { return webui.Handler() }
 
-var ListenSTUN = connectivity.ListenSTUN
-var ListenTCPSTUN = connectivity.ListenTCPSTUN
+var ListenSTUN = punch.ListenSTUN
+var ListenTCPSTUN = punch.ListenTCPSTUN

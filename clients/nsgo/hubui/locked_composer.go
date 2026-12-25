@@ -150,7 +150,7 @@ func (s *State) lockedComposer(cx *core.Scope) core.Node {
 			return core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(24), Margin: core.Edges{Right: 8}}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).border} }}
 		}}, retryButton, fork,
 	}}
-	card := core.View{TestID: "locked-composer", OnLayout: func(b core.Bounds) { compact.Set(b.Size.Width < compactBreakpoint) }, Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(860), Padding: core.Symmetric(14, 18), CornerRadius: 18, BorderWidth: 1, Gap: 8}, StyleFunc: func() core.Style {
+	card := core.View{TestID: "locked-composer", OnLayout: func(b core.Bounds) { compact.Set(b.Size.Width < compactBreakpoint) }, Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(composerMaxWidth), FlexShrink: core.NoShrink, Padding: core.Symmetric(14, 18), CornerRadius: 18, BorderWidth: 1, Gap: 8}, StyleFunc: func() core.Style {
 		c := palette(cx)
 		return core.Style{Background: c.elevated, BorderColor: c.border}
 	}, Children: []core.Node{
@@ -162,5 +162,5 @@ func (s *State) lockedComposer(cx *core.Scope) core.Node {
 		}, Children: []core.Node{info, actions}},
 		core.Show{When: func() bool { return feedback.Get() != "" }, Then: func(cx *core.Scope) core.Node { return dynamicText(cx, feedback.Get, 12, true) }},
 	}}
-	return core.View{Style: core.Style{AlignItems: core.AlignCenter, Padding: core.Edges{Top: 6, Left: 18, Right: 18, Bottom: 18}}, Children: []core.Node{s.messageQueueView(cx), card}}
+	return core.View{Style: core.Style{AlignItems: core.AlignCenter, MinHeight: core.Pt(0), Padding: core.Edges{Top: 6, Left: 18, Right: 18, Bottom: 18}}, Children: []core.Node{s.messageQueueView(cx), card}}
 }

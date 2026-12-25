@@ -1,0 +1,44 @@
+---
+title: Claude Code
+description: Sign in to Claude Code and install the adapter ReignHub uses to connect.
+---
+
+## Install Claude Code and sign in
+
+If you can already chat using `claude` in a terminal, skip to the adapter. Otherwise follow [Anthropic’s quickstart](https://code.claude.com/docs/en/quickstart).
+
+**macOS or Linux**
+
+```sh
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+Open a new terminal, run `claude` and follow the sign-in prompts. To switch accounts, enter `/login` inside Claude Code.
+
+## Install the adapter
+
+Install [Node.js](https://nodejs.org/) 22 or newer, then install [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp) in a terminal.
+
+```sh
+npm install -g @agentclientprotocol/claude-agent-acp
+```
+
+On macOS or Linux, `command -v claude-agent-acp` should print a path. On Windows, see the npm instructions below.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed Claude Code.
+2. Open **Settings → Agent Management** and find **Claude Code**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **Claude Code** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+If `claude` works but ReignHub still shows **Install**, check for `claude-agent-acp`. ReignHub launches the adapter. Keep `CLAUDE_AGENT_ACP_EXPERIMENTAL_V2=0` when editing the preset.
+
+If Windows only finds a `.cmd` file, follow [Windows npm setup](/docs/agents/acp#windows-npm) with `node.exe` and the script `@agentclientprotocol/claude-agent-acp/dist/index.js`.

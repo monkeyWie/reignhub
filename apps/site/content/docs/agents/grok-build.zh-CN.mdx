@@ -1,0 +1,33 @@
+---
+title: Grok Build
+description: 安装 xAI 的 grok 命令行工具，首次启动时在浏览器登录。
+---
+
+## 安装 Grok Build
+
+在运行 Agent 的电脑上安装 [Node.js](https://nodejs.org/) 20 或更新版本。打开终端，安装 [xAI 官方软件包](https://www.npmjs.com/package/@xai-official/grok)。
+
+```sh
+npm install -g @xai-official/grok
+grok --version
+```
+
+macOS 和 Linux 也可以直接使用 [官方安装脚本](https://x.ai/cli)，两种方式任选一种。
+
+```sh
+curl -fsSL https://x.ai/cli/install.sh | bash
+```
+
+## 登录
+
+运行 `grok`，首次启动时在浏览器中完成授权。回到终端，确认可以进入对话界面。
+
+## 在 ReignHub 中启用
+
+1. 在安装 Grok Build 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **Grok Build**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **Grok Build**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+如果终端里能用，ReignHub 里却没有模型，先更新 Grok，再运行 `grok agent stdio --help` 检查版本支持。默认启动参数是 `--permission-mode default agent stdio`。Windows 只找到 `grok.cmd` 时，在配置中指定官方安装的 `grok.exe` 完整路径。

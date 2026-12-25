@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/monkeyWie/reignhub/internal/terminal"
 )
@@ -124,5 +125,59 @@ func TestTerminalDispatchAuthorizationAndTrustedDirectory(t *testing.T) {
 	}
 	if out := d.HandleRemote(ctx, Request{Method: "host.terminal.enabled"}); out.Error == "" {
 		t.Fatal("peer enabled its own permission")
+	}
+}
+
+func TestDeviceLinkRequiresAuthenticatedOwner(t *testing.T) {
+	m := terminal.New(t.Context(), nil)
+	defer m.Close()
+	d := &Dispatcher{Terminals: m, DeviceLinkAllowed: func() bool { return true }}
+	r := Request{Method: "deviceLink.fileOpen"}
+	if got := d.HandleRemote(t.Context(), r); got.Code != "DEVICE_LINK_DENIED" {
+		t.Fatal("anonymous controller", got)
+	}
+	peer := WithRemoteIdentity(t.Context(), "user")
+	d.DeviceLinkAllowed = func() bool { return false }
+	d.RemoteTerminalAllowed = func() bool { return true }
+	if got := d.HandleRemote(peer, r); got.Code != "DEVICE_LINK_DENIED" {
+		t.Fatal("shell permission granted file access", got)
+	}
+	d.DeviceLinkAllowed = nil
+	if got := d.HandleRemote(peer, r); got.Code != "DEVICE_LINK_UNSUPPORTED" || d.HostFeatures().DeviceLink {
+		t.Fatal("missing capability", got)
+	}
+}
+
+type hangingCloseEngine struct{ done chan struct{} }
+
+func (e *hangingCloseEngine) Resize(terminal.Size)  {}
+func (e *hangingCloseEngine) Frame(bool) []byte     { return nil }
+func (e *hangingCloseEngine) Send([]byte)           {}
+func (e *hangingCloseEngine) Done() <-chan struct{} { return e.done }
+func (e *hangingCloseEngine) ExitCode() int         { return 0 }
+func (e *hangingCloseEngine) Close() error          { return nil }
+
+func TestTerminalCloseStatusConvertsDeadlineToUnconfirmed(t *testing.T) {
+	engine := &hangingCloseEngine{done: make(chan struct{})}
+	t.Cleanup(func() { close(engine.done) })
+	m := terminal.New(t.Context(), func(context.Context, string, terminal.Size, string) (terminal.Engine, error) { return engine, nil })
+	t.Cleanup(func() { _ = m.Close() })
+	d := &Dispatcher{Terminals: m}
+	dir := t.TempDir()
+	id := strings.Repeat("ef", 32)
+	openParams, _ := json.Marshal(terminal.Params{ID: id, CWD: dir, Size: terminal.Size{Cols: 80, Rows: 24}})
+	if out := d.HandleRequest(t.Context(), Request{Method: "terminal.open", Params: openParams}); out.Error != "" {
+		t.Fatal(out.Error)
+	}
+	closeParams, _ := json.Marshal(terminal.Params{ID: id})
+	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if out := d.HandleRequest(short, Request{Method: "terminal.close", Params: closeParams}); out.Code != "TERMINAL_CLOSE_UNCONFIRMED" {
+		t.Fatalf("terminal.close code = %q, error = %q", out.Code, out.Error)
+	}
+	statusCtx, stopStatus := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stopStatus()
+	if out := d.HandleRequest(statusCtx, Request{Method: "terminal.closeStatus", Params: closeParams}); out.Code != "TERMINAL_CLOSE_UNCONFIRMED" {
+		t.Fatalf("terminal.closeStatus code = %q, error = %q", out.Code, out.Error)
 	}
 }

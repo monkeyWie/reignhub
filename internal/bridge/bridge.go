@@ -68,6 +68,7 @@ func embeddedHost(dir, uiPath string) (*app.Embedded, error) {
 // Hiding a window does not unload the Go runtime or stop its connections.
 func Shutdown() {
 	cancelBridge()
+	closeCLI()
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
 	hostMu.Lock()
@@ -134,6 +135,7 @@ func CallContext(parent context.Context, raw string) string {
 		Service, Code, Public, Password, Name, ID, Provider, Email, OTP string
 		IDs                                                             []string
 		RelayOnly, Automatic                                            bool
+		DisconnectedOnly                                                bool
 	}
 	if len(in.Params) > 0 {
 		if e := json.Unmarshal(in.Params, &p); e != nil {
@@ -143,7 +145,21 @@ func CallContext(parent context.Context, raw string) string {
 	var out any
 	var e error
 	switch in.Method {
-	case "client.assetCache.get", "client.assetCache.put", "client.assetCache.clear", "client.assetCache.removePrefix":
+	case "host.delegation.profiles", "host.delegation.profile.save", "host.delegation.profile.delete":
+		out, e = manageProfiles(ctx, h, in.Method, in.Params)
+	case "host.delegation.enabled":
+		var params struct{ Enabled *bool }
+		if json.Unmarshal(in.Params, &params) != nil || params.Enabled == nil {
+			return answer(nil, fmt.Errorf("缺少连接设置的开关状态"))
+		}
+		e = configureCLI(h, in.DataDir, params.Enabled)
+	case control.AgentActivityWatch:
+		out, e = watchActivity(ctx, h, p.ID)
+	case "client.assetCache.get", "client.assetCache.put", "client.assetCache.clear", "client.assetCache.removePrefix", "client.assetCache.stats":
+		if in.Method == "client.assetCache.stats" {
+			out, e = h.Assets.Stats(in.Target)
+			break
+		}
 		var params struct{ Key, Data string }
 		if err := json.Unmarshal(in.Params, &params); err != nil {
 			return answer(nil, err)
@@ -197,7 +213,11 @@ func CallContext(parent context.Context, raw string) string {
 	case "client.disconnect":
 		e = h.Disconnect(p.ID)
 	case "client.forget":
-		e = h.Forget(p.ID)
+		if p.DisconnectedOnly {
+			e = h.ForgetDisconnected(p.ID)
+		} else {
+			e = h.Forget(p.ID)
+		}
 	case "client.sync":
 		out, e = h.Sync(ctx, in.Target, p.Provider)
 	case "client.cached":
@@ -218,6 +238,10 @@ func CallContext(parent context.Context, raw string) string {
 			e = h.SaveSnapshot(in.Target, snapshot.Provider, snapshot.Session, snapshot.Transcript)
 		}
 	case "client.call":
+		if in.Target == control.LocalTarget && in.Request.Method == "composer.targets" {
+			out, e = localComposerTargets(ctx, h)
+			break
+		}
 		out, e = h.Call(ctx, in.Target, in.Request)
 	default:
 		if runtime.GOOS == "android" || runtime.GOOS == "ios" {
@@ -244,6 +268,13 @@ func CallContext(parent context.Context, raw string) string {
 		}
 		h.SetLocal(embedded, name)
 		if in.Method == "host.bootstrap" {
+			_ = configureCLI(h, in.DataDir, nil) // A local delegation issue must not prevent host startup.
+			cliMu.Lock()
+			server := cliServers[h]
+			cliMu.Unlock()
+			if server != nil {
+				embedded.Directory.SetRunningParents(server.RunningParents)
+			}
 			out = map[string]any{"ready": true, "pid": os.Getpid(), "transport": "embedded"}
 		} else {
 			r := in.Request
@@ -266,6 +297,12 @@ func CallContext(parent context.Context, raw string) string {
 		}
 	}
 	dir, _ := out.(map[string]any)
+	if in.Method == "host.info" && dir != nil {
+		cliMu.Lock()
+		dir["delegationEnabled"] = swarmEnabled[h]
+		dir["delegationIssue"] = cliIssues[h]
+		cliMu.Unlock()
+	}
 	if e == nil && (in.Method == "client.account.status" || in.Method == "host.account.status") {
 		origin := p.Service
 		if strings.HasPrefix(in.Method, "host.account.") {

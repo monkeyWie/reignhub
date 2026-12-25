@@ -144,7 +144,7 @@ func (s *State) inlineVisualization(cx *core.Scope, get func() Message, path, ti
 							return core.Style{MaxWidth: core.Pt(360)}
 						}
 						return core.Style{}
-					}, Children: []core.Node{header, v.webView(cx, ref, false, func(error) { failed.Set(true) })}}
+					}, Children: []core.Node{header, v.webView(cx, ref, false, nil, func(error) { failed.Set(true) })}}
 				})
 			})
 		}),
@@ -178,7 +178,7 @@ func (v *visualizationPreview) layoutControl(cx *core.Scope, id string) core.Nod
 	})
 }
 
-func (v *visualizationPreview) webView(cx *core.Scope, ref *core.Ref, expanded bool, onError func(error)) core.Node {
+func (v *visualizationPreview) webView(cx *core.Scope, ref *core.Ref, expanded bool, onLoad func(), onError func(error)) core.Node {
 	return core.Func(func(cx *core.Scope) core.Node {
 		cx.ProvideAccess(visualAccess{})
 		v.views[ref] = true
@@ -193,6 +193,9 @@ func (v *visualizationPreview) webView(cx *core.Scope, ref *core.Ref, expanded b
 				return core.Style{Width: core.Pct(100), AspectRatio: choose(v.desktop.Get(), float32(1024.0/640.0), float32(360.0/640.0))}
 			},
 			OnLoad: func(core.WebNavigation) {
+				if onLoad != nil {
+					onLoad()
+				}
 				syncLayout()
 				if v.widgetState != "" {
 					ref.PostMessage("restore:" + v.widgetState)

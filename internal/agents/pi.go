@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -118,9 +117,7 @@ func newPi(ctx context.Context, p *Provider, id string, preview bool) (runtimeAg
 	} else {
 		extra = append(extra, "--no-session")
 	}
-	def := p.def
-	def.Env = make(map[string]string, len(p.def.Env)+1)
-	maps.Copy(def.Env, p.def.Env)
+	def := p.sessionDefinition(id)
 	token := device.Random()
 	def.Env["REIGNHUB_PI_TOOL_GATE"] = token
 	proc, err := spawn(p.life, def, extra, cwd)
@@ -178,6 +175,7 @@ func piModelEffort(levels map[string]*string) *provider.ComposerControl {
 	if len(control.Choices) <= 1 {
 		return nil
 	}
+	provider.NormalizeEffortControl(control)
 	return control
 }
 func decodeValue(v any, out any) error {
@@ -196,7 +194,7 @@ func (r *piRuntime) Alive() bool {
 	}
 }
 func (r *piRuntime) Capabilities() provider.Capabilities {
-	return provider.Capabilities{ComposerSettings: true, MaxAttachmentBytes: 20 << 20, Streaming: true, History: true, Create: true, Send: true, Steer: true, Interrupt: true, Approvals: true, ImageInput: true}
+	return provider.Capabilities{ComposerSettings: true, MaxAttachmentBytes: 20 << 20, Streaming: true, History: true, Create: true, Send: true, Steer: true, QueueInput: true, Interrupt: true, Approvals: true, ImageInput: true}
 }
 func (r *piRuntime) Open(ctx context.Context, cwd, native string) (string, error) {
 	if native != "" && native != r.native {
@@ -226,6 +224,9 @@ func (r *piRuntime) Open(ctx context.Context, cwd, native string) (string, error
 		}
 		turns := piHistory(result.Messages)
 		if len(turns) > 0 || r.localID == discoveredID(r.host.id, native) {
+			if err := r.host.retainImportedInputs(ctx, r.localID, turns); err != nil {
+				return "", err
+			}
 			r.host.replaceHistory(r.localID, turns)
 		}
 	}
@@ -269,11 +270,25 @@ func piHistory(messages []piStoredMessage) []provider.Turn {
 		if m.Role == "user" {
 			turns = append(turns, provider.Turn{ID: fmt.Sprintf("pi-%d", len(turns)), Status: "completed", Items: []provider.Item{}})
 		}
-		text := m.text()
-		if len(turns) == 0 || m.Role == "assistant" && text == "" {
+		if len(turns) == 0 {
 			continue
 		}
 		t := &turns[len(turns)-1]
+		if m.Role == "assistant" {
+			// A retry may supersede an earlier failure. Error-only messages
+			// have no text but still determine the outcome of the turn.
+			t.Status, t.FailureCode = "completed", ""
+			switch m.StopReason {
+			case "error":
+				t.Status, t.FailureCode = "failed", piFailureCode(m.Provider, m.ErrorMessage)
+			case "aborted":
+				t.Status = "interrupted"
+			}
+		}
+		text := m.text()
+		if m.Role == "assistant" && text == "" {
+			continue
+		}
 		typ := "agentMessage"
 		if m.Role == "user" {
 			typ = "userMessage"
@@ -314,7 +329,7 @@ func (r *piRuntime) request(ctx context.Context, v map[string]any) (json.RawMess
 		if !ok {
 			var message string
 			_ = json.Unmarshal(msg["error"], &message)
-			return nil, fmt.Errorf("Pi: %s", message)
+			return nil, piFailure("", message)
 		}
 		return msg["data"], nil
 	case <-ctx.Done():
@@ -465,17 +480,19 @@ func (r *piRuntime) read() {
 			}
 		case "message_end":
 			var m struct {
-				Role, StopReason, ErrorMessage string
-				Timestamp                      int64
+				Role, Provider, StopReason, ErrorMessage string
+				Timestamp                                int64
 			}
 			_ = json.Unmarshal(msg["message"], &m)
 			if m.Role == "assistant" {
 				r.host.finishPiTimestamp(r.localID, streamedItem, m.Timestamp)
 				timestamp, streamedItem = 0, ""
-			}
-			if m.Role == "assistant" && m.StopReason == "error" {
+				var failure error
+				if m.StopReason == "error" {
+					failure = piFailure(m.Provider, m.ErrorMessage)
+				}
 				r.mu.Lock()
-				r.failure = fmt.Errorf("Pi: %s", m.ErrorMessage)
+				r.failure = failure
 				r.mu.Unlock()
 			}
 		case "tool_execution_start", "tool_execution_end":
@@ -516,10 +533,17 @@ func (r *piRuntime) read() {
 				kind = "edit"
 			}
 			r.host.updateTool(r.localID, toolItem(toolID, name, status, kind, changes))
-		case "agent_end", "agent_settled":
+		// Pi can emit agent_end before an automatic retry. Only the
+		// session-level settlement confirms the final attempt's result.
+		case "agent_settled":
 			clear(paths)
 			timestamp, streamedItem = 0, ""
+			var aborted bool
+			_ = json.Unmarshal(msg["aborted"], &aborted)
 			r.mu.Lock()
+			if aborted {
+				r.failure = context.Canceled
+			}
 			if r.settled != nil {
 				select {
 				case r.settled <- struct{}{}:

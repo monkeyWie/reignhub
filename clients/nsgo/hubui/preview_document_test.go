@@ -85,6 +85,24 @@ func TestMarkdownPreviewModes(t *testing.T) {
 			if app.Exists("id:text-preview-source") || app.Find("id:text-preview-scroll").ID != rendered || f.reads.Load() != 1 {
 				t.Fatal("switching views replaced the reader or fetched the file again")
 			}
+			// Expanding to fullscreen must keep an opaque, unbordered reading surface.
+			pressTextPreviewAction(app, "fullscreen")
+			app.Settle()
+			surface := app.Find("id:text-preview-surface")
+			if surface.Style.Background == 0 || surface.Style.Background&0xff != 0xff || surface.Style.BorderWidth != 0 {
+				t.Fatalf("fullscreen surface lost opaque background or carried a rim border: %+v", surface.Style)
+			}
+			bounds := globalBounds(surface)
+			if bounds.Size.Width < layout.width-1 || bounds.Size.Height < layout.height-1 {
+				t.Fatalf("fullscreen surface did not fill viewport (%gx%g): %+v", layout.width, layout.height, bounds)
+			}
+			app.Screenshot("markdown-fullscreen-" + layout.name)
+			pressTextPreviewAction(app, "fullscreen")
+			app.Settle()
+			restored := app.Find("id:text-preview-surface")
+			if restored.Style.Background == 0 || restored.Style.Background&0xff != 0xff {
+				t.Fatalf("restored surface lost opaque background: %+v", restored.Style)
+			}
 		})
 	}
 }

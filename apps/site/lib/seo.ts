@@ -59,12 +59,12 @@ export function pageMetadata(
 export const marketingMeta = {
   "/": {
     en: [
-      "ReignHub — One workspace for your agents",
-      "Organize Codex, Claude Code and Pi sessions by project. Work locally or remotely with native apps, a Web workspace, P2P connections, desktop terminals and open-source self-hosting.",
+      "ReignHub — Swarm it.",
+      "One prompt. Multiple agents. Across devices. Coordinate Codex, Claude Code and Pi with Agent Swarm, transfer files with Device Link and follow the results from your phone.",
     ],
     "zh-CN": [
-      "ReignHub — 你的 Agent 聚合工作台",
-      "按项目聚合 Codex、Claude Code、Pi 等 Agent 会话。原生客户端与 Web 跨平台访问，支持 P2P 直连、桌面远程终端和开源自托管。",
+      "ReignHub — Swarm it.",
+      "一句指令，调度多台设备上的 AI。通过 Agent 协同让 Codex、Claude Code 和 Pi 分工，用设备互联传输文件、执行命令，在手机上查看结果。",
     ],
   },
   "/features": {
@@ -90,11 +90,11 @@ export const marketingMeta = {
   "/pricing": {
     en: [
       "Pricing · ReignHub",
-      "Compare ReignHub official free, paid and open-source self-hosted options, including host device limits, agent products and relay access.",
+      "Compare ReignHub official free, paid and self-hosted options, including host device limits, agent products and relay access.",
     ],
     "zh-CN": [
       "价格 · ReignHub",
-      "比较 ReignHub 官方免费、付费与开源自建方案，了解设备额度、Agent 产品和中继权益。",
+      "比较 ReignHub 官方免费、付费与自建方案，了解设备额度、Agent 产品和中继权益。",
     ],
   },
   "/download": {

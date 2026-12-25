@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/config"
+	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
 func writePiFixture(t *testing.T, path, cwd string) {
@@ -88,7 +89,7 @@ func TestPiNativeDirectory(t *testing.T) {
 	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].ID != row.ID || page.Sessions[0].Title != "Renamed" {
 		t.Fatalf("rename=%v, err=%v", page, err)
 	}
-	if err := p.RemoveSession(ctx, row.ID); err != nil {
+	if err := p.RemoveSession(ctx, row.ID, provider.RemovalOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	restarted := fixtureProvider(t, "pi", dir, false)

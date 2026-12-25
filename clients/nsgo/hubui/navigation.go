@@ -13,13 +13,7 @@ import (
 func (s *State) brand(cx *core.Scope, size core.Points, iconOnly bool) core.Node {
 	var content core.Node
 	if iconOnly {
-		content = core.Image{
-			SourceFunc: func() core.ImageSource {
-				return core.ImageSource{Data: sidebarBrandMark(cx)}
-			},
-			ResizeMode: core.Contain,
-			Style:      core.Style{Width: core.Pt(size), Height: core.Pt(size)},
-		}
+		content = sidebarBrandMark(cx, size)
 	} else {
 		title := label(cx, "ReignHub", size, false)
 		title.Style.FontWeight = core.FontWeightBold

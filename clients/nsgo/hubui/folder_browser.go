@@ -5,7 +5,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
@@ -35,7 +34,7 @@ func folderQuery(input, home string, windows bool) (parent, leaf string) {
 }
 
 type folderBrowser struct {
-	p                                   *projectPicker
+	s                                   *State
 	cx                                  *core.Scope
 	ctx                                 context.Context
 	target, agent, home, parent, cursor string
@@ -52,10 +51,23 @@ type folderBrowser struct {
 }
 
 func (p *projectPicker) folderBrowser(cx *core.Scope, d ui.Dialog, target, agent string, close func()) core.Node {
-	ctx, stop := context.WithCancel(p.ctx)
+	return p.s.browseFolder(cx, d, folderChoice{target: target, agent: agent, back: p.editor.back, close: close,
+		label: locales.For(cx).AddProjectFolder(), use: func(path string) { p.editor.add(target, path) }})
+}
+
+type folderChoice struct {
+	target, agent, initial, label string
+	back, close                   func()
+	use                           func(string)
+	extra                         core.Node
+}
+
+func (s *State) browseFolder(cx *core.Scope, d ui.Dialog, choice folderChoice) core.Node {
+	target, agent := choice.target, choice.agent
+	ctx, stop := context.WithCancel(s.ctx)
 	cx.Cleanup(stop)
-	b := &folderBrowser{p: p, cx: cx, ctx: ctx, target: target, agent: agent,
-		windows: str(p.s.networkDevice(target), "platform") == "windows",
+	b := &folderBrowser{s: s, cx: cx, ctx: ctx, target: target, agent: agent,
+		windows: str(s.networkDevice(target), "platform") == "windows",
 		input:   core.NewSignal(cx, "~/"), query: core.NewSignal(cx, ""), confirmed: core.NewSignal(cx, ""), problem: core.NewSignal(cx, ""),
 		highlight: core.NewSignal(cx, ""), rows: core.NewSignalFunc(cx, []Object(nil), nil), loading: core.NewSignal(cx, false)}
 	b.matches = core.NewMemoFunc(cx, func() []Object {
@@ -71,17 +83,24 @@ func (p *projectPicker) folderBrowser(cx *core.Scope, d ui.Dialog, target, agent
 		}
 		return matches
 	}, nil)
+	if dir := choice.initial; dir != "" {
+		sep := choose(b.windows || strings.HasPrefix(dir, `\\`) || len(dir) > 2 && dir[1] == ':', `\`, "/")
+		b.windows = sep != "/"
+		input := strings.TrimSuffix(dir, sep) + sep
+		b.input.Set(input)
+		b.parent, _ = folderQuery(input, "", b.windows)
+	}
 	b.read("")
 	l := locales.For(cx)
 	h := choose(ui.Touch(cx), core.Points(44), 40)
-	back := labelledIconButton(cx, "back-to-projects", l.NavigateBack(), lucide.ArrowLeft, p.editor.back).(core.View)
+	back := labelledIconButton(cx, "back-to-projects", l.NavigateBack(), lucide.ArrowLeft, choice.back).(core.View)
 	back.Style.Width, back.Style.Height, back.Style.MinHeight, back.Style.Padding = core.Pt(h), core.Pt(h), core.Pt(h), core.All(0)
 	confirm := func() {
 		if b.ready() {
-			p.editor.add(target, b.confirmed.GetUntracked())
+			choice.use(b.confirmed.GetUntracked())
 		}
 	}
-	use := button(cx, "folder-use", l.AddProjectFolder(), nil, "outline", confirm).(core.View)
+	use := button(cx, "folder-use", choice.label, nil, "outline", confirm).(core.View)
 	use.Style.Height, use.Style.MinHeight, use.Style.CornerRadius = core.Pt(h), core.Pt(h), 8
 	use.Disabled = func() bool { return !b.ready() }
 	path := editorInput{TestID: "new-session-cwd", Label: l.FolderPath(), Placeholder: l.FolderPath(), Value: b.input.Get, OnChange: b.change, Disabled: b.busy, AutoFocus: cx.Env().Desktop(), NoAutoCorrect: true,
@@ -125,17 +144,20 @@ func (p *projectPicker) folderBrowser(cx *core.Scope, d ui.Dialog, target, agent
 		}}
 	}
 	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}, Children: []core.Node{back, path, use, bindings}}
-	cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, close)
+	cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, choice.close)
 	d.Style.Width, d.Style.Padding, d.Style.Gap = core.Pt(540), core.All(12), 10
 	d.Children = []core.Node{b.results(cx, h)}
 	d.Footer = []core.Node{b.createFolder(cx, h)}
+	if choice.extra != nil {
+		d.Children = append(d.Children, choice.extra)
+	}
 	return modalWithHeader(cx, d, header)
 }
 
-func (b *folderBrowser) busy() bool { return b.p.s.actionPending("new-project-folder:" + b.target) }
+func (b *folderBrowser) busy() bool { return b.s.actionPending("new-project-folder:" + b.target) }
 
 func (b *folderBrowser) ready() bool {
-	return b.input.Get() != "" && b.query.Get() == "" && b.confirmed.Get() != "" && !b.busy() && b.p.s.canCreateAt(b.target, b.agent)
+	return b.input.Get() != "" && b.query.Get() == "" && b.confirmed.Get() != "" && !b.busy() && b.s.canCreateAt(b.target, b.agent)
 }
 
 func (b *folderBrowser) moveHighlight(step int) {
@@ -195,7 +217,7 @@ func (b *folderBrowser) read(cursor string) {
 	}
 	b.request++
 	request := b.request
-	ctx, cancel := context.WithTimeout(b.ctx, 15*time.Second)
+	ctx, cancel := context.WithCancel(b.ctx)
 	b.cancel = cancel
 	dir := b.parent
 	if cursor == "" {
@@ -206,7 +228,7 @@ func (b *folderBrowser) read(cursor string) {
 	b.loading.Set(true)
 	b.problem.Set("")
 	go func() {
-		v, err := rpc(ctx, b.p.s.api, b.target, b.agent, "", "directory.list", Object{"params": Object{"path": dir}, "cursor": cursor, "fresh": true})
+		v, err := rpc(ctx, b.s.api, b.target, b.agent, "", "directory.list", Object{"params": Object{"path": dir}, "cursor": cursor, "fresh": true})
 		b.cx.Post(func() {
 			defer cancel()
 			if b.ctx.Err() != nil || request != b.request {
@@ -295,7 +317,7 @@ func (b *folderBrowser) results(cx *core.Scope, h core.Points) core.Node {
 				return nil
 			}
 			if b.loading.Get() {
-				return core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{b.p.s.loadingRing("folder-loading", l.LoadingFolders(), 16)}}
+				return core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{b.s.loadingRing("folder-loading", l.LoadingFolders(), 16)}}
 			}
 			return emptySearchResults(cx, "folder-empty", choose(b.query.Get() == "", l.NoSubfolders(), l.NoFolderMatches()))
 		})
@@ -321,8 +343,8 @@ func (b *folderBrowser) createFolder(cx *core.Scope, h core.Points) core.Node {
 			return
 		}
 		dir := b.confirmed.GetUntracked()
-		b.p.s.runActionResult(b.p.s.ctx, "new-project-folder:"+b.target, false, func(ctx context.Context) (any, error) {
-			return rpc(ctx, b.p.s.api, b.target, b.agent, "", "directory.create", Object{"params": Object{"path": dir, "name": child}})
+		b.s.runActionResult(b.s.ctx, "new-project-folder:"+b.target, false, func(ctx context.Context) (any, error) {
+			return rpc(ctx, b.s.api, b.target, b.agent, "", "directory.create", Object{"params": Object{"path": dir, "name": child}})
 		}, func(v any, err error) {
 			if b.ctx.Err() != nil {
 				return

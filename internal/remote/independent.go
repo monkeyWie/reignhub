@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/qent/packet"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/control"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/wlynxg/anet"
 )
@@ -30,7 +30,7 @@ type routeRequest struct {
 
 // Each candidate has fresh nonces, its own authenticated peer and request inbox.
 type independentPath struct {
-	link          *nativepath.Link
+	link          *packet.Link
 	name          string
 	via, endpoint string
 }
@@ -41,6 +41,11 @@ func (w *wire) readIndependent() {
 			return errors.New("empty route record")
 		}
 		switch b[0] {
+		case 5:
+			if lane != 0 {
+				return errors.New("invalid tunnel lane")
+			}
+			return w.tunnelRecord(b)
 		case 1, 3:
 			w.onChunk(b[1:])
 		case 2:
@@ -57,6 +62,12 @@ func (w *wire) readIndependent() {
 		}
 		return w.ctx.Err()
 	})
+	// Closing admission or revoking the device also ends its private DERP
+	// meeting, even while WireGuard is sending directly.
+	if w.native.enabled.Load() {
+		w.close()
+		return
+	}
 	if w.hasDirectPath() {
 		w.detachSignal(nil)
 	} else {
@@ -64,7 +75,7 @@ func (w *wire) readIndependent() {
 	}
 }
 
-func ServePaired(ctx context.Context, l *nativepath.Link, host string, invite *relay.Invitation, opts Options, d *control.Dispatcher, status *HostStatus) {
+func ServePaired(ctx context.Context, l *packet.Link, host string, invite *relay.Invitation, opts Options, d *control.Dispatcher, status *HostStatus) {
 	defer l.Close()
 	stopLink := context.AfterFunc(ctx, l.Close)
 	defer stopLink()
@@ -127,18 +138,18 @@ func ServePaired(ctx context.Context, l *nativepath.Link, host string, invite *r
 	w.readIndependent()
 	<-w.ctx.Done()
 }
-func ListenPaired(ctx context.Context, address string, key ed25519.PrivateKey, host string, opts Options, d *control.Dispatcher, status *HostStatus) (*nativepath.Listener, error) {
-	return nativepath.Listen(ctx, address, key, func(ctx context.Context, l *nativepath.Link) { ServePaired(ctx, l, host, nil, opts, d, status) })
+func ListenPaired(ctx context.Context, address string, key ed25519.PrivateKey, host string, opts Options, d *control.Dispatcher, status *HostStatus) (*packet.Listener, error) {
+	return packet.Listen(ctx, address, key, func(ctx context.Context, l *packet.Link) { ServePaired(ctx, l, host, nil, opts, d, status) })
 }
-func DirectAddresses(port, pin string) []nativepath.Endpoint {
-	var out []nativepath.Endpoint
+func DirectAddresses(port, pin string) []packet.Endpoint {
+	var out []packet.Endpoint
 	addresses, _ := anet.InterfaceAddrs()
 	for _, a := range addresses {
 		ip, _, err := net.ParseCIDR(a.String())
 		if err != nil || !ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast() {
 			continue
 		}
-		out = append(out, nativepath.Endpoint{Address: net.JoinHostPort(ip.String(), port), Pin: pin})
+		out = append(out, packet.Endpoint{Address: net.JoinHostPort(ip.String(), port), Pin: pin})
 		if len(out) == 8 {
 			break
 		}
@@ -181,7 +192,7 @@ func runRegistered(ctx context.Context, e *relay.Enrollment, host string, opts O
 					defer path.Close()
 					opts.Credentials.Renew(ctx, path, member)
 					peerOpts := opts
-					peerOpts.nodeEndpoint = connectivity.NodeAddress(member.AddressFor(path.Network))
+					peerOpts.nodeEndpoint = qroute.NodeAddress(member.AddressFor(path.Network))
 					ServePaired(ctx, path, host, &i, peerOpts, d, status)
 				})
 			}, opts.Credentials)
@@ -202,14 +213,18 @@ func RegisterPaired(ctx context.Context, e *relay.Enrollment, host string, opts 
 	}
 }
 
-func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant string, endpoint nativepath.Endpoint, network string, node *relay.Enrollment) (*Client, error) {
-	var l *nativepath.Link
+func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant string, endpoint packet.Endpoint, network string, node *relay.Enrollment) (*Client, error) {
+	var l *packet.Link
 	var err error
 	peer := relay.ID()
 	if network == "" {
-		l, peer, err = node.Dial(ctx, "connect", relay.Invitation{Host: p.Host, Device: device})
+		target := *node
+		if opts.tailcat {
+			target.WSS = ""
+		}
+		l, peer, err = target.Dial(ctx, "connect", relay.Invitation{Host: p.Host, Device: device})
 	} else {
-		l, err = nativepath.Dial(ctx, endpoint, network)
+		l, err = packet.Dial(ctx, endpoint, network)
 	}
 	if err != nil {
 		return nil, err
@@ -233,7 +248,7 @@ func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant s
 	if node != nil {
 		name = "Relay · " + l.Network
 	}
-	w.independent = &independentPath{link: l, name: name, via: "direct", endpoint: connectivity.NodeAddress(endpoint.AddressFor(l.Network))}
+	w.independent = &independentPath{link: l, name: name, via: "direct", endpoint: qroute.NodeAddress(endpoint.AddressFor(l.Network))}
 	if node != nil {
 		w.independent.via = "node"
 	} else {
@@ -241,8 +256,8 @@ func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant s
 		if l.Network == "QUIC" {
 			protocol = "UDP"
 		}
-		w.addresses.Observe(connectivity.CandidateAddress{Side: "local", Protocol: protocol, Address: l.LocalAddress, Kind: "socket"}, opts.Progress)
-		w.addresses.Observe(connectivity.CandidateAddress{Side: "peer", Protocol: protocol, Address: l.PeerAddress, Kind: "socket"}, opts.Progress)
+		w.addresses.Observe(qroute.CandidateAddress{Side: "local", Protocol: protocol, Address: l.LocalAddress, Kind: "socket"}, opts.Progress)
+		w.addresses.Observe(qroute.CandidateAddress{Side: "peer", Protocol: protocol, Address: l.PeerAddress, Kind: "socket"}, opts.Progress)
 	}
 	go func() { <-w.ctx.Done(); l.Close(); close(c.done) }()
 	raw, _ := json.Marshal(routeRequest{p.Host, device, peer, grant, opts.RelayOnly})
@@ -271,7 +286,7 @@ func connectPaired(ctx context.Context, p Pairing, opts Options, device, grant s
 	if opts.RememberAddresses != nil {
 		addresses := w.advertised
 		if node == nil {
-			addresses = append([]nativepath.Endpoint{endpoint}, addresses...)
+			addresses = append([]packet.Endpoint{endpoint}, addresses...)
 		}
 		opts.RememberAddresses(addresses)
 	}

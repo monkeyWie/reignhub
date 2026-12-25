@@ -23,8 +23,8 @@ func (f *sessionRemovalFixture) Call(ctx context.Context, method string, params 
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	if method == "client.call" && str(request, "method") == "session.remove" {
-		f.calls <- target + "/" + str(request, "provider") + "/" + str(request, "session")
+	if method == "client.call" && (str(request, "method") == "session.detach" || str(request, "method") == "session.delete") {
+		f.calls <- str(request, "method") + "/" + target + "/" + str(request, "provider") + "/" + str(request, "session")
 		select {
 		case err := <-f.result:
 			return nil, err
@@ -52,6 +52,9 @@ func TestSessionRemovalRoutesAndPreservesOtherConversation(t *testing.T) {
 	app.RightClick(remove)
 	app.Press("id:session-remove-action")
 	app.WaitFor("id:confirm-remove-session", time.Second)
+	if app.Exists("id:delete-original-session") {
+		t.Fatal("Pi did not advertise native deletion")
+	}
 	app.Press("id:cancel-remove-session")
 	if len(f.calls) != 0 {
 		t.Fatal("dismissal submitted removal")
@@ -60,7 +63,7 @@ func TestSessionRemovalRoutesAndPreservesOtherConversation(t *testing.T) {
 	app.Press("id:session-remove-action")
 	app.Press("id:confirm-remove-session")
 	app.WaitUntil(time.Second, func() bool { return len(f.calls) == 1 })
-	if route := <-f.calls; route != "local/pi/design" {
+	if route := <-f.calls; route != "session.detach/local/pi/design" {
 		t.Fatal("wrong removal route", route)
 	}
 	if !app.Find("id:confirm-remove-session").Props.Busy {
@@ -205,4 +208,111 @@ func TestSessionTooltipAndContextualActions(t *testing.T) {
 		t.Fatal("keyboard did not activate pin action")
 	}
 	app.Screenshot("session-keyboard-actions")
+}
+
+func TestSessionRemovalOptInDesktop(t *testing.T) { testSessionRemovalOptIn(t, false) }
+func TestSessionRemovalOptInPhone(t *testing.T)   { testSessionRemovalOptIn(t, true) }
+
+func testSessionRemovalOptIn(t *testing.T, phone bool) {
+	f := &sessionRemovalFixture{newDemoAPI(), make(chan string, 4), make(chan error, 4)}
+	var s *State
+	var ss Object
+	env := core.Environment{Locale: "zh-CN", OS: core.OSMacOS, Idiom: core.IdiomDesktop}
+	if phone {
+		env.OS, env.Idiom = core.OSAndroid, core.IdiomPhone
+	}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = sidebarInteractionFixture(cx)
+		s.api = f
+		if phone {
+			s.setAppearance("dark")
+		}
+		ss = s.sessions[0]
+		ss["status"] = "idle"
+		ss["title"] = "修复邮件验证码、设备同步与新设备登录时的多个问题，检查通知是否准确送达"
+		if phone {
+			ss["deviceId"] = "remote"
+			ss["title"] = strings.Repeat("重构会话目录与设备连接", 5)
+		}
+		return core.View{Style: fill, Children: []core.Node{
+			button(cx, "remove-fixture", "Remove", nil, "ghost", func() { s.requestSessionRemoval(ss) }),
+			core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) }),
+		}}
+	}, nsgotest.Size(choose(phone, core.Points(320), 640), 568), nsgotest.Environment(env))
+	const box = "id:delete-original-session"
+	const confirm = "id:confirm-remove-session"
+	open := func() {
+		t.Helper()
+		app.Press("id:remove-fixture")
+		if app.WaitFor(box, time.Second).Props.Checked || app.Find(confirm).Props.Disabled || app.Find(confirm).Props.Label != "从 ReignHub 移除" {
+			t.Fatal("native deletion must start unchecked and the action must identify ReignHub")
+		}
+	}
+	open()
+	app.Settle()
+	if app.Find("id:removal-session-title").Frame.Size.Height > 22 {
+		t.Fatal("a long title wrapped in the removal dialog")
+	}
+	before := globalBounds(app.Find(confirm))
+	app.Screenshot("removal-default-" + choose(phone, "phone", "desktop"))
+	app.Press(box)
+	app.WaitFor("text:无法撤销", time.Second)
+	app.Settle()
+	if got := globalBounds(app.Find(confirm)); app.Find(confirm).Props.Label != "永久删除会话" || got != before {
+		t.Fatal("the destructive action should replace the default in place", before, got)
+	}
+	app.Screenshot("removal-checked-" + choose(phone, "phone", "desktop"))
+	app.Press("id:cancel-remove-session")
+	app.WaitUntil(time.Second, func() bool { return !app.Exists(box) })
+	if len(f.calls) != 0 {
+		t.Fatal("cancel sent a write")
+	}
+	if !phone {
+		app.Post(func() { s.setAppearance("dark") })
+	}
+	open()
+	if !phone {
+		app.Screenshot("removal-default-dark")
+		app.Press(box)
+		app.Settle()
+		app.Screenshot("removal-checked-dark")
+		app.Press(box)
+		app.WaitUntil(time.Second, func() bool {
+			return app.Find(confirm).Props.Label == "从 ReignHub 移除" && !app.Exists("text:无法撤销")
+		})
+	}
+	want := "session.detach/local/codex-app/build"
+	if phone {
+		app.Press(box)
+		want = "session.delete/remote/codex-app/build"
+	}
+	app.Press(confirm)
+	app.WaitUntil(time.Second, func() bool { return len(f.calls) == 1 })
+	if got := <-f.calls; got != want || !app.Find(box).Props.Disabled {
+		t.Fatal("unexpected scope or mutable pending choice", got)
+	}
+	if phone {
+		f.result <- context.DeadlineExceeded
+		app.WaitUntil(time.Second, func() bool { return !app.Find(confirm).Props.Busy })
+		if !app.Find(confirm).Props.Disabled || !app.Find(box).Props.Disabled || len(f.calls) != 0 {
+			t.Fatal("ambiguous deletion allowed replay")
+		}
+	} else {
+		f.result <- nil
+		app.WaitUntil(time.Second, func() bool { return !app.Exists(confirm) })
+	}
+}
+
+func TestRemoteCodexRemovalNeedsHostCapability(t *testing.T) {
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := sidebarInteractionFixture(cx)
+		ss := Object{"deviceId": "remote", "providerId": "codex-app", "id": "example", "title": "Example", "status": "idle"}
+		s.workspaces["remote"] = workspaceCache{providers: []Object{{"id": "codex-app", "state": "connected", "capabilities": Object{"history": true}}}}
+		s.requestSessionRemoval(ss)
+		return s.removeSessionDialog(cx)
+	}, nsgotest.Size(390, 700), nsgotest.Environment(core.Environment{Locale: "zh-CN", Idiom: core.IdiomPhone}))
+	app.WaitFor("text:请更新被控端的 ReignHub 后再移除会话。", time.Second)
+	if !app.Find("id:confirm-remove-session").Props.Disabled || app.Exists("id:delete-original-session") {
+		t.Fatal("offered an unsupported removal")
+	}
 }

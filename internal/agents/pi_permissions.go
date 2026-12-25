@@ -8,12 +8,14 @@ import (
 )
 
 func piPermissionControl(selected provider.PermissionMode) provider.ComposerControl {
-	return provider.ComposerControl{ID: "permission", Kind: "permission", Label: "权限", Selected: string(selected), SelectedPermission: selected,
+	c := provider.ComposerControl{ID: "permission", Kind: "permission", Label: "权限", Selected: string(selected), SelectedPermission: selected,
 		Choices: []provider.ComposerChoice{
 			{ID: "read-only", PermissionMode: provider.PermissionReadOnly, Label: "只读", Description: "仅读取和搜索，阻止写入和命令执行"},
 			{ID: "ask", PermissionMode: provider.PermissionAsk, Label: "请求批准", Description: "读取和搜索直接执行，其他工具请求批准"},
 			{ID: "full", PermissionMode: provider.PermissionFull, Label: "完全访问", Description: "允许 Pi 工具直接执行", FullAccess: true},
 		}}
+	provider.NormalizePermissionControl(&c)
+	return c
 }
 
 func (r *piRuntime) permissionKey() string {

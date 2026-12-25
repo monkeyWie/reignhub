@@ -3,14 +3,27 @@ title: Connect Codex
 description: Manage Codex App, CLI and VS Code sessions from one integration.
 ---
 
-## One Codex entry
+## Install and sign in
 
-ReignHub shows one **Codex** integration. Sessions created in the App, CLI or VS Code appear together, grouped by project. Their creation source remains available in session details.
+Choose one option on the computer that will run Codex.
 
-1. Install Codex on the host and confirm it works locally.
-2. Keep the application, terminal or editor managing your session available.
-3. Open ReignHub. Codex connects automatically and its switch defaults on.
-4. Open a session in the sidebar, or connect another device to manage it remotely.
+- **Desktop app**. [Download Codex from OpenAI](https://openai.com/codex/), open it and sign in. ReignHub can use the bundled Codex executable when it detects the app.
+- **Command line**. Install [Node.js](https://nodejs.org/), then run the following commands in a terminal. Follow the sign-in prompts on first launch.
+
+```sh
+npm install -g @openai/codex
+codex
+```
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub. In **Settings → Agent Management**, make sure **Codex** is on.
+2. Start a new chat, select this computer and a project directory, choose **Codex** in the model picker and send “Reply with OK” to check the connection.
+3. If you still see **Install**, run `codex --version` to check your account’s search path. For app-only setups, check the standard applications directory.
+
+## Open existing sessions
+
+ReignHub groups App, CLI and VS Code sessions by project under one **Codex** entry. Keep the application, terminal or editor managing an existing session available when opening it from the sidebar.
 
 ReignHub uses local IPC when it can reach the window that owns a session. If IPC is unavailable, ReignHub uses its own Codex backend to create sessions or continue an unlocked session. Saved messages continue to sync while another window holds the session. Close the chat in that window and select **Retry** in the composer to send messages here. On supported hosts, select **Branch chat** to continue from the saved conversation in a new session. ReignHub reconnects automatically when IPC returns.
 

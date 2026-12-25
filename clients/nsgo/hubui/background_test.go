@@ -194,27 +194,75 @@ func TestAndroidTaskStatusIgnoresHistoricalCompletions(t *testing.T) {
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, newDemoAPI())
 		return core.View{}
-	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}))
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid, Locale: "zh-CN"}))
 	_ = app
 	transcript := func(id, status string) Object {
 		return Object{"session": Object{"title": "测试会话"}, "turns": []Object{{"id": id, "status": status}}}
 	}
 	s.trackNativeTask("host", "codex-app", "session", transcript("old", "completed"))
-	if s.lastTask != nil {
+	if len(s.nativeTasks) != 0 {
 		t.Fatal("historical completion generated a notification")
 	}
 	s.trackNativeTask("host", "codex-app", "session", transcript("live", "inProgress"))
 	s.trackNativeTask("host", "codex-app", "session", transcript("live", "completed"))
-	if str(s.lastTask, "label") != "已完成" {
+	if str(s.nativeTasks["host|codex-app|session"], "label") != "已完成" {
 		t.Fatal("live completion did not update its running notification")
 	}
 	s.trackNativeTask("host", "codex-app", "session", transcript("live", "inProgress"))
-	if str(s.lastTask, "status") != "completed" {
+	if str(s.nativeTasks["host|codex-app|session"], "status") != "completed" {
 		t.Fatal("stale running state reversed a completed notification")
 	}
 	s.trackNativeTask("other-device", "codex-app", "session", transcript("live", "inProgress"))
 	if len(s.nativeTasks) != 2 {
 		t.Fatal("notifications for different devices collided")
+	}
+}
+
+func TestAndroidNotificationFollowsSessionAcrossTurns(t *testing.T) {
+	if isWeb() || nsgotest.Target() != "" {
+		t.Skip("native host injection")
+	}
+	var s *State
+	startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = newState(cx, newDemoAPI())
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}))
+	track := func(turn, status string) {
+		s.trackNativeTask("host", "codex-app", "session", Object{
+			"session": Object{"title": "Test"},
+			"turns":   []Object{{"id": turn, "status": status}},
+		})
+	}
+	only := func(turn, status string) string {
+		t.Helper()
+		tasks := objects(s.nativeBackgroundStatus()["tasks"])
+		if len(tasks) != 1 || str(tasks[0], "turnId") != turn || str(tasks[0], "status") != status {
+			t.Fatalf("expected one %s notification for %s, got %v", status, turn, tasks)
+		}
+		return str(tasks[0], "key")
+	}
+	track("one", "inProgress")
+	key := only("one", "inProgress")
+	track("one", "completed")
+	only("one", "completed")
+	track("two", "inProgress")
+	track("one", "completed")
+	if only("two", "inProgress") != key {
+		t.Fatal("new turn allocated another notification")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	s.nativeTaskMonitors = map[string]*nativeTaskMonitor{"host|codex-app|session": {cancel: cancel}}
+	track("three", "inProgress")
+	if ctx.Err() == nil {
+		t.Fatal("old turn monitor survived replacement")
+	}
+	track("two", "failed")
+	only("three", "inProgress")
+	track("three", "interrupted")
+	only("three", "interrupted")
+	s.trackNativeTask("host", "pi", "session", Object{"turns": []Object{{"id": "three", "status": "inProgress"}}})
+	if len(objects(s.nativeBackgroundStatus()["tasks"])) != 2 {
+		t.Fatal("notifications for different agents collided")
 	}
 }
 

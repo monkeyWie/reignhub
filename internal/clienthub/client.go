@@ -3,7 +3,9 @@ package clienthub
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,11 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/monkeyWie/qent/packet"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/assets"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
+	"github.com/monkeyWie/reignhub/internal/qentstore"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/remote"
 	"github.com/monkeyWie/reignhub/internal/store"
@@ -25,27 +29,22 @@ import (
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
-type networkAddresses struct {
-	Network   string                `json:"network"`
-	Addresses []nativepath.Endpoint `json:"addresses"`
-}
 type Saved struct {
-	AccountBinding    string                `json:"accountBinding,omitempty"`
-	Networks          []networkAddresses    `json:"networks,omitempty"`
-	Direct            []nativepath.Endpoint `json:"direct,omitempty"`
-	Routes            relay.Routes          `json:"routes,omitempty"`
-	Platform          string                `json:"platform,omitempty"`
-	ID                string                `json:"id"`
-	Service           string                `json:"service"`
-	ConnectionID      string                `json:"connectionId"`
-	Name              string                `json:"name"`
-	Host              string                `json:"host"`
-	Public            string                `json:"public"`
-	Key               string                `json:"key"`
-	Expires           int64                 `json:"expires"`
-	RelayOnly         bool                  `json:"relayOnly,omitempty"`
-	HasConnected      bool                  `json:"hasConnected,omitempty"`
-	ReconnectDisabled bool                  `json:"reconnectDisabled,omitempty"`
+	AccountBinding    string            `json:"accountBinding,omitempty"`
+	Direct            []packet.Endpoint `json:"direct,omitempty"`
+	Routes            relay.Routes      `json:"routes,omitempty"`
+	Platform          string            `json:"platform,omitempty"`
+	ID                string            `json:"id"`
+	Service           string            `json:"service"`
+	ConnectionID      string            `json:"connectionId"`
+	Name              string            `json:"name"`
+	Host              string            `json:"host"`
+	Public            string            `json:"public"`
+	Key               string            `json:"key"`
+	Expires           int64             `json:"expires"`
+	RelayOnly         bool              `json:"relayOnly,omitempty"`
+	HasConnected      bool              `json:"hasConnected,omitempty"`
+	ReconnectDisabled bool              `json:"reconnectDisabled,omitempty"`
 }
 type Hub struct {
 	Assets      *assets.Cache
@@ -149,7 +148,7 @@ func (h *Hub) List() ([]map[string]any, error) {
 	h.mu.Unlock()
 	if local != nil {
 		features := local.HostFeatures()
-		r = append(r, map[string]any{"id": control.LocalTarget, "name": name, "local": true, "platform": features.Platform, "webPreview": features.WebPreview, "terminal": features.Terminal, "terminalProfiles": features.TerminalProfiles, "connected": true, "path": "In-process"})
+		r = append(r, map[string]any{"id": control.LocalTarget, "name": name, "local": true, "platform": features.Platform, "webPreview": features.WebPreview, "deviceLink": features.DeviceLink, "terminal": features.Terminal, "terminalProfiles": features.TerminalProfiles, "delegationEnabled": features.Delegation, "connected": true, "path": "In-process"})
 	}
 	for _, k := range keys {
 		var s Saved
@@ -166,12 +165,12 @@ func (h *Hub) List() ([]map[string]any, error) {
 			path = c.Path()
 		}
 		connected := c != nil && path != "Disconnected"
-		r = append(r, map[string]any{"id": s.ID, "service": s.Service, "connectionId": s.ConnectionID, "name": s.Name, "platform": s.Platform, "webPreview": features.WebPreview, "terminal": features.Terminal, "terminalProfiles": features.TerminalProfiles, "host": s.Host, "public": s.Public, "relayOnly": s.RelayOnly, "path": path, "connected": connected, "network": func() any {
+		r = append(r, map[string]any{"id": s.ID, "service": s.Service, "connectionId": s.ConnectionID, "name": s.Name, "platform": s.Platform, "webPreview": features.WebPreview, "deviceLink": features.DeviceLink, "terminal": features.Terminal, "terminalProfiles": features.TerminalProfiles, "delegationEnabled": features.Delegation, "host": s.Host, "public": s.Public, "relayOnly": s.RelayOnly, "path": path, "connected": connected, "network": func() any {
 			if c != nil {
 				return c.Metrics()
 			}
 			return nil
-		}(), "relayNodes": s.Routes.DiagnosticNodes(nil), "independentRoutes": s.Routes.Grant != "" && (s.Routes.Node != nil || !s.RelayOnly && (len(s.Direct) > 0 || len(s.Networks) > 0)), "accountLinked": s.AccountBinding != "", "reconnectDisabled": s.ReconnectDisabled, "autoReconnect": s.HasConnected && !s.ReconnectDisabled && s.Key != "" && (s.Expires == 0 || s.Expires > time.Now().Unix())})
+		}(), "relayNodes": s.Routes.DiagnosticNodes(nil), "independentRoutes": s.Routes.Grant != "" && (s.Routes.Node != nil || !s.RelayOnly && (len(s.Direct) > 0 || h.hints(s.ID, s.Key).Has(context.Background()))), "accountLinked": s.AccountBinding != "", "hasConnected": s.HasConnected, "reconnectDisabled": s.ReconnectDisabled, "autoReconnect": s.HasConnected && !s.ReconnectDisabled && s.Key != "" && (s.Expires == 0 || s.Expires > time.Now().Unix())})
 	}
 	return r, nil
 }
@@ -254,8 +253,8 @@ func (h *Hub) Reconnect(ctx context.Context, id string) (Saved, error) {
 	old := h.connections[id]
 	h.mu.Unlock()
 	if old != nil && connectivity.RequestedRelayOnly(ctx, s.RelayOnly) == s.RelayOnly {
-		connectivity.Report(ctx, "resume", "正在恢复原有连接", connectivity.StageTimeout)
-		probe, stop := context.WithTimeout(ctx, connectivity.ResumeTimeout)
+		qroute.Report(ctx, "resume", "正在恢复原有连接", qroute.StageTimeout)
+		probe, stop := context.WithTimeout(ctx, qroute.ResumeTimeout)
 		err := old.Resume(probe)
 		stop()
 		if err == nil && connectivity.RequestedRelayOnly(ctx, s.RelayOnly) == s.RelayOnly {
@@ -271,7 +270,7 @@ func (h *Hub) Reconnect(ctx context.Context, id string) (Saved, error) {
 	if old != nil {
 		_ = old.Close()
 	}
-	connectivity.Report(ctx, "resume", "正在复用设备配对与连接配置", connectivity.StageTimeout)
+	qroute.Report(ctx, "resume", "正在复用设备配对与连接配置", qroute.StageTimeout)
 	return h.connect(ctx, s.Service, s.ConnectionID, s.Public, "", "", s.RelayOnly, resumeConnect, &s)
 }
 
@@ -298,7 +297,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 	if e != nil {
 		return Saved{}, e
 	}
-	connectivity.Report(ctx, "service", "正在连接服务并验证本机身份", connectivity.StageTimeout)
+	qroute.Report(ctx, "service", "正在连接服务并验证本机身份", qroute.StageTimeout)
 	i, e := h.identity(ctx, service, name)
 	if e != nil {
 		return Saved{}, e
@@ -312,8 +311,8 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		r.Device = device.Peer{ID: cached.Host, ConnectionID: cached.ConnectionID, Public: cached.Public, Name: cached.Name}
 		r.Online = true // The new signal lease and encrypted handshake verify liveness and authorization.
 	} else {
-		connectivity.Report(ctx, "resolve", "正在查找设备并检查在线状态", connectivity.StageTimeout)
-		e = device.Post(ctx, service, i.Token, "/p2p/v3/devices/resolve", map[string]any{"connectionId": code, "accountAccess": true}, &r)
+		qroute.Report(ctx, "resolve", "正在查找设备并检查在线状态", device.ResolveTimeout)
+		e = device.Resolve(ctx, service, i.Token, code, true, &r)
 		device.ReportLookup(ctx, e, r.Online)
 		if e != nil {
 			return Saved{}, e
@@ -371,27 +370,27 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		s.Key = ""
 	}
 	if s.Key == "" || (s.Expires > 0 && s.Expires <= time.Now().Unix()) {
-		connectivity.Report(ctx, "request", "正在向被控电脑请求授权", connectivity.StageTimeout)
+		qroute.Report(ctx, "request", "正在向被控电脑请求授权", qroute.StageTimeout)
 		reqID := device.Random()[:32]
 		envelope, e := device.Seal(i.Private, d.Public, "reignhub/pair/request/"+reqID, map[string]any{"password": password, "info": i.Info})
 		if e != nil {
 			return s, e
 		}
-		if e = device.Post(ctx, service, i.Token, "/p2p/v3/pairings/request", map[string]any{"host": d.ID, "id": reqID, "envelope": envelope}, nil); e != nil {
+		if e = device.Post(ctx, service, i.Token, "/p2p/v1/pairings/request", map[string]any{"host": d.ID, "id": reqID, "envelope": envelope}, nil); e != nil {
 			return s, e
 		}
 		message := "请在被控电脑的 ReignHub 中允许此次连接"
 		if password != "" {
 			message = "正在等待被控电脑验证访问密码"
 		}
-		connectivity.Report(ctx, "approval", message, connectivity.ApprovalTimeout)
+		qroute.Report(ctx, "approval", message, connectivity.ApprovalTimeout)
 		approvalCtx, stopApproval := context.WithTimeout(ctx, connectivity.ApprovalTimeout)
 		defer stopApproval()
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for {
 			var result device.Pairing
-			if e = device.Post(approvalCtx, service, i.Token, "/p2p/v3/pairings/result", map[string]string{"id": reqID}, &result); e != nil {
+			if e = device.Post(approvalCtx, service, i.Token, "/p2p/v1/pairings/result", map[string]string{"id": reqID}, &result); e != nil {
 				return s, e
 			}
 			if result.State == "denied" {
@@ -401,7 +400,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 				var reply struct {
 					Key, Host, Public string
 					Expires           int64
-					Direct            []nativepath.Endpoint
+					Direct            []packet.Endpoint
 				}
 				if e = device.Open(i.Private, d.Public, "reignhub/pair/reply/"+reqID, result.Reply, &reply); e != nil {
 					return s, e
@@ -427,14 +426,9 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 	var baseOptions remote.Options
 	pairKey := s.Key
 	network := remote.NetworkKey()
-	direct := s.Direct
-	for _, hints := range s.Networks {
-		if hints.Network == network {
-			direct = uniqueEndpoints(append(append([]nativepath.Endpoint{}, hints.Addresses...), direct...))
-			break
-		}
-	}
-	baseOptions.RememberAddresses = func(endpoints []nativepath.Endpoint) {
+	hints := h.hints(id, pairKey)
+	direct := hints.Candidates(ctx, network, s.Direct)
+	baseOptions.RememberAddresses = func(endpoints []packet.Endpoint) {
 		if len(endpoints) == 0 {
 			return
 		}
@@ -444,18 +438,13 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		if h.generation[id] != generation || h.DB.LoadEnvironment(id, &current) != nil || current.Key != pairKey {
 			return
 		}
-		networks := []networkAddresses{{Network: network, Addresses: uniqueEndpoints(endpoints)}}
-		for _, prior := range current.Networks {
-			if prior.Network != network && len(networks) < 3 {
-				networks = append(networks, prior)
-			}
-		}
-		current.Networks = networks
-		_ = h.DB.SaveEnvironment(id, current)
+		save, stop := context.WithTimeout(context.Background(), time.Second)
+		defer stop()
+		_ = hints.Remember(save, network, endpoints)
 	}
 	baseOptions.FetchRoutes = func(refresh context.Context) (relay.Routes, error) {
 		var routes relay.Routes
-		err := device.Post(refresh, service, i.Token, "/p2p/v3/routes", map[string]string{"host": d.ID}, &routes)
+		err := device.Post(refresh, service, i.Token, "/p2p/v1/routes", map[string]string{"host": d.ID}, &routes)
 		if err != nil {
 			return routes, err
 		}
@@ -481,7 +470,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		opts := baseOptions
 		opts.RelayOnly = relayOnly
 		if !relayOnly {
-			connectivity.Report(ctx, "network", "授权已通过，正在获取直连配置", connectivity.StageTimeout)
+			qroute.Report(ctx, "network", "授权已通过，正在获取直连配置", qroute.StageTimeout)
 			var cache struct {
 				Policy connectivity.Policy
 				At     time.Time
@@ -494,7 +483,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 					return nil, err
 				}
 				if fetchErr != nil {
-					connectivity.Note(ctx, "network", "network", "连接配置暂不可用", "仅使用已确认的探测地址", "warning")
+					qroute.Note(ctx, "network", "network", "连接配置暂不可用", "仅使用已确认的探测地址", "warning")
 				} else {
 					policy = next
 					cache.Policy, cache.At = policy, time.Now()
@@ -528,7 +517,6 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 	var stored Saved
 	if h.DB.LoadEnvironment(id, &stored) == nil && stored.Key == s.Key {
 		s.Routes = stored.Routes
-		s.Networks = stored.Networks
 	}
 	s.Name, s.ConnectionID = d.Name, d.ConnectionID
 	s.RelayOnly, s.ReconnectDisabled, s.HasConnected = relayOnly, false, true
@@ -544,7 +532,7 @@ func (h *Hub) connect(ctx context.Context, service, code, public, password, name
 		old.Close()
 	}
 	publishClientInfo(c, i.Info)
-	connectivity.Note(ctx, "connected", "connected", "连接成功", c.Path(), "success")
+	qroute.Note(ctx, "connected", "connected", "连接成功", c.Path(), "success")
 	return s, nil
 }
 func (h *Hub) Disconnect(id string) error {
@@ -568,8 +556,28 @@ func (h *Hub) Disconnect(id string) error {
 	}
 	return nil
 }
+
+// ForgetDisconnected reserves the route against new handshakes between
+// validating a retired record and committing its removal.
+func (h *Hub) ForgetDisconnected(id string) error {
+	h.mu.Lock()
+	c := h.connections[id]
+	if h.busy[id] || c != nil && c.Path() != "Disconnected" {
+		h.mu.Unlock()
+		return fmt.Errorf("设备正在连接或已连接，请刷新设备列表")
+	}
+	h.busy[id] = true
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.busy, id)
+		h.mu.Unlock()
+	}()
+	return h.Forget(id)
+}
+
 func (h *Hub) Forget(id string) error {
-	if id == control.LocalTarget {
+	if id == "" || id == control.LocalTarget {
 		return fmt.Errorf("本机环境不能移除")
 	}
 	if err := h.DB.ForgetHistory(context.Background(), id); err != nil {
@@ -688,16 +696,7 @@ func publishClientInfo(c *remote.Client, info device.ClientInfo) {
 	}()
 }
 
-func uniqueEndpoints(in []nativepath.Endpoint) []nativepath.Endpoint {
-	out := make([]nativepath.Endpoint, 0, 8)
-	for _, e := range in {
-		if e.Address == "" || e.Pin == "" || slices.Contains(out, e) {
-			continue
-		}
-		out = append(out, e)
-		if len(out) == 8 {
-			break
-		}
-	}
-	return out
+func (h *Hub) hints(id, pairKey string) packet.Hints {
+	binding := sha256.Sum256([]byte("direct/" + pairKey))
+	return packet.Hints{Store: qentstore.New(h.DB.Handle), Scope: appdb.DirectScope(id), Binding: hex.EncodeToString(binding[:])}
 }

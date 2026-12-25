@@ -132,7 +132,7 @@ export function credential(request: Request): string {
   const protocols = (request.headers.get("Sec-WebSocket-Protocol") || "")
     .split(",")
     .map((x) => x.trim());
-  if (protocols.includes("reign.p2p")) {
+  if (protocols.includes("reign.p2p.v1")) {
     const token = protocols.find((x) => x.startsWith("auth."));
     if (token)
       try {
@@ -228,7 +228,7 @@ export async function handleCore(
       plans: [],
     });
   if (!url.pathname.startsWith("/p2p/")) return null;
-  if (!url.pathname.startsWith("/p2p/v3/"))
+  if (!url.pathname.startsWith("/p2p/v1/"))
     return fail(new APIError("NOT_FOUND", "接口不存在", 404));
   try {
     if (!originAllowed(request, env))

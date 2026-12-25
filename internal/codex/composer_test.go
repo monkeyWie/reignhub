@@ -374,3 +374,55 @@ func TestProjectModelsReadsHostDefaultsWithoutAThread(t *testing.T) {
 		t.Fatalf("project defaults %+v: %v", models, err)
 	}
 }
+
+func TestConfigureComposerUpdatesCachedPermissionWithoutAsyncNotification(t *testing.T) {
+	p := New(config.Config{DataDir: t.TempDir()}, "", events.New())
+	var updated map[string]any
+	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
+		switch m.Method {
+		case "permissionProfile/list":
+			return map[string]any{"data": []any{
+				map[string]any{"id": ":workspace", "allowed": true},
+				map[string]any{"id": ":danger-full-access", "allowed": true},
+			}}, nil
+		case "configRequirements/read":
+			return map[string]any{}, nil
+		case "model/list":
+			return map[string]any{"data": []any{map[string]any{"id": "gpt-5", "model": "gpt-5", "isDefault": true}}}, nil
+		case "thread/read":
+			return map[string]any{"thread": map[string]any{"id": "t1", "model": "gpt-5", "status": map[string]string{"type": "loaded"}}}, nil
+		case "thread/resume":
+			return map[string]any{"model": "gpt-5", "approvalPolicy": "on-request", "approvalsReviewer": "user", "activePermissionProfile": map[string]string{"id": ":workspace"}}, nil
+		case "thread/settings/update":
+			updated = decodeObject(m.Params)
+			return map[string]any{}, nil
+		default:
+			return map[string]any{}, nil
+		}
+	})
+	p.rememberComposerSettingsLocked("t1", codexSettings{
+		Model:                   "gpt-5",
+		ApprovalPolicy:          rawJSON("on-request"),
+		ApprovalsReviewer:       "user",
+		ActivePermissionProfile: struct{ ID string }{ID: ":workspace"},
+	})
+	if err := p.ConfigureComposer(t.Context(), "t1", provider.ComposerChange{Control: "permission", Value: "full"}); err != nil {
+		t.Fatal(err)
+	}
+	if stringValue(updated["permissions"]) != ":danger-full-access" || stringValue(updated["approvalPolicy"]) != "never" {
+		t.Fatalf("unexpected update payload: %+v", updated)
+	}
+	controls, err := p.ComposerControls(t.Context(), "t1", "gpt-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range controls {
+		if c.Kind == "permission" {
+			if c.Selected != "full" || c.SelectedPermission != provider.PermissionFull {
+				t.Fatalf("cached permission not updated after private write: %+v", c)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing permission control: %+v", controls)
+}

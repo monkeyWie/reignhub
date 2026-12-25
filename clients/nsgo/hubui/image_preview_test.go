@@ -17,7 +17,7 @@ func sizedGalleryFixture(t *testing.T, width, height int, opts ...nsgotest.Optio
 	t.Helper()
 	photo := gridPhotoPNG(t, width, height)
 	if len(opts) == 0 && nsgotest.Target() == "" {
-		opts = append(opts, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+		opts = append(opts, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	}
 	opts = append([]nsgotest.Option{nsgotest.Size(820, 620)}, opts...)
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
@@ -38,6 +38,38 @@ func TestGalleryFitAndFullscreen(t *testing.T)   { testGalleryFullscreen(t, 240,
 func TestGalleryPortraitFullscreen(t *testing.T) { testGalleryFullscreen(t, 120, 240, "portrait") }
 
 func TestGalleryLargeFullscreen(t *testing.T) { testGalleryFullscreen(t, 1800, 1200, "large") }
+
+func TestGalleryExpansionStaysInWindow(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("inspects headless window command records")
+	}
+	for _, os := range []core.OS{core.OSMacOS, core.OSWindows, core.OSLinux, core.OSWeb} {
+		t.Run(string(os), func(t *testing.T) {
+			app := sizedGalleryFixture(t, 240, 160, nsgotest.Environment(core.Environment{OS: os, Idiom: core.IdiomDesktop}))
+			initial := app.Find("id:image-preview").Bounds()
+			app.Press("id:preview-fullscreen")
+			app.Settle()
+			if size := app.Find("id:image-preview").Bounds().Size; size.Width != 820 || size.Height != 620 {
+				t.Fatalf("expanded preview missed the window bounds: %v", size)
+			}
+			app.Press("id:preview-fullscreen")
+			app.Settle()
+			if b := app.Find("id:image-preview").Bounds(); b != initial {
+				t.Fatalf("preview failed to restore: %v -> %v", initial, b)
+			}
+			app.Press("id:preview-fullscreen")
+			app.Key("escape")
+			app.WaitUntil(time.Second, func() bool { return app.Find("id:image-preview").Bounds() == initial })
+			app.Key("escape")
+			app.WaitForGone("id:image-preview", time.Second)
+			for _, cmd := range app.Window {
+				if cmd.Action == nsgotest.WindowSetFullScreen || cmd.Action == nsgotest.WindowToggleFullScreen {
+					t.Fatalf("preview changed system fullscreen: %+v", cmd)
+				}
+			}
+		})
+	}
+}
 
 func TestGalleryEscapeFromFocusedComposer(t *testing.T) {
 	photo := gridPhotoPNG(t, 240, 160)
@@ -218,5 +250,94 @@ func TestPhonePinchKeepsInitialFocalPoint(t *testing.T) {
 	app.Press("id:preview-close")
 	if app.StatusBar.Immersive {
 		t.Fatal("closing fullscreen kept the system bars hidden")
+	}
+}
+
+func TestGalleryShortcutHints(t *testing.T)   { testGalleryHintOrder(t, false) }
+func TestGalleryEscapeHintFirst(t *testing.T) { testGalleryHintOrder(t, true) }
+func testGalleryHintOrder(t *testing.T, escapeFirst bool) {
+	if nsgotest.Target() == "android" || nsgotest.Target() == "ios_simulator" {
+		t.Skip("desktop shortcuts")
+	}
+	photo := gridPhotoPNG(t, 480, 320)
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := newState(cx, newDemoAPI())
+		s.applyColors()
+		cx.SetAppearance(core.AppearanceDark)
+		s.preview = []Object{{"name": "Landscape.png", "localData": photo}, {"name": "Sky.png", "localData": photo}}
+		s.dialog.Set("preview")
+		return core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })
+	}, nsgotest.Size(820, 620), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	toggle := func() { app.Press("id:preview-fullscreen"); app.Settle() }
+	hints := func(esc, arrows bool) {
+		t.Helper()
+		app.Settle()
+		if app.Exists("id:preview-hint-escape") != esc || app.Exists("id:preview-hint-arrows") != arrows {
+			t.Fatalf("wanted Esc %v and arrows %v, got %v and %v", esc, arrows, app.Exists("id:preview-hint-escape"), app.Exists("id:preview-hint-arrows"))
+		}
+	}
+	app.Press("id:preview-next")
+	app.WaitFor("text:Sky.png", time.Second)
+	toggle()
+	hints(true, true)
+	if escapeFirst {
+		app.Key("escape")
+		app.WaitUntil(time.Second, func() bool { return app.Find("id:preview-fullscreen").Props.Label == "全屏预览" })
+		toggle()
+		hints(false, true)
+		app.Screenshot("gallery-hints-arrows")
+		app.Key("left")
+		hints(false, false)
+		return
+	}
+	app.Screenshot("gallery-hints-both")
+	if nsgotest.Target() == "" {
+		app.Advance(4 * time.Second)
+		hints(false, false)
+		toggle()
+		toggle()
+		hints(true, true)
+	}
+	app.Key("right")
+	app.WaitFor("text:Landscape.png", time.Second)
+	hints(true, false)
+	app.Screenshot("gallery-hints-escape")
+	app.Key("escape")
+	app.WaitUntil(time.Second, func() bool { return app.Find("id:preview-fullscreen").Props.Label == "全屏预览" })
+	app.Key("left")
+	app.WaitFor("text:Sky.png", time.Second)
+	toggle()
+	hints(false, false)
+	app.Screenshot("gallery-hints-none")
+	app.Key("escape")
+	app.Key("escape")
+	app.WaitForGone("id:image-preview", time.Second)
+}
+
+func TestGalleryLoadingOverlay(t *testing.T) {
+	photo := gridPhotoPNG(t, 480, 320)
+	f := &downloadFixture{demoAPI: newDemoAPI(), data: photo, gate: make(chan struct{})}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s := newState(cx, f)
+		s.target, s.selected = "fixture", Object{"id": "session", "providerId": "codex-app"}
+		a := f.attachment()
+		a["name"], a["kind"], a["mime"], a["width"], a["height"] = "photo.png", "image", "image/png", 480, 320
+		s.images[s.imageKey(a, true)] = gridPhotoPNG(t, 120, 80)
+		s.preview = []Object{a}
+		return core.View{Style: fill, Children: []core.Node{button(cx, "open-gallery", "Preview", nil, "ghost", func() { s.dialog.Set("preview") }), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
+	}, nsgotest.Size(820, 620), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Press("id:open-gallery")
+	app.Advance(350 * time.Millisecond)
+	app.WaitFor("id:preview-loading", time.Second)
+	before := globalBounds(app.Find("id:preview-zoom"))
+	ring := globalBounds(app.Find("id:preview-loading"))
+	if math.Abs(float64(ring.Origin.X+ring.Size.Width/2-before.Origin.X-before.Size.Width/2)) > 1 || math.Abs(float64(ring.Origin.Y+ring.Size.Height/2-before.Origin.Y-before.Size.Height/2)) > 1 {
+		t.Fatal("off-center loading indicator", ring, before)
+	}
+	close(f.gate)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:preview-loading") && !app.Exists("id:preview-retry") })
+	if globalBounds(app.Find("id:preview-zoom")) != before {
+		t.Fatal("loading indicator shifted image viewport")
 	}
 }

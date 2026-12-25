@@ -5,12 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/qent/punch"
 	"github.com/pion/stun/v3"
 	"github.com/pion/webrtc/v4"
 )
 
 func TestSTUNBindingAndMalformedPackets(t *testing.T) {
-	server, err := ListenSTUN("127.0.0.1:0")
+	server, err := punch.ListenSTUN("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestPolicyRetainsBothSTUNSourcesAndRejectsTURN(t *testing.T) {
 }
 
 func TestOwnSTUNGathersCandidateWhenPublicEndpointIsUnreachable(t *testing.T) {
-	server, err := ListenSTUN("127.0.0.1:0")
+	server, err := punch.ListenSTUN("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

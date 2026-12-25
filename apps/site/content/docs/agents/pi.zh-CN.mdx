@@ -3,15 +3,24 @@ title: Pi
 description: 使用 Pi 原生 RPC、流式输出和本机会话文件。
 ---
 
-## 安装与启用
+## 安装 Pi
 
-在被控电脑上安装 [Pi](https://pi.dev)，运行 `pi` 并通过 `/login` 登录。当前 npm 分发方式：
+在运行 Agent 的电脑上安装 [Node.js](https://nodejs.org/)，推荐使用满足 [Pi](https://pi.dev) 要求的最新长期支持版。在终端安装 Pi，确认版本为 0.84.3 或更新。
 
 ```sh
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+pi --version
 ```
 
-使用 Pi 0.84.3 或更新版本，并安装 Pi 要求的 Node.js 版本。**Pi** 安装并配置完成后会自动接入 ReignHub，开关默认打开。如果搜索路径中没有 `pi`，通过**配置**设置可执行程序路径；修改启动配置后重启 ReignHub。
+## 登录模型服务
+
+运行 `pi`，在 Pi 里输入 `/login`，选择你的模型服务商并完成登录。输入 `/model` 检查可用模型。
+
+## 在 ReignHub 中启用
+
+1. 退出并重新打开 ReignHub，在 **设置 → Agent 管理** 中确认 **Pi** 已开启。
+2. 新建会话，选择这台电脑和工作目录，在模型选择器里选 **Pi**，发送“只回复 OK”检查连接。
+3. 如果提示安装，在 **配置 Pi** 中填写 `pi` 的完整路径，保存并重启。Windows 只有 `pi.cmd` 时，按 [Windows npm 配置](/docs/agents/acp#windows-npm) 使用 `@earendil-works/pi-coding-agent/dist/bundle/cli.js`，保留 `pi` 协议和原有参数。
 
 ## 原生会话与模型
 

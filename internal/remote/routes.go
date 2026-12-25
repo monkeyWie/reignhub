@@ -9,15 +9,16 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/monkeyWie/qent/packet"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/relay"
 )
 
-func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, cached relay.Routes, direct []nativepath.Endpoint) (*Client, error) {
-	pool := connectivity.NewPathPool(ctx, connectivity.PathOps[*Client]{
-		Mapping: func(c *Client, path string) connectivity.Mapping { return c.wire.mapping(path) },
+func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, cached relay.Routes, direct []packet.Endpoint) (*Client, error) {
+	pool := qroute.NewPathPool(ctx, qroute.PathOps[*Client]{
+		Mapping: func(c *Client, path string) qroute.Mapping { return c.wire.mapping(path) },
 		Signal: func(c *Client) string {
 			if c.wire.ws == nil {
 				return ""
@@ -49,14 +50,14 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 	})
 	life := pool.Context()
 	group := &signalGroup{life: life}
-	race, stop := context.WithTimeout(life, connectivity.StageTimeout)
+	race, stop := context.WithTimeout(life, qroute.StageTimeout)
 	source := &relay.RouteCredentials{Initial: make(chan *relay.Routes, 1)}
 	group.credentials = source
 	source.Store(&cached)
 	opts.Credentials = source
 	opts.logicalID = relay.ID()
 	if opts.Progress == nil {
-		opts.Progress = connectivity.Observer(ctx)
+		opts.Progress = qroute.Observer(ctx)
 	}
 
 	var wg sync.WaitGroup
@@ -100,16 +101,16 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 			}
 			started := time.Now()
 			mode.Progress = pool.ObserveDial(id, opts.Progress)
-			c, err := dial(connectivity.WithProgress(race, mode.Progress), mode)
+			c, err := dial(qroute.WithProgress(race, mode.Progress), mode)
 			defer finish(err)
 			if err != nil {
 				mu.Lock()
 				failure = errors.Join(failure, fmt.Errorf("%s: %w", id, err))
 				mu.Unlock()
-				connectivity.Note(race, "dial:"+id, "transport", "候选路径未连通", id+" · "+err.Error(), "warning")
+				qroute.Note(race, "dial:"+id, "transport", "候选路径未连通", id+" · "+err.Error(), "warning")
 				return
 			}
-			connectivity.Note(race, "dial:"+id, "transport", "已验证候选路径", fmt.Sprintf("%s · %d ms", c.Path(), time.Since(started).Milliseconds()), "success")
+			qroute.Note(race, "dial:"+id, "transport", "已验证候选路径", fmt.Sprintf("%s · %d ms", c.Path(), time.Since(started).Milliseconds()), "success")
 			pool.AddRoute(race, c, c.wire.meter.ProbeDuration(), id)
 		})
 	}
@@ -120,16 +121,20 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 	}
 	directModes := map[string]Options{}
 	if !opts.RelayOnly {
-		for _, name := range []string{"QUIC", "TCP", "WebRTC"} {
-			if name == "QUIC" && (opts.DisableQUIC || opts.DisableNative) || name == "TCP" && opts.DisableTCP || name == "WebRTC" && opts.DisableWebRTC {
+		for _, name := range packet.DirectChannels() {
+			if name == packet.Tailcat && (opts.DisableQUIC || opts.DisableNative) || name == "TCP" && opts.DisableTCP || name == "WebRTC" && opts.DisableWebRTC {
 				continue
 			}
 			mode := opts
 			mode.directOnly = true
-			mode.DisableQUIC = name != "QUIC"
+			mode.DisableQUIC = name != packet.Tailcat
 			mode.DisableTCP = name != "TCP"
 			mode.DisableWebRTC = name != "WebRTC"
+			mode.tailcat = name == packet.Tailcat
 			directModes[name] = mode
+			if mode.tailcat {
+				continue
+			}
 			if connectivity.SkipService(ctx) {
 				continue
 			}
@@ -141,7 +146,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 		if opts.DisableNative {
 			return
 		}
-		add := func(e nativepath.Endpoint, node *relay.Enrollment) {
+		add := func(e packet.Endpoint, node *relay.Enrollment) {
 			for _, network := range []string{"QUIC", "TCP", "WSS"} {
 				addr := e.AddressFor(network)
 				if addr == "" || network == "QUIC" && opts.DisableQUIC {
@@ -174,7 +179,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 			// has not yet picked one for this signaling attempt.
 			nodeAddress := ""
 			for _, transport := range []string{"QUIC", "TCP", "WSS"} {
-				address := connectivity.NodeAddress(n.AddressFor(transport))
+				address := qroute.NodeAddress(n.AddressFor(transport))
 				if address == "" {
 					continue
 				}
@@ -185,6 +190,9 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 				nodeAddress = address
 			}
 			for name, mode := range directModes {
+				if mode.tailcat && n.AddressFor("QUIC") == "" && n.AddressFor("TCP") == "" {
+					continue
+				}
 				start("node/"+n.Pin+"/"+name, "P2P · "+name, "node", nodeAddress, mode, func(ctx context.Context, mode Options) (*Client, error) {
 					return connectPaired(ctx, p, mode, device, routes.Grant, n.Endpoint, "", n)
 				})
@@ -241,7 +249,7 @@ func ConnectRoutes(ctx context.Context, p Pairing, opts Options, device string, 
 				if !source.NeedsRenewal(time.Now()) {
 					continue
 				}
-				refresh, cancel := context.WithTimeout(life, connectivity.StageTimeout)
+				refresh, cancel := context.WithTimeout(life, qroute.StageTimeout)
 				fresh, err := opts.FetchRoutes(refresh)
 				cancel()
 				if err == nil {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/monkeyWie/qent/packet"
 )
 
 type Frame struct {
@@ -102,7 +103,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if r.URL.Path != "/p2p/v3/signal" && r.URL.Path != "/p2p/v3/relay" {
+	if r.URL.Path != "/p2p/v1/signal" && r.URL.Path != "/p2p/v1/relay" {
 		http.NotFound(w, r)
 		return
 	}
@@ -114,7 +115,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		version := false
 		for _, p := range protocols {
-			if p == "reign.p2p" {
+			if p == "reign.p2p.v1" {
 				version = true
 			}
 		}
@@ -154,11 +155,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		allowedRelay = s.RelayAllowed(id, deviceID, role)
 	}
 	allowWebSocket := allowedRelay && !s.DisableWebSocket
-	if r.URL.Path == "/p2p/v3/relay" && !allowWebSocket {
+	if r.URL.Path == "/p2p/v1/relay" && !allowWebSocket {
 		http.Error(w, "relay not allowed", 403)
 		return
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"reign.p2p"}, InsecureSkipVerify: true})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"reign.p2p.v1"}, InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
@@ -166,11 +167,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stopClose := context.AfterFunc(s.ctx, func() { _ = ws.CloseNow() })
 	defer stopClose()
 	ws.SetReadLimit(2 << 20)
-	if role == "client" && r.URL.Path == "/p2p/v3/signal" && r.URL.Query().Get("watch") == "1" {
+	if role == "client" && r.URL.Path == "/p2p/v1/signal" && r.URL.Query().Get("watch") == "1" {
 		s.watchOnline(r.Context(), ws, id, credential, deviceID)
 		return
 	}
-	if r.URL.Path == "/p2p/v3/relay" {
+	if r.URL.Path == "/p2p/v1/relay" {
 		peer := r.URL.Query().Get("peer")
 		s.mu.Lock()
 		room := s.rooms[id]
@@ -199,7 +200,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.mu.Unlock()
 		}()
-		_ = (&connection{ws: ws}).send(Frame{Peer: peer, Kind: "welcome", Protocol: 3, AllowRelay: allowWebSocket})
+		_ = (&connection{ws: ws}).send(Frame{Peer: peer, Kind: "welcome", Protocol: 1, AllowRelay: allowWebSocket})
 		for {
 			_, raw, err := ws.Read(r.Context())
 			if err != nil {
@@ -218,7 +219,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if f.Kind == "standby" && role == "client" {
 				continue
 			}
-			if f.Kind != "chunk" && f.Kind != "data" {
+			if !packet.CanForward(false, f.Channel, f.Kind) {
 				return
 			}
 			s.mu.Lock()
@@ -327,7 +328,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return s.Plan(id, deviceID, role, r.Host)
 	}
-	err = c.send(Frame{Peer: peer, Kind: "welcome", Protocol: 3, AllowRelay: allowWebSocket, RoutePlan: plan()})
+	err = c.send(Frame{Peer: peer, Kind: "welcome", Protocol: 1, AllowRelay: allowWebSocket, RoutePlan: plan()})
 	close(c.welcomed)
 	if err != nil {
 		return
@@ -390,7 +391,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if f.Kind != "signal" && f.Kind != "hello" || !ValidChannel(f.Channel) {
+		if !packet.CanForward(true, f.Channel, f.Kind) {
 			return
 		}
 		f = Frame{Kind: f.Kind, Peer: f.Peer, Body: f.Body, Channel: f.Channel}
@@ -414,10 +415,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-}
-
-func ValidChannel(name string) bool {
-	return name == "" || name == "QUIC" || name == "TCP" || name == "WebRTC"
 }
 
 func replyPing(ctx context.Context, ws *websocket.Conn) bool {

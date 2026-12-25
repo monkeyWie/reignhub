@@ -2,6 +2,7 @@
 package composerdraft
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 type Store interface {
@@ -26,10 +28,34 @@ type File struct {
 	Data []byte `json:"data,omitempty"`
 }
 type Draft struct {
-	Text      string `json:"text"`
-	Model     string `json:"model"`
-	ModelBase string `json:"modelBase,omitempty"`
-	Files     []File `json:"files"`
+	Text       string          `json:"text"`
+	Model      string          `json:"model"`
+	ModelBase  string          `json:"modelBase,omitempty"`
+	Files      []File          `json:"files"`
+	References json.RawMessage `json:"references,omitempty"`
+}
+
+// NormalizeReferences bounds the controller's JSON array independently of
+// text and attachments. Only the composer interprets individual entries.
+func (d *Draft) NormalizeReferences() error {
+	if len(d.References) == 0 {
+		return nil
+	}
+	if len(d.References) > 1<<20 {
+		return fmt.Errorf("draft references exceed storage limit")
+	}
+	raw := bytes.TrimSpace(d.References)
+	if len(raw) < 2 || raw[0] != '[' || !utf8.Valid(d.References) || !json.Valid(d.References) {
+		return fmt.Errorf("invalid draft references")
+	}
+	if len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0 {
+		d.References = nil
+	}
+	return nil
+}
+
+func (d Draft) Empty() bool {
+	return d.Text == "" && d.Model == "" && len(d.Files) == 0 && len(d.References) == 0
 }
 
 func Prefix(target string) string {
@@ -70,6 +96,9 @@ func Call(ctx context.Context, store Store, method, target string, p map[string]
 		if e = decode(v, &old); e != nil {
 			return nil, e
 		}
+		if e = old.NormalizeReferences(); e != nil {
+			return nil, e
+		}
 	}
 	if method == "client.draft.get" {
 		for i := range old.Files {
@@ -97,6 +126,9 @@ func Call(ctx context.Context, store Store, method, target string, p map[string]
 	}
 	var next Draft
 	if e = decode(p["draft"], &next); e != nil {
+		return nil, e
+	}
+	if e = next.NormalizeReferences(); e != nil {
 		return nil, e
 	}
 	if len(next.Files) > 16 || len(next.Text) > 4<<20 {
@@ -135,7 +167,7 @@ func Call(ctx context.Context, store Store, method, target string, p map[string]
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
-	if next.Text == "" && next.Model == "" && len(next.Files) == 0 {
+	if next.Empty() {
 		e = store.Delete(key)
 	} else {
 		e = store.Put(key, next)

@@ -12,7 +12,6 @@ import {
 } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const output = join(root, "build/nsgo-console");
@@ -45,30 +44,24 @@ if (!existsSync(join(built, "nsgo.json")))
 const config = JSON.parse(readFileSync(join(built, "nsgo.json"), "utf8"));
 rmSync(assets, { recursive: true, force: true });
 mkdirSync(assets, { recursive: true });
-for (const file of readdirSync(built)) {
-  if (["index.html", config.wasm, "manifest.webmanifest"].includes(file))
-    continue;
-  cpSync(join(built, file), join(assets, file), { recursive: true });
+// NSGo owns the manifest, splitting, compression and loader. Static hosts
+// serve its client-decoded gzip copies only. Raw data can exceed CF's 25 MiB.
+const { boot, data, lazy } = config.wasmChunks;
+const modules = [config, ...boot, ...Object.values(lazy ?? {})];
+const chunks = [...modules.map((m) => m.wasmGzip), ...data.map((d) => d.gzip)];
+for (const file of [
+  "nsgo.json",
+  config.loader,
+  config.exec,
+  config.worker,
+  ...Object.values(config.resources ?? {}),
+  ...chunks,
+  "sqlite-worker.mjs",
+  "wa-sqlite-async.wasm",
+  "wa-sqlite-LICENSE.txt",
+]) {
+  cpSync(join(built, file), join(assets, file));
 }
-const wasm = readFileSync(join(built, config.wasm));
-config.wasm += ".gz";
-const compressed = gzipSync(wasm, { level: 9 });
-config.wasmSize = compressed.length;
-writeFileSync(join(assets, config.wasm), compressed);
-// Small immutable objects work on CF Assets even when Range is ignored.
-// Keep the complete gzip available for tooling and verify assembly in smoke tests.
-config.wasmParts = [];
-const partSize = 512 * 1024;
-for (let start = 0, i = 0; start < compressed.length; start += partSize, i++) {
-  const part = compressed.subarray(start, start + partSize);
-  const file = config.wasm.replace(
-    /\.wasm\.gz$/,
-    `.part-${String(i).padStart(3, "0")}.bin`,
-  );
-  writeFileSync(join(assets, file), part);
-  config.wasmParts.push({ file, size: part.length });
-}
-writeFileSync(join(assets, "nsgo.json"), JSON.stringify(config) + "\n");
 const css = readFileSync(
   join(root, "apps/site/components/console-loading.css"),
 );
@@ -77,16 +70,10 @@ const cssFile =
   createHash("sha256").update(css).digest("hex").slice(0, 10) +
   ".css";
 writeFileSync(join(assets, cssFile), css);
-const downloader = readFileSync(join(root, "clients/nsgo/web/download.mjs"));
-const downloaderFile =
-  "download." +
-  createHash("sha256").update(downloader).digest("hex").slice(0, 10) +
-  ".mjs";
-writeFileSync(join(assets, downloaderFile), downloader);
 cpSync(join(root, "apps/site/app/icon.png"), join(assets, "icon.png"));
 const html = readFileSync(join(root, "clients/nsgo/web/index.html"), "utf8")
   .replace("__LOADER__", config.loader)
-  .replace("__DOWNLOADER__", downloaderFile)
+  .replace("__PRIMARY__", config.wasmGzip)
   .replace("__LOADING_CSS__", cssFile)
   .replace(
     "__NSGO_CONFIG__",
@@ -109,6 +96,10 @@ for (const file of readdirSync(assets)) {
   if (statSync(join(assets, file)).size > 25 * 1024 * 1024)
     throw new Error(`CF asset exceeds 25 MiB: ${file}`);
 }
+const bytes = chunks.reduce(
+  (sum, file) => sum + statSync(join(assets, file)).size,
+  0,
+);
 console.log(
-  `NSGo console: ${(wasm.length / 1048576).toFixed(2)} MiB module, ${(compressed.length / 1048576).toFixed(2)} MiB download`,
+  `NSGo console: ${modules.length} modules, ${data.length} data chunks, ${(bytes / 1048576).toFixed(2)} MiB gzip`,
 );

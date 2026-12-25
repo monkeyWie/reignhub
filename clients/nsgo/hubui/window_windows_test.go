@@ -12,6 +12,28 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestWindowsSidebarBrandThemes(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("requires the isolated native Windows UI harness")
+	}
+	var scope *core.Scope
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		s := workspaceLayoutFixture(cx)
+		s.applyColors()
+		cx.SetAppearance(core.AppearanceLight)
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1050, 740), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	before := app.Find("id:brand-home").Bounds()
+	app.Screenshot("sidebar-light")
+	app.Post(func() { scope.SetAppearance(core.AppearanceDark) })
+	app.WaitUntil(time.Second, scope.Dark)
+	app.Screenshot("sidebar-dark")
+	if after := app.Find("id:brand-home").Bounds(); before != after || before.Size.Width == 0 {
+		t.Fatalf("sidebar brand moved across themes: %v to %v", before, after)
+	}
+}
+
 func TestWindowsCaptionHitWithTransformedContent(t *testing.T) {
 	if nsgotest.Target() != "windows" {
 		t.Skip("requires the isolated native Windows UI harness")

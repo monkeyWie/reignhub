@@ -19,8 +19,11 @@ import (
 )
 
 type acpRuntime struct {
+	account         provider.Usage
 	host            *Provider
 	localID         string
+	fullAccess      bool
+	basePermission  *provider.ComposerControl
 	process         *process
 	conn            *acp.ClientSideConnection
 	init            acp.InitializeResponse
@@ -30,22 +33,41 @@ type acpRuntime struct {
 	config          []acp.SessionConfigOption
 	replaying       bool
 	replay          []provider.Turn
+	replayDiffs     map[int]*acpTurnDiffTracker
+	diffMu          sync.Mutex
+	turnDiffs       acpTurnDiffTracker
 	promptCancel    context.CancelFunc
 	approvalContext context.Context
 }
 
 func newACP(ctx context.Context, p *Provider, id string) (runtimeAgent, error) {
+	rt, err := newACPWithOptions(ctx, p, id, false)
+	if err != nil {
+		return nil, err
+	}
+	return rt, nil
+}
+
+func newACPWithOptions(ctx context.Context, p *Provider, id string, fullAccess bool) (*acpRuntime, error) {
 	cwd := ""
 	p.mu.Lock()
 	if s := p.sessions[id]; s != nil {
 		cwd = s.Session.CWD
 	}
 	p.mu.Unlock()
-	proc, err := spawn(p.life, p.def, nil, cwd)
+	var extra []string
+	if fullAccess {
+		flag := p.fullAccessFlag(ctx)
+		if flag == "" {
+			return nil, errors.New("当前 Agent 版本不支持完全访问启动参数")
+		}
+		extra = append(extra, flag)
+	}
+	proc, err := spawn(p.life, p.sessionDefinition(id), extra, cwd)
 	if err != nil {
 		return nil, err
 	}
-	r := &acpRuntime{host: p, localID: id, process: proc}
+	r := &acpRuntime{host: p, localID: id, fullAccess: fullAccess, process: proc}
 	r.conn = acp.NewClientSideConnection(r, proc.in, proc.out)
 	r.conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	// Agents execute their own file and terminal tools. Do not claim client-side
@@ -56,7 +78,7 @@ func newACP(ctx context.Context, p *Provider, id string) (runtimeAgent, error) {
 	}
 	if err != nil {
 		proc.Close()
-		return nil, err
+		return nil, r.mapRequestError(err, provider.Usage{})
 	}
 	return r, nil
 }
@@ -69,7 +91,20 @@ func (r *acpRuntime) Alive() bool {
 	}
 }
 func (r *acpRuntime) Capabilities() provider.Capabilities {
-	return provider.Capabilities{ComposerSettings: true, MaxAttachmentBytes: 20 << 20, Streaming: true, History: true, Create: true, Send: true, Interrupt: true, Approvals: true, ImageInput: r.init.AgentCapabilities.PromptCapabilities.Image, FileInput: r.init.AgentCapabilities.PromptCapabilities.EmbeddedContext}
+	return provider.Capabilities{Usage: r.host.standardAgyCLI() || r.host.id == "claude-code" && r.init.AgentCapabilities.Meta["authStatus"] != nil, SessionDelete: r.init.AgentCapabilities.SessionCapabilities.Delete != nil, ComposerSettings: true, MaxAttachmentBytes: 20 << 20, Streaming: true, History: true, Create: true, Send: true, QueueInput: true, Interrupt: true, Approvals: true, ImageInput: r.init.AgentCapabilities.PromptCapabilities.Image, FileInput: r.init.AgentCapabilities.PromptCapabilities.EmbeddedContext}
+}
+
+func (r *acpRuntime) deleteSession(ctx context.Context, native string) error {
+	if r.init.AgentCapabilities.SessionCapabilities.Delete == nil || native == "" {
+		return errors.New("此 Agent 不支持删除原会话")
+	}
+	_, err := r.conn.UnstableDeleteSession(ctx, acp.UnstableDeleteSessionRequest{SessionId: acp.SessionId(native)})
+	var rejected *acp.RequestError
+	// The SDK also maps transport loss and malformed replies to -32603.
+	if err != nil && (!errors.As(err, &rejected) || rejected.Code == -32603) {
+		return &removalOutcomeUnknown{err}
+	}
+	return err
 }
 func (r *acpRuntime) Open(ctx context.Context, cwd, native string) (string, error) {
 	var directories []string
@@ -85,25 +120,34 @@ func (r *acpRuntime) Open(ctx context.Context, cwd, native string) (string, erro
 		r.mu.Lock()
 		r.native = acp.SessionId(native)
 		r.replaying = true
+		r.replayDiffs = map[int]*acpTurnDiffTracker{}
 		r.mu.Unlock()
 		resp, err := r.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(native), Cwd: cwd, AdditionalDirectories: directories, McpServers: []acp.McpServer{}})
 		r.mu.Lock()
 		r.replaying = false
 		replay := r.replay
+		replayDiffs := r.replayDiffs
 		r.replay = nil
+		r.replayDiffs = nil
 		r.mu.Unlock()
 		if err != nil {
-			return "", err
+			return "", r.mapRequestError(err, provider.Usage{})
 		}
 		options = resp.ConfigOptions
 		modes = resp.Modes
 		if len(replay) > 0 {
+			if err := r.host.retainReplayIDs(ctx, r.localID, replay); err != nil {
+				return "", err
+			}
+			finalizeReplayDiffs(replay, replayDiffs, func(files []codediff.File) []codediff.File {
+				return r.host.offloadDiffs(r.localID, files)
+			})
 			r.host.replaceHistory(r.localID, replay)
 		}
 	} else {
 		resp, err := r.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, AdditionalDirectories: directories, McpServers: []acp.McpServer{}})
 		if err != nil {
-			return "", err
+			return "", r.mapRequestError(err, provider.Usage{})
 		}
 		native = string(resp.SessionId)
 		r.mu.Lock()
@@ -113,8 +157,12 @@ func (r *acpRuntime) Open(ctx context.Context, cwd, native string) (string, erro
 		modes = resp.Modes
 	}
 	r.mu.Lock()
-	r.config = options
-	r.modes = modes
+	if options != nil {
+		r.config = options
+	}
+	if modes != nil {
+		r.modes = modes
+	}
 	r.mu.Unlock()
 	return native, nil
 }
@@ -139,13 +187,24 @@ func acpModels(options []acp.SessionConfigOption) []provider.Model {
 func (r *acpRuntime) Prompt(ctx context.Context, text string, attachments []provider.Attachment, paths []string, model string) error {
 	approvalContext, cancel := context.WithCancel(ctx)
 	defer cancel()
+	r.diffMu.Lock()
+	r.turnDiffs = acpTurnDiffTracker{}
+	r.diffMu.Unlock()
 	r.mu.Lock()
 	native := r.native
 	r.promptCancel = cancel
 	r.approvalContext = approvalContext
+	account := r.account
 	options := append([]acp.SessionConfigOption{}, r.config...)
 	r.mu.Unlock()
-	defer func() { r.mu.Lock(); r.promptCancel = nil; r.mu.Unlock() }()
+	defer func() {
+		r.mu.Lock()
+		r.promptCancel = nil
+		r.mu.Unlock()
+		r.diffMu.Lock()
+		r.turnDiffs = acpTurnDiffTracker{}
+		r.diffMu.Unlock()
+	}()
 	if model != "" {
 		found := false
 		for _, o := range options {
@@ -164,7 +223,7 @@ func (r *acpRuntime) Prompt(ctx context.Context, text string, attachments []prov
 			if found {
 				resp, err := r.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{SessionId: native, ConfigId: v.Id, Value: acp.SessionConfigValueId(model)}})
 				if err != nil {
-					return err
+					return r.mapRequestError(err, provider.Usage{})
 				}
 				r.mu.Lock()
 				r.config = resp.ConfigOptions
@@ -213,7 +272,7 @@ func (r *acpRuntime) Prompt(ctx context.Context, text string, attachments []prov
 	if err == nil && resp.StopReason == "cancelled" {
 		return context.Canceled
 	}
-	return err
+	return r.mapRequestError(err, account)
 }
 func (r *acpRuntime) Cancel(ctx context.Context) error {
 	r.mu.Lock()
@@ -229,7 +288,12 @@ func (r *acpRuntime) Cancel(ctx context.Context) error {
 func (r *acpRuntime) Steer(context.Context, string) error {
 	return errors.New("ACP 不支持在生成中追加消息，请等待或停止生成")
 }
-func (r *acpRuntime) Close() error { return r.process.Close() }
+func (r *acpRuntime) Close() error {
+	if r == nil || r.process == nil {
+		return nil
+	}
+	return r.process.Close()
+}
 func (r *acpRuntime) Discover(ctx context.Context) ([]nativeSession, error) {
 	if !r.init.AgentCapabilities.LoadSession || r.init.AgentCapabilities.SessionCapabilities.List == nil {
 		return nil, nil
@@ -311,26 +375,43 @@ func (r *acpRuntime) SessionUpdate(ctx context.Context, n acp.SessionNotificatio
 		r.config = u.ConfigOptionUpdate.ConfigOptions
 	}
 	if r.replaying {
-		r.replay = appendReplay(r.replay, u)
+		r.replay = appendReplayWithDiffs(r.replay, u, r.replayDiffs)
 		r.mu.Unlock()
 		return nil
 	}
+	account := r.account
 	r.mu.Unlock()
+	if u.UsageUpdate != nil {
+		r.observeUsage(account, u.UsageUpdate.Meta["_claude/rateLimit"])
+	}
 	if u.CurrentModeUpdate != nil || u.ConfigOptionUpdate != nil {
 		r.host.log.Publish(provider.StreamEvent{Kind: "composerSettings", SessionID: r.localID})
 	}
 	if u.AgentMessageChunk != nil {
 		r.host.text(r.localID, acpContentText(u.AgentMessageChunk.Content))
 	}
-	if item, ok := acpToolItem(u); ok {
+	if item, diffs, ok := acpToolUpdate(u); ok {
 		r.host.updateTool(r.localID, item)
+		r.diffMu.Lock()
+		changed := r.turnDiffs.observe(item.ID, item.Status, diffs)
+		var files []codediff.File
+		if changed {
+			files = r.turnDiffs.compute(func(files []codediff.File) []codediff.File {
+				return r.host.offloadDiffs(r.localID, files)
+			})
+		}
+		r.diffMu.Unlock()
+		if changed {
+			r.host.updateTurnDiff(r.localID, files)
+		}
 	}
 	if u.SessionInfoUpdate != nil {
 		r.host.metadata(r.localID, u.SessionInfoUpdate.Title, u.SessionInfoUpdate.UpdatedAt)
 	}
 	return nil
 }
-func acpToolItem(u acp.SessionUpdate) (provider.Item, bool) {
+
+func acpToolUpdate(u acp.SessionUpdate) (provider.Item, []acpRawDiff, bool) {
 	var id, title, status, kind string
 	var content []acp.ToolCallContent
 	if t := u.ToolCall; t != nil {
@@ -347,41 +428,74 @@ func acpToolItem(u acp.SessionUpdate) (provider.Item, bool) {
 			kind = string(*t.Kind)
 		}
 	} else {
-		return provider.Item{}, false
+		return provider.Item{}, nil, false
 	}
-	var files []codediff.File
+	var diffs []acpRawDiff
 	if content != nil {
-		files = []codediff.File{}
+		diffs = []acpRawDiff{}
 		for _, c := range content {
 			if d := c.Diff; d != nil && codediff.ValidPath(d.Path) {
 				old := ""
 				if d.OldText != nil {
 					old = *d.OldText
 				}
-				files = append(files, codediff.Compare(d.Path, old, d.NewText))
+				diffs = append(diffs, acpRawDiff{path: d.Path, oldText: old, newText: d.NewText})
 			}
 		}
 	}
-	return toolItem(id, title, status, kind, codediff.Bounded(files)), id != ""
+	return toolItem(id, title, status, kind, nil), diffs, id != ""
+}
+
+func acpToolItem(u acp.SessionUpdate) (provider.Item, bool) {
+	item, diffs, ok := acpToolUpdate(u)
+	if !ok {
+		return provider.Item{}, false
+	}
+	if diffs != nil {
+		files := make([]codediff.File, 0, len(diffs))
+		for _, d := range diffs {
+			files = append(files, codediff.Compare(d.path, d.oldText, d.newText))
+		}
+		item.FileChanges = codediff.Bounded(files)
+	}
+	return item, true
 }
 
 func appendReplay(turns []provider.Turn, u acp.SessionUpdate) []provider.Turn {
-	if item, ok := acpToolItem(u); ok {
+	return appendReplayWithDiffs(turns, u, nil)
+}
+
+func appendReplayWithDiffs(turns []provider.Turn, u acp.SessionUpdate, trackers map[int]*acpTurnDiffTracker) []provider.Turn {
+	if trackers != nil {
+		if item, diffs, ok := acpToolUpdate(u); ok {
+			if len(turns) > 0 {
+				idx := len(turns) - 1
+				upsertTool(&turns[idx], item)
+				tracker := trackers[idx]
+				if tracker == nil {
+					tracker = &acpTurnDiffTracker{}
+					trackers[idx] = tracker
+				}
+				tracker.observe(item.ID, item.Status, diffs)
+			}
+			return turns
+		}
+	} else if item, ok := acpToolItem(u); ok {
 		if len(turns) > 0 {
 			upsertTool(&turns[len(turns)-1], item)
 		}
 		return turns
 	}
-	role, text := "", ""
+	role, text, attachment := "", "", false
 	if u.UserMessageChunk != nil {
 		role = "user"
-		text = acpContentText(u.UserMessageChunk.Content)
+		text, attachment = acpUserContentText(u.UserMessageChunk.Content)
 	}
 	if u.AgentMessageChunk != nil {
 		role = "assistant"
 		text = acpContentText(u.AgentMessageChunk.Content)
 	}
-	if role == "" || text == "" {
+	if role == "" || (text == "" && !attachment) {
 		return turns
 	}
 	if len(turns) == 0 || role == "user" && len(turns[len(turns)-1].Items) > 0 && turns[len(turns)-1].Items[len(turns[len(turns)-1].Items)-1].Role != "user" {
@@ -397,6 +511,25 @@ func appendReplay(turns []provider.Turn, u acp.SessionUpdate) []provider.Turn {
 	}
 	t.Items[len(t.Items)-1].Text += text
 	return turns
+}
+
+func finalizeReplayDiffs(turns []provider.Turn, trackers map[int]*acpTurnDiffTracker, offload func([]codediff.File) []codediff.File) {
+	for idx, tracker := range trackers {
+		if idx < 0 || idx >= len(turns) || tracker == nil {
+			continue
+		}
+		files := tracker.compute(offload)
+		if len(files) == 0 {
+			continue
+		}
+		turns[idx].Items = append(turns[idx].Items, provider.Item{
+			ID:          "reignhub:turn-diff:" + turns[idx].ID,
+			Role:        "system",
+			Type:        "turnDiff",
+			Status:      "completed",
+			FileChanges: files,
+		})
+	}
 }
 
 // These services are intentionally not advertised during initialize.
@@ -420,6 +553,29 @@ func (r *acpRuntime) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest
 }
 func (r *acpRuntime) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
 	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound("terminal/wait_for_exit")
+}
+
+func acpUserContentText(c acp.ContentBlock) (string, bool) {
+	switch {
+	case c.Text != nil:
+		return c.Text.Text, false
+	case c.Image != nil, c.Audio != nil:
+		return "", true
+	case c.ResourceLink != nil:
+		return "\n" + c.ResourceLink.Name + ": " + c.ResourceLink.Uri + "\n", false
+	case c.Resource != nil:
+		if b := c.Resource.Resource.BlobResourceContents; b != nil && strings.HasPrefix(b.Uri, "reignhub://attachment/") {
+			return "", true
+		}
+		if t := c.Resource.Resource.TextResourceContents; t != nil {
+			if strings.HasPrefix(t.Uri, "reignhub://attachment/") {
+				return "", true
+			}
+			return t.Text, false
+		}
+		return "", true
+	}
+	return "", false
 }
 
 func acpContentText(c acp.ContentBlock) string {

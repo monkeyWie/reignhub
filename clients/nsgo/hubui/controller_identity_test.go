@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -12,15 +13,20 @@ import (
 )
 
 func TestSessionAgentBrand(t *testing.T) {
-	for provider, brand := range map[string]string{
-		"zcode": "zcode", "antigravity": "antigravity", "grok-build": "grok", "kiro": "kiro", "muse-code": "muse",
-	} {
-		if want := brandLogos[brand]; want == nil || sessionIcon(Object{"providerId": provider})() != want {
-			t.Errorf("session for %s did not use the %s logo", provider, brand)
+	s := &State{}
+	for id, want := range agentLogos {
+		row := Object{"providerId": id, "title": "ZCode", "model": "gemini"}
+		if agentIcon(s.sessionAgent(row)) != want {
+			t.Errorf("session for %s did not use its product logo", id)
 		}
 	}
-	if sessionIcon(Object{"providerId": "custom-zcode", "title": "ZCode"})() != lucide.Bot() {
+	if agentIcon(s.sessionAgent(Object{"providerId": "custom-zcode", "title": "ZCode"})) != lucide.Bot() || agentIcon("windows") != lucide.Bot() {
 		t.Error("custom Agent inherited a product logo from its name")
+	}
+	s.projectDrafts = map[string]*projectDraft{"draft": {ID: "draft", Target: "local", Agent: "codex-app"}}
+	row := Object{"providerId": projectDraftProvider, "id": "draft", "deviceId": "local"}
+	if agentIcon(s.sessionAgent(row)) != agentLogos["codex-app"] {
+		t.Fatal("project draft lost the selected Agent's logo")
 	}
 }
 
@@ -53,7 +59,7 @@ func TestControllerPlatformAndDisplay(t *testing.T) {
 		if got := controllerIconKey(tc.info); got != tc.icon {
 			t.Errorf("icon %q want %q", got, tc.icon)
 		}
-		if got := controllerIdentifier(tc.info); got != tc.identifier {
+		if got := controllerIdentifierFor(locales.In("zh-Hans"), tc.info); got != tc.identifier {
 			t.Errorf("identifier %q want %q", got, tc.identifier)
 		}
 	}
@@ -92,7 +98,7 @@ func TestControllerIdentityRows(t *testing.T) {
 					rows = append(rows, controllerIdentity(cx, func() Object { return profile }))
 				}
 				return core.View{Style: core.Style{Padding: core.All(24), Gap: 16}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: rows}
-			}, nsgotest.Size(390, 620), nsgotest.Environment(core.Environment{Dark: dark}))
+			}, nsgotest.Size(390, 620), nsgotest.Environment(core.Environment{Dark: dark, Locale: "zh-CN"}))
 			app.WaitFor("text:Microsoft Edge 157", time.Second)
 			app.Find("text:设备标识 · abcd-ef01")
 			app.Find("text:iPad (A16)")
@@ -223,4 +229,32 @@ func TestSidebarIdentifiesLocalAndRemotePlatforms(t *testing.T) {
 		t.Error("metadata refresh replaced the device icon view")
 	}
 	app.Screenshot("sidebar-host-platforms")
+}
+
+func TestAgentBrandsInSettings(t *testing.T) {
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.setAppearance("light")
+		for _, pair := range [][2]string{
+			{"codex-app", "Codex"}, {"claude-code", "Claude Code"}, {"gemini", "Gemini CLI"}, {"antigravity", "Antigravity"},
+			{"cursor", "Cursor"}, {"deepseek-harness", "DeepSeek Harness"}, {"kiro", "Kiro"}, {"muse-code", "Muse Code"},
+			{"opencode", "OpenCode"}, {"pi", "Pi"}, {"grok-build", "Grok Build"}, {"zcode", "ZCode"},
+		} {
+			s.localProviders = append(s.localProviders, Object{"id": pair[0], "name": pair[1], "installed": true, "enabled": true, "state": "ready"})
+		}
+		return core.View{Style: fill.Merge(core.Style{Padding: core.Symmetric(8, 18)}), StyleFunc: func() core.Style { return core.Style{Background: palette(cx).background} }, Children: []core.Node{s.agentSettings(cx)}}
+	}, nsgotest.Size(360, 764), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	app.WaitFor("id:settings-agent-zcode", time.Second)
+	for _, theme := range []string{"light", "dark"} {
+		app.Post(func() { s.setAppearance(theme); s.changed() })
+		app.Settle()
+		for id := range agentLogos {
+			row := globalBounds(app.Find("id:settings-agent-" + id))
+			if row.Origin.X < 0 || row.Origin.X+row.Size.Width > 360 || row.Size.Height < 44 {
+				t.Fatalf("Agent %q outside the narrow settings layout: %v", id, row)
+			}
+		}
+		app.Screenshot("agent-brands-" + theme)
+	}
 }

@@ -1,0 +1,38 @@
+---
+title: Antigravity
+description: 即使已经安装 Google Antigravity 桌面版，也需要安装 Antigravity CLI。
+---
+
+## 安装命令行工具
+
+在准备运行 Agent 的电脑上打开终端。先运行 `agy acp --help`，能看到帮助就直接去登录。找不到 `agy` 时，按系统选择一条 [Google 官方安装命令](https://antigravity.google/docs/getting-started/)。
+
+**macOS 或 Linux**
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://antigravity.google/cli/install.ps1 | iex
+```
+
+## 登录 Google 账号
+
+重新打开终端，运行 `agy`，按照提示完成登录。个人 Google 账号也可以运行 `agy acp --login`，在浏览器中授权后回到终端。
+
+ReignHub 会自动启动 [`agy acp`](https://antigravity.google/docs/cli/acp/)。你可以关闭终端，无需一直开着桌面版。
+
+## 在 ReignHub 中启用
+
+1. 在安装 Antigravity 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **Antigravity**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **Antigravity**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+- **仍显示“安装”**。在 macOS 或 Linux 上运行 `~/.local/bin/agy acp --help`。如果能看到帮助，用 `command -v agy` 或 `echo "$HOME/.local/bin/agy"` 找到完整路径。在 Windows 上用 `where.exe agy` 查找 `agy.exe`。
+- 在 **设置 → Agent 管理** 中右键点击 Antigravity，选择 **配置 Antigravity**，将 `command` 改为完整路径，保留 `"args": ["acp"]`，保存后重启 ReignHub。
+- **终端能找到 agy，但无法识别 acp**。更新 Antigravity CLI，再运行 `agy acp --help`。

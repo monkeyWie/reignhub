@@ -5,37 +5,64 @@ import (
 	"strings"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-type projectFilterOption struct{ key, title, detail, searchable string }
+type projectFilterOption struct {
+	key, title, searchable string
+	project                *directoryRow
+}
 
 func (s *State) projectFilterOptions() []projectFilterOption {
-	sessions := slices.DeleteFunc(uniqueSessions(s.sessions), func(ss Object) bool { return s.removedSessions[sessionIdentity(ss)] })
-	projects := s.sessionTreeBy(sessions, groupProject)
-	names := make(map[string]int, len(projects))
-	for _, project := range projects {
-		names[project.Title]++
-	}
+	sessions := slices.DeleteFunc(uniqueSessions(s.sessions), func(ss Object) bool {
+		return s.removedSessions[sessionIdentity(ss)] || len(s.filters.Devices) > 0 && !s.filters.Devices[str(ss, "deviceId")]
+	})
+	projects := s.buildSessionTree(sessions, groupProject, projectFilterKey)
 	options := make([]projectFilterOption, 0, len(projects))
 	for _, project := range projects {
-		terms := []string{project.Title}
-		detail := ""
+		row := project.headerRow(0)
+		locations := make([]string, 0, len(project.Directories))
 		for _, dir := range project.Directories {
 			location := s.environmentName(dir.Target) + " · " + dir.Path
-			terms = append(terms, location)
-			if names[project.Title] > 1 && detail == "" {
-				detail = location
-			}
+			locations = append(locations, location)
 		}
-		if names[project.Title] > 1 && detail == "" {
-			detail = s.environmentName(project.Target)
+		if len(locations) == 0 {
+			locations = append(locations, s.environmentName(project.Target))
 		}
-		options = append(options, projectFilterOption{key: project.Project, title: project.Title, detail: detail, searchable: strings.ToLower(strings.Join(terms, "\n"))})
+		options = append(options, projectFilterOption{project: &row, key: project.Project, title: project.Title, searchable: strings.ToLower(strings.Join(append(locations, project.Title), "\n"))})
 	}
 	return options
+}
+
+func (s *State) projectFilterCard(cx *core.Scope, f filterMenuModel, opt func() projectFilterOption) core.Node {
+	key := opt().key
+	id := sessionFilterID("project", key)
+	title := func() string { return opt().title }
+	target := opt().project.Target
+	device := func() string { s.read(); return s.environmentName(target) }
+	checked := func() bool { f.read(); return f.Projects[key] }
+	choice := base.MenuItem{TestID: id, LabelFunc: func() string { return title() + " · " + device() }, Checked: checked, NoCloseOnSelect: true, OnSelect: func() { f.toggle(&f.Projects, key) },
+		Style: core.Style{MinWidth: core.Pt(0), Padding: core.Symmetric(7, 10), Gap: 4, CornerRadius: 9}, StyleFunc: func() core.Style { return pressStyle(cx) },
+		Children: []core.Node{
+			singleLine(cx, title, 13, false),
+			core.Func(func(cx *core.Scope) core.Node {
+				deriveTheme(cx, func(theme *core.Theme) {
+					theme.Light.Text = theme.Light.TextMuted
+					theme.Dark.Text = theme.Dark.TextMuted
+				})
+				line := s.deviceAgentLine(cx, id, target, "", singleLine(cx, device, 11, true))
+				line.Children = append(line.Children, filterCheck(cx, checked))
+				return line
+			}),
+		},
+	}
+	if ui.Touch(cx) {
+		return choice
+	}
+	return detailsHoverCard(cx, choice, s.groupInfo(cx, func() directoryRow { return *opt().project }))
 }
 
 func (s *State) projectFilterMenu(cx *core.Scope, f filterMenuModel) core.Node {
@@ -72,12 +99,7 @@ func (s *State) projectFilterChoices(cx *core.Scope, f filterMenuModel) core.Nod
 			}
 			return core.Style{MaxHeight: core.Pt(limit()), MinHeight: core.Pt(0)}
 		}, Children: []core.Node{core.Each(matches.Get, func(o projectFilterOption) string { return o.key }, func(cx *core.Scope, opt func() projectFilterOption, _ func() int) core.Node {
-			key := opt().key
-			title := func() string { return opt().title }
-			return sessionFilterChoice(cx, sessionFilterID("project", key), title, glyph(cx, lucide.Folder, 15),
-				func() bool { f.read(); return f.Projects[key] },
-				func() { f.toggle(&f.Projects, key) },
-				func() string { return opt().detail })
+			return s.projectFilterCard(cx, f, opt)
 		})}}
 	}, Else: func(cx *core.Scope) core.Node {
 		empty := emptySearchResults(cx, "project-filter-empty", l.NoProjectMatches())

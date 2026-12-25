@@ -1,4 +1,13 @@
 import {
+  Cipher,
+  dataChannel,
+  waitForDrain,
+  aad,
+  packetVersion,
+  pack,
+  unpack,
+} from "../../../sdk/qent/browser/packet";
+import {
   routes,
   PROTOCOL,
   SOCKET_PROTOCOL,
@@ -7,17 +16,7 @@ import {
   type RPCRequest,
   type ServiceConfig,
 } from "@reignhub/protocol";
-import {
-  Cipher,
-  b64,
-  decode,
-  hex,
-  random,
-  sum,
-  un64,
-  url64,
-  utf8,
-} from "./crypto";
+import { b64, decode, hex, random, un64, url64, utf8 } from "./crypto";
 import {
   CONNECTION_STAGE_TIMEOUT,
   progressStep,
@@ -187,11 +186,7 @@ export class Connection extends EventTarget {
       this.signal = ws;
       this.peer = welcome.peer!;
       this.allowRelay = !!welcome.allowRelay;
-      this.base = await Cipher.create(
-        await sum("reign/p2p/peer/" + this.peer + "/" + this.saved.key),
-        1,
-        true,
-      );
+      this.base = await Cipher.handshake(this.saved.key, this.peer);
       ws.onmessage = (e) => {
         this.heartbeat = Date.now();
         if (e.data === "reign:pong") return;
@@ -225,7 +220,10 @@ export class Connection extends EventTarget {
         CONNECTION_STAGE_TIMEOUT,
       );
       this.report("handshake", "handshake", "与被控设备建立加密握手");
-      await this.sendFrame("hello", { rpc: 5, clientNonce: this.nonce });
+      await this.sendFrame("hello", {
+        rpc: packetVersion,
+        clientNonce: this.nonce,
+      });
       try {
         await ready;
         this.report(
@@ -337,7 +335,7 @@ export class Connection extends EventTarget {
     );
   }
   private aad(kind: string, out = true) {
-    return "reign/p2p/" + this.peer + "/" + (out ? "c2h" : "h2c") + "/" + kind;
+    return aad(this.peer, kind, !out);
   }
   private async sendFrame(kind: string, value: unknown) {
     const cipher = kind === "hello" ? this.base : this.cipher;
@@ -361,21 +359,16 @@ export class Connection extends EventTarget {
         clientNonce: string;
         hostNonce: string;
       };
-      if (h.rpc !== 5)
+      if (h.rpc !== packetVersion)
         throw Error("设备协议版本不一致，请同时更新控制端和被控端");
       if (h.clientNonce !== this.nonce || !/^[a-f0-9]{64}$/.test(h.hostNonce))
         throw Error("无效配对握手");
-      this.cipher = await Cipher.create(
-        await sum(
-          "reign/p2p/session/" +
-            this.saved.key +
-            "/" +
-            this.peer +
-            "/" +
-            h.clientNonce +
-            "/" +
-            h.hostNonce,
-        ),
+      this.cipher = await Cipher.session(
+        this.saved.key,
+        this.peer,
+        h.clientNonce,
+        h.hostNonce,
+        false,
       );
       this.handshook();
       return;
@@ -401,7 +394,6 @@ export class Connection extends EventTarget {
       return;
     }
     if (f.kind === "chunk") await this.assemble(plain);
-    else if (f.kind === "data") this.response(plain);
   }
   private async offer() {
     for (const url of this.config.publicStun)
@@ -507,7 +499,7 @@ export class Connection extends EventTarget {
         else this.update("Disconnected");
       }
     };
-    this.dc = pc.createDataChannel("reign.p2p", { ordered: true });
+    this.dc = pc.createDataChannel(dataChannel, { ordered: true });
     this.dc.binaryType = "arraybuffer";
     this.dc.onopen = () => {
       this.update("P2P · WebRTC");
@@ -563,33 +555,9 @@ export class Connection extends EventTarget {
     await this.sendFrame("signal", pc.localDescription!.toJSON());
   }
   private async assemble(plain: Uint8Array) {
-    const c = JSON.parse(decode(plain)) as {
-      r: string;
-      e: string;
-      s: number;
-      id: string;
-      i: number;
-      n: number;
-      b: string;
-    };
-    if (
-      typeof c.r !== "string" ||
-      !c.r ||
-      c.r.length > 256 ||
-      !["identity", "gzip"].includes(c.e) ||
-      !Number.isInteger(c.s) ||
-      c.s < 1 ||
-      c.s > 16 * 1024 * 1024 ||
-      !Number.isInteger(c.n) ||
-      c.n < 1 ||
-      c.n > 4096 ||
-      !Number.isInteger(c.i) ||
-      c.i < 0 ||
-      c.i >= c.n
-    )
-      return;
-    const part = un64(c.b);
-    if (part.length > 4096) return;
+    const c = unpack(plain);
+    if (!c) return;
+    const part = c.b;
     if (!this.pending.has(c.r)) {
       this.discardResponse(c.r);
       return;
@@ -760,7 +728,7 @@ export class Connection extends EventTarget {
     await this.waitPath();
     if (this.closed || !this.cipher) throw Error("连接已断开");
     const rawSize = raw.length;
-    let encoding = "identity";
+    let encoding: "identity" | "gzip" = "identity";
     if (rawSize >= 1024) {
       const compressed = new Uint8Array(
         await new Response(
@@ -786,27 +754,24 @@ export class Connection extends EventTarget {
     const id = hex(random(16));
     const n = Math.max(1, Math.ceil(raw.length / 4096));
     for (let i = 0; i < n; i++) {
-      const part = utf8(
-        JSON.stringify({
-          r: requestID,
-          e: encoding,
-          s: rawSize,
-          id,
-          i,
-          n,
-          b: b64(raw.slice(i * 4096, (i + 1) * 4096)),
-        }),
-      );
+      const part = pack({
+        r: requestID,
+        e: encoding,
+        s: rawSize,
+        id,
+        i,
+        n,
+        b: raw.subarray(i * 4096, (i + 1) * 4096),
+      });
       if (!active()) return;
       await this.enqueueFrame(priority, async () => {
         if (!active() || this.closed || !this.cipher) return;
         const sealed = await this.cipher.seal(this.aad("chunk"), part);
         if (this.dc?.readyState === "open") {
-          const until = Date.now() + 8000;
-          while (this.dc.bufferedAmount > 512 * 1024) {
-            if (Date.now() > until || this.closed)
+          if (this.dc.bufferedAmount > 512 * 1024) {
+            if (!(await waitForDrain(this.dc)))
               throw Error("直连发送阻塞，请刷新确认结果后再重试");
-            await new Promise((r) => setTimeout(r, 10));
+            if (!active() || this.closed) return;
           }
           this.dc.send(sealed as unknown as ArrayBuffer);
         } else if (this.relay?.readyState === WebSocket.OPEN) {

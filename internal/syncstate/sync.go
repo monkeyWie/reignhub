@@ -12,10 +12,11 @@ import (
 )
 
 type Index struct {
-	DB    *store.DB
-	Epoch string
-	mu    sync.Mutex
-	gates map[string]*scopeGate
+	DB             *store.DB
+	Epoch          string
+	mu             sync.Mutex
+	gates          map[string]*scopeGate
+	runningParents func(string) map[string]bool
 }
 
 func (i *Index) Sync(ctx context.Context, p provider.Provider, scope, epoch string, after int64) (store.Delta, error) {
@@ -38,7 +39,7 @@ func (i *Index) Sync(ctx context.Context, p provider.Provider, scope, epoch stri
 		if pages >= 200 {
 			return store.Delta{}, fmt.Errorf("会话目录过大，请缩小范围")
 		}
-		page, e := p.Sessions(ctx, cursor)
+		page, e := i.Sessions(ctx, p, scope, cursor)
 		if e != nil {
 			return store.Delta{}, e
 		}

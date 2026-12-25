@@ -38,6 +38,19 @@ var OpenBrowser = sync.OnceValue(func() *Handle {
 	return &Handle{db}
 })
 
+// Path and Open keep the application database boundary identical on native
+// and browser builds. Browser storage is backed by the shared wa-sqlite
+// connection, so the path is an opaque compatibility value and does not map to
+// a local file.
+func Path(_ string) string { return "reignhub.db" }
+
+func Open(_ string) (*Handle, error) { return OpenBrowser(), nil }
+
+// Native callers close short-lived handles after each operation. The browser
+// handle is a process-wide connection and must remain open for the lifetime of
+// the page.
+func (h *Handle) Close() error { return nil }
+
 func (webDriver) Open(string) (driver.Conn, error) {
 	w := js.Global().Get("Worker").New("./sqlite-worker.mjs", map[string]any{"type": "module"})
 	c := &webConn{worker: w}

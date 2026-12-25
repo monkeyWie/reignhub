@@ -3,6 +3,8 @@ package connectivity
 import (
 	"context"
 	"sync"
+
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 // RouteMode belongs to a controller connection attempt. Changing it interrupts
@@ -61,8 +63,8 @@ func DialRoutes[T any](ctx context.Context, fallback bool, dial func(context.Con
 		setup, stop := context.WithCancel(ctx)
 		m.cancel = stop
 		m.mu.Unlock()
-		if report := Observer(ctx); report != nil {
-			setup = WithProgress(setup, func(event Progress) {
+		if report := qroute.Observer(ctx); report != nil {
+			setup = qroute.WithProgress(setup, func(event qroute.Progress) {
 				m.mu.Lock()
 				current := m.generation == g
 				m.mu.Unlock()

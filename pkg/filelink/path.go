@@ -3,6 +3,7 @@ package filelink
 
 import (
 	"net/url"
+	"os"
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,11 @@ func IsRasterImage(path string) bool {
 		return true
 	}
 	return false
+}
+
+func IsHTML(path string) bool {
+	ext := pathpkg.Ext(path)
+	return strings.EqualFold(ext, ".html") || strings.EqualFold(ext, ".htm")
 }
 
 func IsMarkdown(path string) bool {
@@ -93,6 +99,13 @@ func Resolve(href, cwd string) string {
 		return ""
 	}
 	path = filepath.FromSlash(path)
+	if rest, ok := strings.CutPrefix(path, "~"+string(filepath.Separator)); ok {
+		home, err := os.UserHomeDir()
+		if err != nil || !filepath.IsAbs(home) {
+			return ""
+		}
+		path = filepath.Join(home, rest)
+	}
 	if !filepath.IsAbs(path) {
 		if drivePath(path) || !filepath.IsAbs(cwd) {
 			return ""

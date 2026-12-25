@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15-intel]
-        module: [core, nsgo]
+        module: [core, nsgo, qent]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -54,6 +54,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             clients/nsgo/go.sum
+            sdk/qent/go.sum
       - name: Install Linux UI dependencies
         if: runner.os == 'Linux'
         run: |
@@ -77,6 +78,8 @@ jobs:
           if [ "$MODULE" = nsgo ]; then
             cd clients/nsgo
             test_flags+=(-short)
+          elif [ "$MODULE" = qent ]; then
+            cd sdk/qent
           fi
           go vet ./...
           if [ "$RUNNER_OS" = Linux ]; then
@@ -92,6 +95,7 @@ jobs:
           path: |
             coverage.out
             clients/nsgo/coverage.out
+            sdk/qent/coverage.out
           if-no-files-found: ignore
           retention-days: 7
 
@@ -141,6 +145,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             clients/nsgo/go.sum
+            sdk/qent/go.sum
             scripts/build.sh
       - name: Build native clients
         run: ./scripts/build.sh "$TARGETS" -version "$VERSION" -build-number "$BUILD_NUMBER"
@@ -174,6 +179,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             clients/nsgo/go.sum
+            sdk/qent/go.sum
       - uses: actions/setup-java@v6.2.0
         with:
           distribution: temurin
@@ -268,6 +274,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
+      - name: Keep native transports out of WebAssembly
+        working-directory: clients/nsgo
+        run: |
+          GOOS=js GOARCH=wasm go list -deps . > "$RUNNER_TEMP/web-deps"
+          if grep -E '^(github[.]com/(pion|quic-go|tailscale|monkeyWie/qent/(transport|punch|packet/tunnel|server))|tailscale[.]com|gvisor[.]dev|golang[.]zx2c4[.]com/wireguard)(/|$)' "$RUNNER_TEMP/web-deps"; then
+            exit 1
+          fi
       - run: pnpm build:web
       - name: Verify actual Worker to native host interoperability
         run: |
@@ -468,14 +481,11 @@ jobs:
           cat > build-notes.md <<'NOTES'
           One workspace for your agents. Bring Codex, Claude Code and Pi sessions together by project on desktop, mobile and Web. Agents and their working files stay on your computer.
 
-          - Update controllers, hosts and all services together. This release uses service protocol 3, encrypted RPC 5 and native relay ALPN 4.
-          - The current turn’s code review floats above the conversation. A new turn clears the previous review.
-          - Conversation history loads in pages as you scroll. Native and browser clients persist individual messages and keep a bounded window in memory.
-          - Desktop sessions include terminal tabs. Hosts manage paired devices’ terminal access in Connection settings.
-          - Paired controllers try available routes in parallel. The first verified route serves requests, healthy P2P takes priority, and paths of the same kind compete on end-to-end latency. Update both the controller and the host for the new connection protocol.
-          - Browsers can reconnect through an enrolled Go WSS relay even when the control WebSocket is offline. Point a TLS reverse proxy at port 26330 and add its WSS origin to the relay node's addresses.
-          - Uploaded images retain their local original across message attachment ID changes. The gallery shows the thumbnail while loading and offers retry if the original is unavailable.
-          - Native peers can negotiate QUIC or TCP paths. The open-source Go server and Cloudflare Worker include Cloudflare, Google and Bilibili UDP discovery and can advertise additional STUN and native relay nodes.
+          - Upgrade controllers, hosts, control services and relay nodes together. RC.10 uses the v1 service and encrypted RPC contracts with Qent relay ALPN `qent-packet/1`. Earlier RCs cannot connect to this service.
+          - Qent handles native Tailcat UDP, TCP and WebRTC connections. Browsers use WebRTC for direct connections and WebSocket relays when needed.
+          - The Web console now uses NSGo's native WebAssembly modules and external data chunks. Use a current browser with gzip decompression support.
+          - The Go and Cloudflare Worker self-hosting packages include the same Web console. A Go relay can serve WSS at `/p2p/v1/node` behind a TLS reverse proxy.
+          - Review the updated [license](https://github.com/monkeyWie/reignhub/blob/main/LICENSE) before distributing this version.
 
           - macOS DMG: open and drag ReignHub into Applications. Builds are ad hoc signed and not notarized.
           - Windows setup EXE: includes installation, shortcuts and an uninstaller.

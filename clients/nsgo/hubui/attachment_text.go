@@ -38,8 +38,12 @@ func previewableText(a Object) bool {
 	if markdownAttachment(a) {
 		return true
 	}
-	mime, _, _ := strings.Cut(strings.ToLower(str(a, "mime")), ";")
-	switch strings.ToLower(path.Ext(str(a, "name"))) {
+	return previewableTextName(str(a, "name"), str(a, "mime"))
+}
+
+func previewableTextName(name, mediaType string) bool {
+	mime, _, _ := strings.Cut(strings.ToLower(mediaType), ";")
+	switch strings.ToLower(path.Ext(name)) {
 	case ".txt", ".csv", ".log", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".html", ".css", ".js", ".go", ".py", ".sh", ".ts", ".rs", ".sql":
 		return mime == "" || strings.HasPrefix(mime, "text/") || mime == "application/json" || mime == "application/xml" || mime == "application/javascript" || mime == "application/yaml"
 	}
@@ -74,13 +78,19 @@ func (f textFilePreview) name() string {
 	return str(f.attachment, "name")
 }
 
+var (
+	errTextPreviewSize       = errors.New("text preview exceeds size limit")
+	errTextPreviewNotRegular = errors.New("only regular files can be previewed")
+	errTextPreviewInvalid    = errors.New("file cannot be displayed as text")
+)
+
 func readLocalPreview(path string) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("只能预览普通文件")
+		return nil, errTextPreviewNotRegular
 	}
 	if info.Size() > maxTextPreviewBytes {
 		return nil, errTextPreviewSize
@@ -95,12 +105,23 @@ func readLocalPreview(path string) ([]byte, error) {
 		return nil, errTextPreviewSize
 	}
 	if err == nil && !validPreviewText(b) {
-		return nil, errors.New("此文件无法显示为文本")
+		return nil, errTextPreviewInvalid
 	}
 	return b, err
 }
 
-var errTextPreviewSize = errors.New("支持预览 8 MiB 以内的 UTF-8 文本文件")
+func textPreviewErrorText(l locales.Messages, err error) string {
+	switch {
+	case errors.Is(err, errTextPreviewSize):
+		return l.TextPreviewSizeLimit()
+	case errors.Is(err, errTextPreviewNotRegular):
+		return l.PreviewRegularFileOnly()
+	case errors.Is(err, errTextPreviewInvalid):
+		return l.CannotDisplayAsText()
+	default:
+		return err.Error()
+	}
+}
 
 func (s *State) readTextPreview(ctx context.Context, target, provider, session string, f textFilePreview) ([]byte, error) {
 	if f.localPath != "" {
@@ -124,7 +145,7 @@ func (s *State) textFileDialog(cx *core.Scope, f textFilePreview, close func()) 
 	filenameView := core.View{Tooltip: tooltipCard(cx, label(cx, f.name(), 13, false)), Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{filename}}
 	var actions []textPreviewAction
 	if f.localPath != "" && cx.Env().Desktop() && !s.mobileClient || s.canRevealAttachment(cx, f.attachment) {
-		actions = append(actions, textPreviewAction{id: "text-preview-reveal", title: l.OpenFolder(), icon: lucide.FolderOpen, run: func() {
+		actions = append(actions, textPreviewAction{id: "text-preview-reveal", title: openInFileManagerLabel(cx), icon: lucide.FolderOpen, run: func() {
 			if f.localPath != "" {
 				s.revealFile(f.localPath)
 			} else {
@@ -177,6 +198,19 @@ func (s *State) textFileDialog(cx *core.Scope, f textFilePreview, close func()) 
 			downloadFile["localData"], downloadFile["size"] = data, len(data)
 		}
 	}))
+	// Keep the opaque reading background on an unbordered inner surface: on
+	// Apple platforms, toggling a dialog's BorderWidth from 1 to 0 while
+	// Background stays equal drops the rim-cover sublayer without repainting
+	// the outer CALayer's backgroundColor.
+	surface := core.View{TestID: "text-preview-surface", Style: fill.Merge(core.Style{Overflow: core.Hidden, Gap: 8}), StyleFunc: func() core.Style {
+		p := palette(cx)
+		st := core.Style{Background: p.background, Padding: core.All(12)}
+		if full.Get() {
+			inset := cx.Env().SafeArea()
+			st.Padding = core.Edges{Top: max(inset.Top, 12), Right: max(inset.Right, 12), Bottom: max(inset.Bottom, 12), Left: max(inset.Left, 12)}
+		}
+		return st
+	}, Children: children}
 	return base.Dialog{TestID: "dialog-text-preview", Label: f.name(), Open: func() bool { return true }, OnOpen: func() {
 		if !ui.Touch(cx) {
 			dismiss.Ref.Focus()
@@ -186,20 +220,23 @@ func (s *State) textFileDialog(cx *core.Scope, f textFilePreview, close func()) 
 			close()
 		}
 	},
-		BackdropStyle: core.Style{Background: core.RGB(0x000000).Faded(.65)}, PopupStyleFunc: func() core.Style {
-			p := palette(cx)
-			style := core.Style{Background: p.background, Overflow: core.Hidden, Padding: core.All(12), Gap: 8}
+		BackdropStyleFunc: func() core.Style {
 			if full.Get() {
-				inset := cx.Env().SafeArea()
+				return core.Style{Background: palette(cx).background}
+			}
+			return core.Style{Background: core.RGB(0x000000).Faded(.65)}
+		}, PopupStyleFunc: func() core.Style {
+			p := palette(cx)
+			style := core.Style{Background: p.background, Overflow: core.Hidden}
+			if full.Get() {
 				style.Width, style.Height = core.Pct(100), core.Pct(100)
-				style.Padding = core.Edges{Top: max(inset.Top, 12), Right: max(inset.Right, 12), Bottom: max(inset.Bottom, 12), Left: max(inset.Left, 12)}
 			} else {
 				window := cx.Env().Window()
 				style.Width, style.Height = core.Pt(min(760, max(1, window.Width-24))), core.Pt(min(720, window.Height*.78))
 				style.BorderColor, style.BorderWidth, style.CornerRadius = p.border, 1, 14
 			}
 			return style
-		}, Children: children}
+		}, Children: []core.Node{surface}}
 }
 
 type markdownPreviewMode uint8
@@ -319,7 +356,7 @@ func (s *State) attachmentTextPreview(cx *core.Scope, f textFilePreview, markdow
 				}
 				pending.Set(false)
 				if err != nil {
-					failure.Set(err.Error())
+					failure.Set(textPreviewErrorText(locales.For(cx), err))
 					return
 				}
 				loaded(b)
@@ -330,11 +367,12 @@ func (s *State) attachmentTextPreview(cx *core.Scope, f textFilePreview, markdow
 	load()
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		if err := failure.Get(); pending.Get() || err != "" {
-			text := label(cx, choose(err != "", err, "正在读取…"), 13, true)
+			l := locales.For(cx)
+			text := label(cx, choose(err != "", err, l.ReadingEllipsis()), 13, true)
 			text.Style.MaxWidth, text.Style.TextAlign = core.Pct(100), core.TextAlignCenter
 			children := []core.Node{text}
 			if err != "" {
-				children = append(children, button(cx, "text-preview-retry", "重试", lucide.RotateCcw, "outline", load))
+				children = append(children, button(cx, "text-preview-retry", l.NetworkRetry(), lucide.RotateCcw, "outline", load))
 			}
 			return core.View{TestID: "text-preview-status", Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 12, Padding: core.All(12)}), Children: children}
 		}
@@ -343,6 +381,12 @@ func (s *State) attachmentTextPreview(cx *core.Scope, f textFilePreview, markdow
 			return nil
 		}
 		view := ui.TextView{Selectable: true, Plugins: diagramPlugins(markdownDiagram),
+			StyleOf: func(p textview.Part) core.Style {
+				if p == textview.PartCodeBlockCode || p == textview.PartCode {
+					return core.Style{FontFamily: codeFont(cx)}
+				}
+				return core.Style{}
+			},
 			OnLinkPress: func(e textview.LinkPressEvent) {
 				if u, err := url.Parse(e.URL); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 					s.openLink(cx, Message{}, e.URL)
@@ -352,7 +396,7 @@ func (s *State) attachmentTextPreview(cx *core.Scope, f textFilePreview, markdow
 				if u, err := url.Parse(im.Src); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 					return core.Image{Source: core.Src(u.String()), Label: im.Alt, ResizeMode: core.Contain, Style: core.Style{MaxWidth: core.Pct(100)}}
 				}
-				return label(cx, choose(im.Alt != "", im.Alt, "图片不可用"), 13, true)
+				return label(cx, choose(im.Alt != "", im.Alt, locales.For(cx).ImageUnavailable()), 13, true)
 			},
 		}
 		if !markdown {

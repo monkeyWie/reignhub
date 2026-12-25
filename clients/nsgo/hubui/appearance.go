@@ -1,8 +1,13 @@
 package hubui
 
 import (
+	"slices"
+	"strconv"
+	"strings"
+
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/i18n"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -64,23 +69,55 @@ func schemePalette(c colorScheme, p core.Palette) core.Palette {
 	return p
 }
 
+var rootThemeKey = core.NewKey[*core.Signal[*core.Theme]]("hubui-root-theme", nil)
+
+func setRootTheme(cx *core.Scope, t *core.Theme) {
+	if sig := rootThemeKey.Use(cx); sig != nil {
+		sig.Set(t)
+	} else {
+		rootThemeKey.Provide(cx, core.NewSignal(cx, t))
+	}
+	cx.SetTheme(t)
+}
+
+// deriveTheme applies a scoped override on top of the active workspace theme
+// and keeps the derived subtree synchronized when accent or code font changes.
+func deriveTheme(cx *core.Scope, adjust func(*core.Theme)) {
+	if sig := rootThemeKey.Use(cx); sig != nil {
+		apply := func(base *core.Theme) {
+			if base == nil {
+				base = core.DefaultTheme()
+			}
+			theme := *base
+			adjust(&theme)
+			cx.SetTheme(&theme)
+		}
+		apply(sig.GetUntracked())
+		cx.Effect(func() { apply(sig.Get()) })
+		return
+	}
+	theme := *cx.Theme()
+	adjust(&theme)
+	cx.SetTheme(&theme)
+}
+
 // The sidebar and its inline title bar share navigation colors across layouts.
 func useSidebarTheme(cx *core.Scope) {
-	theme := *cx.Theme()
-	theme.Light.Text = theme.Light.Colors["sidebar-foreground"]
-	theme.Light.TextMuted = theme.Light.Colors["sidebar-muted-foreground"]
-	theme.Dark.Text = theme.Dark.Colors["sidebar-foreground"]
-	theme.Dark.TextMuted = theme.Dark.Colors["sidebar-muted-foreground"]
-	cx.SetTheme(&theme)
+	deriveTheme(cx, func(theme *core.Theme) {
+		theme.Light.Text = theme.Light.Colors["sidebar-foreground"]
+		theme.Light.TextMuted = theme.Light.Colors["sidebar-muted-foreground"]
+		theme.Dark.Text = theme.Dark.Colors["sidebar-foreground"]
+		theme.Dark.TextMuted = theme.Dark.Colors["sidebar-muted-foreground"]
+	})
 }
 
 // NSGo uses the editor's palette accent for its field caret and for macOS
 // input-method marks. Scope the override so links and selections keep their colors.
 func useEditorTheme(cx *core.Scope) {
-	theme := *cx.Theme()
-	theme.Light.Accent = theme.Light.Text
-	theme.Dark.Accent = theme.Dark.Text
-	cx.SetTheme(&theme)
+	deriveTheme(cx, func(theme *core.Theme) {
+		theme.Light.Accent = theme.Light.Text
+		theme.Dark.Accent = theme.Dark.Text
+	})
 }
 
 type formInput ui.Input
@@ -102,6 +139,8 @@ func (in editorInput) Render(cx *core.Scope) core.Node {
 type searchField struct {
 	editorInput
 	iconInset core.Points
+	busy      func() bool
+	busyLabel string
 }
 
 func (field searchField) Render(cx *core.Scope) core.Node {
@@ -117,10 +156,16 @@ func (field searchField) Render(cx *core.Scope) core.Node {
 	input.StyleFunc = func() core.Style { return textInputStyle(cx) }
 	icon := core.Icon{TestID: input.TestID + "-icon", SVG: lucide.Search(), Style: core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize)},
 		StyleFunc: func() core.Style { return core.Style{Color: palette(cx).mutedText} }}
+	var leading core.Node = icon
+	if field.busy != nil {
+		leading = core.Show{When: field.busy, Then: func(cx *core.Scope) core.Node {
+			return actionSpinner(cx, input.TestID+"-loading", field.busyLabel, false, iconSize)
+		}, Else: func(*core.Scope) core.Node { return icon }}
+	}
 	return core.View{TestID: input.TestID + "-surface", Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, CornerRadius: 8}), StyleFunc: func() core.Style {
 		return core.Style{Hover: &core.Style{Background: palette(cx).muted}}
 	}, Children: []core.Node{input,
-		core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Left: core.Pt(field.iconInset), Top: core.Pt(0), Bottom: core.Pt(0), JustifyContent: core.JustifyCenter}, Children: []core.Node{icon}},
+		core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Left: core.Pt(field.iconInset), Top: core.Pt(0), Bottom: core.Pt(0), JustifyContent: core.JustifyCenter}, Children: []core.Node{leading}},
 		core.Show{When: func() bool { return input.Value() != "" }, Then: func(cx *core.Scope) core.Node {
 			clear := contextualIconButton(cx, input.TestID+"-clear", locales.For(cx).ClearSearch(), lucide.X, func() {
 				input.OnChange("")
@@ -137,26 +182,153 @@ func textInputStyle(cx *core.Scope) core.Style {
 	return core.Style{Color: p.Text, PlaceholderColor: p.TextMuted, CaretColor: p.Text, SelectionColor: p.Selection}
 }
 
+type accentPreset struct {
+	id                    string
+	lightBrand, lightText uint32
+	darkBrand, darkText   uint32
+	label                 func(locales.Messages) string
+}
+
+var accentPresets = []accentPreset{
+	{id: "green", lightBrand: 0x79c476, lightText: 0x102610, darkBrand: 0x79c476, darkText: 0x09090b, label: func(l locales.Messages) string { return l.AccentGreen() }},
+	{id: "blue", lightBrand: 0x3b82f6, lightText: 0xffffff, darkBrand: 0x60a5fa, darkText: 0x09090b, label: func(l locales.Messages) string { return l.AccentBlue() }},
+	{id: "amber", lightBrand: 0xd97706, lightText: 0xffffff, darkBrand: 0xf5b841, darkText: 0x09090b, label: func(l locales.Messages) string { return l.AccentAmber() }},
+	{id: "violet", lightBrand: 0x7c3aed, lightText: 0xffffff, darkBrand: 0xa78bfa, darkText: 0x09090b, label: func(l locales.Messages) string { return l.AccentViolet() }},
+	{id: "rose", lightBrand: 0xe11d48, lightText: 0xffffff, darkBrand: 0xfb7185, darkText: 0x09090b, label: func(l locales.Messages) string { return l.AccentRose() }},
+	{id: "mono", lightBrand: 0x18181b, lightText: 0xfafafa, darkBrand: 0xe4e4e7, darkText: 0x09090b, label: func(l locales.Messages) string { return l.AccentMono() }},
+}
+
+var monoFontOptions = []string{"", "JetBrains Mono", "SF Mono", "Fira Code", "Cascadia Code", "Menlo"}
+
+func accentByID(id string) accentPreset {
+	for _, preset := range accentPresets {
+		if preset.id == id {
+			return preset
+		}
+	}
+	return accentPresets[0]
+}
+
+func accentScheme(base colorScheme, dark bool, accentID string) colorScheme {
+	preset := accentByID(accentID)
+	if dark {
+		base.brand, base.brandText = preset.darkBrand, preset.darkText
+	} else {
+		base.brand, base.brandText = preset.lightBrand, preset.lightText
+	}
+	return base
+}
+
+func codeFontStack(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	return name + ", " + core.FontMonospace
+}
+
+func codeFont(cx *core.Scope) string {
+	if cx != nil && cx.Theme() != nil && cx.Theme().Mono != "" {
+		return cx.Theme().Mono
+	}
+	return core.FontMonospace
+}
+
 func (s *State) applyColors() {
 	t := core.DefaultTheme()
-	t.Light = schemePalette(lightColors, t.Light)
-	t.Dark = schemePalette(darkColors, t.Dark)
+	t.Light = schemePalette(accentScheme(lightColors, false, s.accent), t.Light)
+	t.Dark = schemePalette(accentScheme(darkColors, true, s.accent), t.Dark)
 	t.Radius = 10
-	s.cx.SetTheme(t)
+	t.Mono = codeFontStack(s.monoFont)
+	setRootTheme(s.cx, t)
 }
+
+func supportedLocale(cx *core.Scope, value string) bool {
+	return value != "" && slices.Contains(locales.Catalog.LanguagesFor(cx), value)
+}
+
+func (s *State) loadLocale() {
+	s.locale = ""
+	if v, ok := s.cx.Storage().GetItem("locale"); ok && supportedLocale(s.cx, v) {
+		s.locale = v
+	}
+	s.cx.SetLocale(s.locale)
+	locales.SetCurrent(i18n.Language(s.cx))
+}
+
+func (s *State) setLocale(value string) {
+	if supportedLocale(s.cx, value) {
+		s.locale = value
+	} else {
+		s.locale = ""
+	}
+	_ = s.cx.Storage().SetItem("locale", s.locale)
+	s.cx.SetLocale(s.locale)
+	locales.SetCurrent(i18n.Language(s.cx))
+	s.changed()
+}
+
 func (s *State) loadAppearance() {
-	s.appearance = "system"
+	s.appearance = "dark"
 	if v, ok := s.cx.Storage().GetItem("appearance"); ok {
 		switch v {
 		case "true", "dark":
 			s.appearance = "dark"
 		case "false", "light":
 			s.appearance = "light"
+		case "system":
+			s.appearance = "system"
 		}
 	}
+	s.accent = "green"
+	if v, ok := s.cx.Storage().GetItem("accent"); ok {
+		s.accent = accentByID(v).id
+	}
+	s.fontScale = ""
+	if v, ok := s.cx.Storage().GetItem("font-scale"); ok {
+		switch v {
+		case "0.9", "1.1", "1.25":
+			s.fontScale = v
+		}
+	}
+	s.monoFont = ""
+	if v, ok := s.cx.Storage().GetItem("mono-font"); ok {
+		for _, opt := range monoFontOptions {
+			if opt == v {
+				s.monoFont = v
+				break
+			}
+		}
+	}
+	s.sendKey = "enter"
+	if v, ok := s.cx.Storage().GetItem("send-key"); ok && v == "mod+enter" {
+		s.sendKey = v
+	}
+	s.closeBehavior = "tray"
+	if v, ok := s.cx.Storage().GetItem("close-behavior"); ok && v == "quit" {
+		s.closeBehavior = v
+	}
+	s.keepScreenAwake = true
+	if v, ok := s.cx.Storage().GetItem("keep-awake"); ok && v == "false" {
+		s.keepScreenAwake = false
+	}
 	s.applyColors()
+	s.applyFontScale()
 	s.setAppearance(s.appearance)
 }
+
+func (s *State) applyFontScale() {
+	if s.fontScale == "" {
+		s.cx.SetFontScale(0)
+		return
+	}
+	if scale, err := strconv.ParseFloat(s.fontScale, 32); err == nil && scale > 0 {
+		s.cx.SetFontScale(float32(scale))
+		return
+	}
+	s.cx.SetFontScale(0)
+}
+
 func (s *State) setAppearance(value string) {
 	s.appearance = value
 	switch value {
@@ -170,5 +342,63 @@ func (s *State) setAppearance(value string) {
 	}
 	s.dark = s.cx.Dark()
 	_ = s.cx.Storage().SetItem("appearance", s.appearance)
+	s.changed()
+}
+
+func (s *State) setAccent(value string) {
+	s.accent = accentByID(value).id
+	_ = s.cx.Storage().SetItem("accent", s.accent)
+	s.applyColors()
+	s.changed()
+}
+
+func (s *State) setFontScale(value string) {
+	switch value {
+	case "0.9", "1.1", "1.25":
+		s.fontScale = value
+	default:
+		s.fontScale = ""
+	}
+	_ = s.cx.Storage().SetItem("font-scale", s.fontScale)
+	s.applyFontScale()
+	s.changed()
+}
+
+func (s *State) setMonoFont(value string) {
+	s.monoFont = ""
+	for _, opt := range monoFontOptions {
+		if opt == value {
+			s.monoFont = opt
+			break
+		}
+	}
+	_ = s.cx.Storage().SetItem("mono-font", s.monoFont)
+	s.applyColors()
+	s.changed()
+}
+
+func (s *State) setSendKey(value string) {
+	if value == "mod+enter" {
+		s.sendKey = value
+	} else {
+		s.sendKey = "enter"
+	}
+	_ = s.cx.Storage().SetItem("send-key", s.sendKey)
+	s.changed()
+}
+
+func (s *State) setCloseBehavior(value string) {
+	if value == "quit" {
+		s.closeBehavior = value
+	} else {
+		s.closeBehavior = "tray"
+	}
+	_ = s.cx.Storage().SetItem("close-behavior", s.closeBehavior)
+	s.changed()
+}
+
+func (s *State) setKeepScreenAwake(value bool) {
+	s.keepScreenAwake = value
+	_ = s.cx.Storage().SetItem("keep-awake", strconv.FormatBool(value))
 	s.changed()
 }

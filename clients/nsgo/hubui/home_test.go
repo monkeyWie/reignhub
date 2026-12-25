@@ -246,6 +246,77 @@ func (f *homeWorkspaceFixture) Call(ctx context.Context, method string, p Object
 	return f.firstMessageFixture.Call(ctx, method, p, target, r)
 }
 
+func TestComposerTypographyAcrossSessions(t *testing.T) {
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1120, 740), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	const draft = "检查这个 API 设计，确认参数类型。"
+	app.Type("id:chat-input", draft)
+	current := app.Find("id:chat-input").Input.Style
+	check := func(id string) {
+		t.Helper()
+		app.WaitFor(id, 2*time.Second)
+		app.Type(id, draft)
+		got := app.Find(id).Input.Style
+		if got.Font.Family != current.Font.Family || got.Font.Size != current.Font.Size || got.Font.Weight != current.Font.Weight || got.LineHeight != current.LineHeight {
+			t.Errorf("%s uses %v/%v, conversation uses %v/%v", id, got.Font, got.LineHeight, current.Font, current.LineHeight)
+		}
+	}
+	app.Post(s.showHome)
+	check("id:home-input")
+	app.Post(func() {
+		s.selectSession(s.newProjectDraft(projectLocation{Target: "remote", Provider: "pi", Path: "/remote/project"}))
+	})
+	check("id:start-composer >> id:chat-input")
+}
+
+func TestComposerActionAcrossSessions(t *testing.T) {
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.recordWriteAccess(s.target, str(s.selected, "providerId"), str(s.selected, "id"), writeAllowed)
+		s.api = &destinationFixture{&firstMessageFixture{&projectCreationAPI{&staticWorkspaceAPI{newDemoAPI()}, make(chan questionSubmission, 2)}, make(chan Object, 8)}}
+		return s.workspaceView(cx)
+	}, nsgotest.Size(1120, 740), nsgotest.Environment(core.Environment{OS: core.OSMacOS, OSVersion: core.OSVersion{Major: 26}, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	original := app.Find("id:send-message")
+	size, glass := original.Bounds().Size, original.Style.Glass
+	if nsgotest.Target() == "" && glass != core.GlassRegular {
+		t.Fatal("missing Liquid Glass on macOS 26")
+	}
+	check := func(name, field, action string) {
+		t.Helper()
+		app.WaitFor(action, 2*time.Second)
+		btn := app.Find(action)
+		if !btn.Props.Disabled || btn.Style.GlassInteractive || btn.Style.Glass != glass || btn.Bounds().Size != size {
+			t.Errorf("%s empty action: disabled=%t, glass=%v, interactive=%t, size=%v", name, btn.Props.Disabled, btn.Style.Glass, btn.Style.GlassInteractive, btn.Bounds().Size)
+		}
+		app.Type(field, "检查这份文档")
+		app.WaitUntil(2*time.Second, func() bool { return !app.Find(action).Props.Disabled })
+		btn = app.Find(action)
+		if btn.Style.Glass != glass || btn.Style.GlassInteractive != (glass == core.GlassRegular) || btn.Bounds().Size != size {
+			t.Errorf("%s ready action: glass=%v, interactive=%t, size=%v", name, btn.Style.Glass, btn.Style.GlassInteractive, btn.Bounds().Size)
+		}
+		app.Screenshot("composer-action-" + name)
+	}
+	check("session", "id:chat-input", "id:send-message")
+	app.Post(s.showHome)
+	check("home", "id:home-input", "id:home-send")
+	app.Post(func() {
+		s.setAppearance("dark")
+		s.selectSession(s.newProjectDraft(projectLocation{Target: "local", Provider: "codex-app", Path: "/local/project"}))
+	})
+	check("project", "id:chat-input", "id:send-message")
+	app.Post(s.showHome)
+	app.WaitFor("id:home-send", 2*time.Second)
+	app.WaitUntil(time.Second, func() bool { return !app.Find("id:home-send").Props.Disabled })
+	if app.Find("id:home-input").Text != "检查这份文档" || app.Find("id:home-send").Style.Glass != glass {
+		t.Fatal("returning home changed the draft or the action material")
+	}
+	app.Screenshot("composer-action-home-dark")
+}
+
 func TestHomePromptUsesHostWorkspace(t *testing.T) {
 	f := &homeWorkspaceFixture{&firstMessageFixture{&projectCreationAPI{&staticWorkspaceAPI{newDemoAPI()}, make(chan questionSubmission, 2)}, make(chan Object, 8)}, make(chan questionSubmission, 4)}
 	var s *State
@@ -274,6 +345,7 @@ func TestHomePromptUsesHostWorkspace(t *testing.T) {
 	app.Type("id:home-input", "从手机发送")
 	input := app.Find("id:home-input")
 	frame := globalBounds(input)
+	app.Press("id:draft-folder")
 	app.Press("id:home-project")
 	app.Find("id:project-search")
 	app.Back()
@@ -331,12 +403,24 @@ func TestHomeSelectsFirstAvailableRemote(t *testing.T) {
 		t.Fatal("did not follow ready device and Agent order", request)
 	}
 	request.result <- errors.New("fixture workspace unavailable")
-	app.WaitUntil(time.Second, func() bool { return !s.homeModels.GetUntracked().loading })
 	app.Type("id:home-input", "retry after lookup")
+	app.WaitUntil(time.Second, func() bool { return !app.Find("id:home-send").Props.Disabled })
+	button := app.Find("id:home-send")
+	id, size := button.ID, button.Bounds().Size
 	app.Press("id:home-send")
-	app.WaitUntil(time.Second, func() bool { return len(f.directory) == 1 })
+	app.WaitUntil(time.Second, func() bool { return len(f.directory) == 1 && app.Exists("id:home-preparing") })
+	button = app.Find("id:home-send")
+	if button.ID != id || button.Bounds().Size != size || !button.Props.Disabled || !button.Props.Busy || button.Style.GlassInteractive {
+		t.Fatal("workspace lookup must keep the send button in place and block duplicate submissions")
+	}
 	(<-f.directory).result <- errors.New("fixture workspace unavailable")
-	app.WaitUntil(time.Second, func() bool { return s.error == "fixture workspace unavailable" })
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:home-preparing") })
+	if previewValue(app, func() string { return s.error }) != "fixture workspace unavailable" {
+		t.Fatal("failed lookup did not report its error")
+	}
+	if app.Find("id:home-send").Props.Disabled {
+		t.Fatal("failed lookup left the send action busy")
+	}
 	if s.selected != nil || app.Find("id:home-input").Text != "retry after lookup" || len(f.writes) != 0 {
 		t.Fatal("failed lookup lost the draft or created a session")
 	}
@@ -357,5 +441,48 @@ func TestHomeSetupPreservesPrompt(t *testing.T) {
 	app.WaitForGone("id:dialog-settings", time.Second)
 	if app.Find("id:home-input").Text != "配置后继续" {
 		t.Fatal("Agent settings lost the home draft")
+	}
+}
+
+func TestHomePasteImageKeepsProjectDraft(t *testing.T) {
+	for _, env := range []core.Environment{{OS: core.OSMacOS, Idiom: core.IdiomDesktop}, {OS: core.OSAndroid, Idiom: core.IdiomPhone}} {
+		t.Run(choose(env.Idiom == core.IdiomPhone, "phone", "desktop"), func(t *testing.T) {
+			checkHomeImagePaste(t, env)
+		})
+	}
+}
+
+func checkHomeImagePaste(t *testing.T, env core.Environment) {
+	if nsgotest.Target() != "" {
+		t.Skip("requires model clipboard injection")
+	}
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = workspaceLayoutFixture(cx)
+		s.api = &destinationFixture{&firstMessageFixture{&projectCreationAPI{&staticWorkspaceAPI{newDemoAPI()}, make(chan questionSubmission, 2)}, make(chan Object, 8)}}
+		s.showHome()
+		return s.workspaceView(cx)
+	}, nsgotest.Size(choose(env.Idiom == core.IdiomPhone, core.Points(390), 1120), 740), nsgotest.Environment(env))
+	app.Paste("id:home-input", core.PasteEvent{Text: "看图"})
+	app.WaitUntil(2*time.Second, func() bool { return !app.Find("id:home-send").Props.Disabled })
+	photo := gridPhotoPNG(t, 24, 24)
+	paste := func(field, name string) {
+		app.Paste(field, core.PasteEvent{Files: []core.PastedFile{{Name: name, MIME: "image/png", Data: photo}}})
+	}
+	paste("id:home-input", "")
+	if s.projectDraft(s.selected) == nil {
+		t.Fatal("image paste did not open a project draft")
+	}
+	app.WaitFor("id:upload-clipboard.png", time.Second)
+	key := s.key()
+	paste("id:chat-input", "second.png")
+	app.WaitFor("id:upload-second.png", time.Second)
+	if s.key() != key || s.draft.GetUntracked() != "看图" || len(s.uploads) != 2 {
+		t.Fatal("paste replaced draft text or attachments")
+	}
+	for _, u := range s.uploads {
+		if u.Provider != projectDraftProvider || u.Status != "ready" || !bytes.Equal(u.Data, photo) {
+			t.Fatal("image was not retained locally")
+		}
 	}
 }

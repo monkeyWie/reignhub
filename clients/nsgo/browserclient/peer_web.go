@@ -5,9 +5,6 @@ package browserclient
 import (
 	"context"
 	"errors"
-	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
-	"github.com/pion/ice/v4"
 	"net"
 	"strconv"
 	"strings"
@@ -15,6 +12,11 @@ import (
 	"sync/atomic"
 	"syscall/js"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/monkeyWie/qent/packet"
+	qroute "github.com/monkeyWie/qent/route"
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 )
 
 func pingSocket(ctx context.Context, ws *websocket.Conn) (bool, error) {
@@ -29,11 +31,12 @@ type jsPeer struct {
 	client                        *Client
 	pc, dc                        js.Value
 	callbacks                     []js.Func
+	drained                       chan struct{}
 	direct, closed                atomic.Bool
 	mu                            sync.Mutex
 	remote                        bool
 	candidates                    []js.Value
-	localMappings, remoteMappings connectivity.CandidateMappings
+	localMappings, remoteMappings qroute.CandidateMappings
 }
 
 func Await(p js.Value) (js.Value, error) {
@@ -51,7 +54,7 @@ func Await(p js.Value) (js.Value, error) {
 		return nil
 	})
 	bad := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		message := "浏览器操作失败"
+		message := locales.Current().BcBrowserOpFailed()
 		if len(args) > 0 {
 			message = args[0].String()
 		}
@@ -74,31 +77,33 @@ func newPeer(c *Client, urls []string) (result peer, err error) {
 	defer func() {
 		if recover() != nil {
 			result = nil
-			err = errors.New("当前环境无法创建 WebRTC，继续使用中继")
+			err = errors.New(locales.Current().BcWebRTCFallbackRelay())
 		}
 	}()
 	ctor := js.Global().Get("RTCPeerConnection")
 	if ctor.Type() != js.TypeFunction {
-		return nil, errors.New("当前环境无法使用 WebRTC")
+		return nil, errors.New(locales.Current().BcWebRTCUnavailable())
 	}
 	servers := []any{}
 	for _, u := range urls {
 		servers = append(servers, map[string]any{"urls": []any{u}})
 	}
-	p := &jsPeer{client: c, pc: ctor.New(map[string]any{"iceServers": servers})}
-	p.dc = p.pc.Call("createDataChannel", "reign.p2p", map[string]any{"ordered": true})
+	p := &jsPeer{client: c, drained: make(chan struct{}, 1), pc: ctor.New(map[string]any{"iceServers": servers})}
+	p.dc = p.pc.Call("createDataChannel", packet.DataChannel, map[string]any{"ordered": true})
 	p.dc.Set("binaryType", "arraybuffer")
+	p.dc.Set("bufferedAmountLowThreshold", 256<<10)
+	p.bind(p.dc, "onbufferedamountlow", func(js.Value) { p.wakeSender() })
 	p.bind(p.pc, "onicecandidate", func(e js.Value) {
 		candidate := e.Get("candidate")
 		if candidate.Truthy() {
 			sourceAddress := ""
 			if source := candidate.Get("url"); source.Type() == js.TypeString && candidate.Get("type").String() == "srflx" {
-				sourceAddress = connectivity.NodeAddress(source.String())
+				sourceAddress = qroute.NodeAddress(source.String())
 				rememberJSCandidate(&p.localMappings, candidate, sourceAddress)
-				c.note("stun:"+source.String(), "udp", "STUN 节点已返回公网映射", source.String(), "success")
+				c.note("stun:"+source.String(), "udp", locales.Current().BcStunMapped(), source.String(), "success")
 			}
-			p.observeCandidate("local", candidate.Get("candidate").String(), sourceAddress)
-			c.note("candidate:"+candidate.Get("candidate").String(), "udp", "发现 WebRTC 直连候选", candidate.Get("candidate").String(), "info")
+			p.observeCandidate("local", candidate, sourceAddress)
+			c.note("candidate:"+candidate.Get("candidate").String(), "udp", locales.Current().BcWebRTCCandidate(), candidate.Get("candidate").String(), "info")
 			var v Object
 			_ = jsonUnmarshal([]byte(js.Global().Get("JSON").Call("stringify", candidate.Call("toJSON")).String()), &v)
 			signal := Object{"type": "candidate", "candidate": v}
@@ -109,30 +114,35 @@ func newPeer(c *Client, urls []string) (result peer, err error) {
 		}
 	})
 	p.bind(p.pc, "onconnectionstatechange", func(js.Value) {
+		l := locales.Current()
 		state := p.pc.Get("connectionState").String()
 		if state == "connecting" {
-			c.note("ice-check", "udp", "正在验证 WebRTC 直连路径", "", "running")
+			c.note("ice-check", "udp", l.BcWebRTCVerifying(), "", "running")
 		}
 		if state == "connected" && p.dc.Get("readyState").String() == "open" {
 			p.direct.Store(true)
-			c.note("path:webrtc", "direct", "WebRTC 直连已恢复", "复用已有加密数据通道", "success")
+			c.note("path:webrtc", "direct", l.BcWebRTCRecovered(), l.BcWebRTCRecoveredDetail(), "success")
 		}
 		if state == "failed" || state == "disconnected" || state == "closed" {
 			p.direct.Store(false)
-			c.note("ice-check", "udp", "WebRTC 直连暂不可用", "connectionState="+state+" · iceConnectionState="+p.pc.Get("iceConnectionState").String(), "warning")
+			p.wakeSender()
+			c.note("ice-check", "udp", l.BcWebRTCDegraded(), "connectionState="+state+" · iceConnectionState="+p.pc.Get("iceConnectionState").String(), "warning")
 		}
 	})
 	p.bind(p.dc, "onopen", func(js.Value) {
+		l := locales.Current()
 		p.direct.Store(true)
-		c.note("path:webrtc", "direct", "已建立 WebRTC 直连", "端到端加密数据通道", "success")
+		c.note("path:webrtc", "direct", l.BcWebRTCEstablished(), l.BcWebRTCEstablishedDetail(), "success")
 	})
 	p.bind(p.dc, "onclose", func(js.Value) {
 		p.direct.Store(false)
-		c.note("datachannel-lost", "udp", "WebRTC 数据通道关闭或异常", "connectionState="+p.pc.Get("connectionState").String()+" · dataChannel="+p.dc.Get("readyState").String(), "warning")
+		p.wakeSender()
+		c.note("datachannel-lost", "udp", locales.Current().BcWebRTCChannelClosed(), "connectionState="+p.pc.Get("connectionState").String()+" · dataChannel="+p.dc.Get("readyState").String(), "warning")
 	})
 	p.bind(p.dc, "onerror", func(js.Value) {
 		p.direct.Store(false)
-		c.note("datachannel-lost", "udp", "WebRTC 数据通道关闭或异常", "connectionState="+p.pc.Get("connectionState").String()+" · dataChannel="+p.dc.Get("readyState").String(), "warning")
+		p.wakeSender()
+		c.note("datachannel-lost", "udp", locales.Current().BcWebRTCChannelClosed(), "connectionState="+p.pc.Get("connectionState").String()+" · dataChannel="+p.dc.Get("readyState").String(), "warning")
 	})
 	p.bind(p.dc, "onmessage", func(e js.Value) {
 		raw := js.Global().Get("Uint8Array").New(e.Get("data"))
@@ -170,9 +180,15 @@ func (p *jsPeer) Offer() error {
 	local := p.pc.Get("localDescription")
 	return p.client.signal(Object{"type": "offer", "sdp": local.Get("sdp").String()})
 }
-func (p *jsPeer) Signal(v Object) error {
+func (p *jsPeer) Signal(v Object) (err error) {
+	// Browser constructors can throw synchronously for a malformed candidate.
+	defer func() {
+		if recover() != nil {
+			err = errors.New(locales.Current().BcInvalidCandidate())
+		}
+	}()
 	if p.closed.Load() {
-		return errors.New("WebRTC 已关闭")
+		return errors.New(locales.Current().BcWebRTCClosed())
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -189,12 +205,13 @@ func (p *jsPeer) Signal(v Object) error {
 	case "candidate":
 		raw, ok := v["candidate"].(map[string]any)
 		if !ok {
-			return errors.New("无效 ICE candidate")
+			return errors.New(locales.Current().BcInvalidCandidate())
 		}
 		candidate := jsObject(raw)
 		source, _ := v["mappingServer"].(string)
-		if text, ok := raw["candidate"].(string); ok {
-			p.observeCandidate("peer", text, source)
+		if ctor := js.Global().Get("RTCIceCandidate"); ctor.Type() == js.TypeFunction {
+			candidate = ctor.New(candidate)
+			p.observeCandidate("peer", candidate, source)
 		}
 		if p.remote {
 			_, e := Await(p.pc.Call("addIceCandidate", candidate))
@@ -214,33 +231,53 @@ func (p *jsPeer) Send(b []byte) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			p.direct.Store(false)
-			err = errors.New("WebRTC 发送失败")
+			p.wakeSender()
+			err = errors.New(locales.Current().BcWebRTCSendFailed())
 		}
 	}()
 	if !p.Direct() {
-		return errors.New("WebRTC 已断开")
+		return errors.New(locales.Current().BcWebRTCDisconnected())
 	}
-	deadline := time.Now().Add(8 * time.Second)
-	for p.dc.Get("bufferedAmount").Int() > 512<<10 {
-		if !p.Direct() || time.Now().After(deadline) {
-			return errors.New("WebRTC 发送超时，结果尚未确认")
+	if p.dc.Get("bufferedAmount").Int() > 512<<10 {
+		deadline := time.NewTimer(8 * time.Second)
+		defer deadline.Stop()
+		for p.dc.Get("bufferedAmount").Int() > 512<<10 {
+			if !p.Direct() {
+				return errors.New(locales.Current().BcWebRTCDisconnected())
+			}
+			select {
+			case <-deadline.C:
+				return errors.New(locales.Current().BcWebRTCSendTimeout())
+			case <-p.client.ctx.Done():
+				return p.client.ctx.Err()
+			case <-p.drained:
+			}
 		}
-		time.Sleep(10 * time.Millisecond)
+		if !p.Direct() {
+			return errors.New(locales.Current().BcWebRTCDisconnected())
+		}
 	}
 	raw := js.Global().Get("Uint8Array").New(len(b))
 	js.CopyBytesToJS(raw, b)
 	p.dc.Call("send", raw)
 	return nil
 }
+func (p *jsPeer) wakeSender() {
+	select {
+	case p.drained <- struct{}{}:
+	default:
+	}
+}
 func (p *jsPeer) Close() {
 	if p.closed.Swap(true) {
 		return
 	}
 	p.direct.Store(false)
+	p.wakeSender()
 	for _, k := range []string{"onicecandidate", "onconnectionstatechange"} {
 		p.pc.Set(k, js.Null())
 	}
-	for _, k := range []string{"onopen", "onclose", "onerror", "onmessage"} {
+	for _, k := range []string{"onopen", "onclose", "onerror", "onmessage", "onbufferedamountlow"} {
 		p.dc.Set(k, js.Null())
 	}
 	p.dc.Call("close")
@@ -250,15 +287,15 @@ func (p *jsPeer) Close() {
 	}
 }
 
-func (p *jsPeer) observeCandidate(side, text, source string) {
-	c, err := ice.UnmarshalCandidate(strings.TrimPrefix(text, "candidate:"))
-	if err != nil {
+func (p *jsPeer) observeCandidate(side string, c js.Value, source string) {
+	address := jsEndpoint(c)
+	if address == "" || c.Get("protocol").Type() != js.TypeString || c.Get("type").Type() != js.TypeString {
 		return
 	}
-	if side == "peer" && c.Type() == ice.CandidateTypeServerReflexive {
-		p.remoteMappings.Remember(c.Address(), c.Port(), source)
+	if side == "peer" {
+		rememberJSCandidate(&p.remoteMappings, c, source)
 	}
-	p.client.addresses.Observe(connectivity.CandidateAddress{Side: side, Protocol: strings.ToUpper(c.NetworkType().NetworkShort()), Kind: c.Type().String(), Address: net.JoinHostPort(c.Address(), strconv.Itoa(c.Port())), Server: source}, p.client.progress)
+	p.client.addresses.Observe(qroute.CandidateAddress{Side: side, Protocol: strings.ToUpper(c.Get("protocol").String()), Kind: c.Get("type").String(), Address: address, Server: source}, p.client.progress)
 }
 
 func jsEndpoint(c js.Value) string {
@@ -268,46 +305,46 @@ func jsEndpoint(c js.Value) string {
 	}
 	return net.JoinHostPort(ip.String(), strconv.Itoa(port.Int()))
 }
-func rememberJSCandidate(m *connectivity.CandidateMappings, candidate js.Value, server string) {
+func rememberJSCandidate(m *qroute.CandidateMappings, candidate js.Value, server string) {
 	if candidate.Get("type").String() == "srflx" && candidate.Get("port").Type() == js.TypeNumber {
 		m.Remember(candidate.Get("address").String(), candidate.Get("port").Int(), server)
 	}
 }
-func jsCandidateSource(m *connectivity.CandidateMappings, c js.Value) string {
+func jsCandidateSource(m *qroute.CandidateMappings, c js.Value) string {
 	if c.Get("type").String() != "srflx" {
 		return ""
 	}
 	if url := c.Get("url"); url.Type() == js.TypeString && url.String() != "" {
-		return connectivity.NodeAddress(url.String())
+		return qroute.NodeAddress(url.String())
 	}
 	if port := c.Get("port"); port.Type() == js.TypeNumber {
 		return m.Lookup(c.Get("address").String(), port.Int())
 	}
 	return ""
 }
-func (p *jsPeer) Mapping() connectivity.Mapping {
+func (p *jsPeer) Mapping() qroute.Mapping {
 	if !p.Direct() {
-		return connectivity.Mapping{}
+		return qroute.Mapping{}
 	}
 	transport := p.pc.Get("sctp")
 	if !transport.Truthy() {
-		return connectivity.Mapping{}
+		return qroute.Mapping{}
 	}
 	dtls := transport.Get("transport")
 	if !dtls.Truthy() {
-		return connectivity.Mapping{}
+		return qroute.Mapping{}
 	}
 	ice := dtls.Get("iceTransport")
 	if !ice.Truthy() || ice.Get("getSelectedCandidatePair").Type() != js.TypeFunction {
-		return connectivity.Mapping{}
+		return qroute.Mapping{}
 	}
 	pair := ice.Call("getSelectedCandidatePair")
 	if !pair.Truthy() {
-		return connectivity.Mapping{}
+		return qroute.Mapping{}
 	}
 	local, remote := pair.Get("local"), pair.Get("remote")
 	if !local.Truthy() || !remote.Truthy() {
-		return connectivity.Mapping{}
+		return qroute.Mapping{}
 	}
-	return connectivity.Mapping{LocalAddress: jsEndpoint(local), PeerAddress: jsEndpoint(remote), HostPair: local.Get("type").String() == "host" && remote.Get("type").String() == "host", Local: jsCandidateSource(&p.localMappings, local), Remote: jsCandidateSource(&p.remoteMappings, remote)}
+	return qroute.Mapping{LocalAddress: jsEndpoint(local), PeerAddress: jsEndpoint(remote), HostPair: local.Get("type").String() == "host" && remote.Get("type").String() == "host", Local: jsCandidateSource(&p.localMappings, local), Remote: jsCandidateSource(&p.remoteMappings, remote)}
 }

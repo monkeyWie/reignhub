@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 )
 
@@ -27,10 +28,10 @@ func (l *relayLink) run(ctx context.Context, p Pairing, role, peer string, statu
 		if socket := l.socket.Load(); socket != nil {
 			life, cancel := context.WithCancel(ctx)
 			heartbeat := newSocketHeartbeat()
-			go heartbeat.run(life, socket, false, connectivity.Observer(ctx))
+			go heartbeat.run(life, socket, false, qroute.Observer(ctx))
 			err := drainRelay(life, socket, heartbeat)
 			if ctx.Err() == nil && err != nil {
-				connectivity.Note(ctx, "relay-lost", "relay", "备用中继连接已断开", err.Error(), "warning")
+				qroute.Note(ctx, "relay-lost", "relay", "备用中继连接已断开", err.Error(), "warning")
 			}
 			cancel()
 			l.socket.CompareAndSwap(socket, nil)
@@ -42,8 +43,8 @@ func (l *relayLink) run(ctx context.Context, p Pairing, role, peer string, statu
 			return
 		}
 		status.set("connected", "信令已连接，备用中继正在准备；P2P 直连仍可使用")
-		connectivity.Report(ctx, "relay-ready", "后台准备备用中继通道", connectivity.StageTimeout)
-		connectivity.Note(ctx, "relay-endpoint", "relay", "中继服务地址", p.Relay+"/p2p/v3/relay", "info")
+		qroute.Report(ctx, "relay-ready", "后台准备备用中继通道", qroute.StageTimeout)
+		qroute.Note(ctx, "relay-endpoint", "relay", "中继服务地址", p.Relay+"/p2p/v1/relay", "info")
 		for attempt := 0; ctx.Err() == nil; attempt++ {
 			if attempt > 0 {
 				timer := time.NewTimer(connectivity.RetryJitter(min(2*time.Minute, time.Second<<min(attempt-1, 7))))
@@ -54,7 +55,7 @@ func (l *relayLink) run(ctx context.Context, p Pairing, role, peer string, statu
 				case <-timer.C:
 				}
 			}
-			setup, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
+			setup, cancel := context.WithTimeout(ctx, qroute.StageTimeout)
 			socket, err := openRelaySocket(setup, relayEndpoint(p, role, peer), p.RelayToken, peer)
 			cancel()
 			if err == nil {
@@ -62,11 +63,11 @@ func (l *relayLink) run(ctx context.Context, p Pairing, role, peer string, statu
 				if ctx.Err() != nil {
 					return
 				}
-				connectivity.Note(ctx, "relay-ready", "relay", "备用中继通道已就绪", "直连优先，备用通道独立维护", "success")
+				qroute.Note(ctx, "relay-ready", "relay", "备用中继通道已就绪", "直连优先，备用通道独立维护", "success")
 				status.set("connected", "信令与备用中继已连接，直连优先")
 				break
 			}
-			connectivity.Note(ctx, "relay-ready", "relay", "备用中继暂不可用，继续尝试直连", err.Error(), "warning")
+			qroute.Note(ctx, "relay-ready", "relay", "备用中继暂不可用，继续尝试直连", err.Error(), "warning")
 		}
 	}
 }

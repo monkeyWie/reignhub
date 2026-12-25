@@ -21,15 +21,22 @@ func (s *State) networkDevice(id string) Object {
 func (s *State) networkValue(cx *core.Scope, id, key string) string {
 	d := s.networkDevice(id)
 	m := object(d["network"])
-	if !flag(d, "connected") || m[key] == nil && key != "path" {
+	if !flag(d, "connected") {
+		return "—"
+	}
+	if key == "latencyMs" {
+		rows, _ := (networkOverview{routes: objects(m["routes"])}).transportRows(locales.For(cx), false)
+		for _, row := range rows {
+			if row.state == "active" && row.latencyMs > 0 {
+				return row.latencyText()
+			}
+		}
+		return "—"
+	}
+	if m[key] == nil && key != "path" {
 		return "—"
 	}
 	switch key {
-	case "responseMs":
-		if _, ok := m[key]; !ok {
-			return "—"
-		}
-		return i18n.FormatInteger(i18n.Language(cx), float64(number(m, key))) + " ms"
 	case "uploadBps", "downloadBps":
 		return networkRate(number(m, key))
 	case "connectedMs":
@@ -47,9 +54,15 @@ func (s *State) networkValue(cx *core.Scope, id, key string) string {
 		return i18n.FormatInteger(i18n.Language(cx), float64(number(m, key)))
 	case "path":
 		if path := str(m, "activePath"); path != "" {
+			if path == "离线" || path == "Disconnected" {
+				return locales.For(cx).NetworkOffline()
+			}
 			return connectivity.PathLabel(path)
 		}
 		if path := str(d, "path"); path != "" {
+			if path == "离线" || path == "Disconnected" {
+				return locales.For(cx).NetworkOffline()
+			}
 			return connectivity.PathLabel(path)
 		}
 		return "—"
@@ -63,7 +76,7 @@ func (s *State) networkCard(cx *core.Scope, id string) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		msgs := locales.For(cx)
 		fields := []struct{ key, title, hint string }{
-			{"responseMs", msgs.RequestLatency(), msgs.RequestLatencyHint()},
+			{"latencyMs", msgs.PathLatency(), msgs.PathLatencyHint()},
 			{"connectedMs", msgs.ConnectionTime(), ""},
 			{"uploadBps", msgs.UploadRate(), msgs.RateHint()},
 			{"downloadBps", msgs.DownloadRate(), msgs.RateHint()},

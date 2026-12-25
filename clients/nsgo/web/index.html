@@ -11,6 +11,7 @@
     <title>ReignHub — Workspace</title>
     <base href="/assets/chat/" />
     <link rel="icon" href="/assets/chat/icon.png" type="image/png" />
+    <link rel="preload" as="fetch" href="/assets/chat/__PRIMARY__" />
     <link rel="stylesheet" href="/assets/chat/__LOADING_CSS__" />
     <style>
       :root {
@@ -48,20 +49,16 @@
       #boot[hidden] {
         display: none;
       }
-      #boot-error {
-        max-width: 36rem;
-        padding: 24px;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        color: var(--fg);
-      }
-      #boot-error[hidden] {
-        display: none;
-      }
       #boot-error button {
-        margin-top: 16px;
-        padding: 8px 16px;
+        margin-top: 20px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--fg);
+        color: var(--bg);
+        padding: 12px 20px;
         font: inherit;
+        font-size: 14px;
+        font-weight: 500;
         cursor: pointer;
       }
     </style>
@@ -90,18 +87,9 @@
           id="boot-progress"
           class="console-download"
           role="progressbar"
-          aria-label="Workspace download"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="0"
-        >
-          <span id="boot-track" class="console-download-track" aria-hidden="true"></span>
-          <span id="boot-percent" class="console-download-value" aria-hidden="true"
-            >0%</span
-          >
-        </div>
+          aria-labelledby="boot-phase"
+        ></div>
         <div id="boot-error" hidden>
-          <p></p>
           <button type="button">Try again</button>
         </div>
       </div>
@@ -113,42 +101,17 @@
       const boot = document.getElementById("boot");
       const phase = document.getElementById("boot-phase");
       const progress = document.getElementById("boot-progress");
-      const percentLabel = document.getElementById("boot-percent");
-      const track = document.getElementById("boot-track");
       const zh = (
         document.cookie.match(/(?:^|; )reignhub_locale=([^;]+)/)?.[1] ||
         navigator.language
       ).startsWith("zh");
       document.documentElement.lang = zh ? "zh-CN" : "en";
       const text = (en, cn) => (zh ? cn : en);
-      const segments = (config.wasmParts?.length ? config.wasmParts : [null]).map((part) => {
-        const segment = document.createElement("span");
-        segment.className = "console-download-part";
-        segment.style.flexGrow = String(part?.size || 1);
-        const fill = document.createElement("span");
-        fill.className = "console-download-fill";
-        segment.append(fill);
-        track.append(segment);
-        return segment;
-      });
-      const showPartProgress = (index, loaded, total, active = false) => {
-        const value = total ? Math.max(0, Math.min(100, loaded / total * 100)) : 0;
-        const segment = segments[index];
-        segment.dataset.active = String(active && value < 100);
-        segment.style.setProperty("--part-progress", `${value}%`);
-      };
-      progress.setAttribute(
+      boot.setAttribute(
         "aria-label",
-        text("Workspace download", "工作区下载"),
+        text("Opening ReignHub", "正在打开 ReignHub"),
       );
-      const showProgress = (loaded, total) => {
-        const percent = total
-          ? Math.max(0, Math.min(100, Math.floor((loaded / total) * 100)))
-          : 0;
-        if (!config.wasmParts?.length) showPartProgress(0, loaded, total);
-        progress.setAttribute("aria-valuenow", String(percent));
-        percentLabel.textContent = `${percent}%`;
-      };
+      phase.textContent = text("Opening your workspace", "正在打开工作区");
       const observer = new MutationObserver(() => {
         if (root.childElementCount) {
           boot.hidden = true;
@@ -157,58 +120,33 @@
       });
       observer.observe(root, { childList: true });
       try {
-        // Compress the Go module for fast delivery and CF's per-asset size limit.
-        // The official NSGo loader accepts a precompiled WebAssembly.Module.
-        phase.textContent = text("Downloading workspace", "正在下载工作区");
-        const { downloadWasm } = await import("/assets/chat/__DOWNLOADER__");
-        const bytes = await downloadWasm("/assets/chat/" + config.wasm, {
-          size: config.wasmSize,
-          parts: config.wasmParts,
-          onPartProgress: showPartProgress,
-          onProgress(loaded, total) {
-            phase.textContent = text("Downloading workspace", "正在下载工作区");
-            showProgress(loaded, total);
-          },
-          onRetry(_attempt, loaded, total) {
-            phase.textContent = text(
-              "Connection interrupted · retrying",
-              "下载中断，正在重试",
-            );
-            showProgress(loaded, total);
-          },
-        });
-        phase.textContent = text("Preparing workspace", "正在初始化工作区");
-        showProgress(1, 1);
         const { mount } = await import("/assets/chat/__LOADER__");
-        const module = WebAssembly.compileStreaming(
-          new Response(
-            bytes.stream().pipeThrough(new DecompressionStream("gzip")),
-            { headers: { "Content-Type": "application/wasm" } },
-          ),
-        );
-        await mount(root, new URL("/assets/chat/nsgo.json", location.origin).href, {
+        await mount(root, "nsgo.json", {
           config,
-          module,
+          // NSGo reports byte progress for the primary module only.
+          onProgress(value) {
+            if (value === null) {
+              phase.textContent = text(
+                "Preparing workspace",
+                "正在初始化工作区",
+              );
+            }
+          },
         });
         window.reignhubReady = true;
       } catch (error) {
         observer.disconnect();
+        boot.hidden = false;
         console.error(error);
         const panel = document.getElementById("boot-error");
         panel.hidden = false;
         phase.textContent = text("Unable to open workspace", "工作区加载失败");
         progress.hidden = true;
-        panel.querySelector("p").textContent =
-          text(
-            "The download or initialization could not complete. Please retry.\n",
-            "下载或初始化未能完成，请重试。\n",
-          ) + error.message;
         panel.querySelector("button").textContent = text(
           "Try again",
           "重新加载",
         );
         panel.querySelector("button").onclick = () => location.reload();
-        document.querySelector(".console-loading-emblem").hidden = true;
       }
     </script>
   </body>

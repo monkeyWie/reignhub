@@ -20,6 +20,80 @@ import (
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
 
+func TestScheduledSessionAfterQuotaFailure(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	p := New(config.Config{DataDir: t.TempDir()}, "", events.New())
+	backendFixture(t, p, func(m rpc.Message) (any, *rpc.Error) {
+		switch m.Method {
+		case "thread/read":
+			return json.RawMessage(`{"thread":{"id":"unloaded","status":{"type":"notLoaded"}}}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[{"id":"last","status":"failed","items":[]}]}`), nil
+		case "thread/queue/list", "project/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		default:
+			t.Errorf("preflight issued unexpected RPC %s", m.Method)
+			return nil, nil
+		}
+	})
+	f := attachIPCFixture(t, p, nil)
+	ctx := provider.WithHistoryItems(provider.WithRecentTurns(t.Context(), 1), 1)
+	h, err := p.Transcript(ctx, "unloaded", "")
+	if err != nil || h.Session.Status != "notLoaded" || len(h.Turns) != 1 || h.Turns[0].Status != "failed" || h.Queue == nil || h.Queue.State != "ready" {
+		t.Fatalf("unexpected history after restart: %+v, %v", h, err)
+	}
+	if !p.ScheduledSessionReady(ctx, h) {
+		t.Fatal("unlocked conversation cannot recover from a failed turn")
+	}
+	dir := filepath.Join(f.b.home, "thread-writer-locks")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Create(filepath.Join(dir, "unloaded.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if p.ScheduledSessionReady(ctx, h) {
+		t.Fatal("unloaded history bypassed the live writer")
+	}
+	h.Session.Status = "systemError"
+	if p.ScheduledSessionReady(ctx, h) {
+		t.Fatal("held thread without a confirmed owner was considered ready")
+	}
+	snapshot := func(turn string) {
+		f.b.mu.Lock()
+		defer f.b.mu.Unlock()
+		f.b.followed["unloaded"] = &followedThread{owner: "owner", state: rawJSON(map[string]any{
+			"id": "unloaded", "threadRuntimeStatus": map[string]string{"type": "systemError"},
+			"turns": []any{map[string]string{"turnId": turn, "status": "failed"}},
+		})}
+	}
+	snapshot("newer")
+	if p.ScheduledSessionReady(ctx, h) {
+		t.Fatal("stale turn was accepted")
+	}
+	snapshot("last")
+	if !p.ScheduledSessionReady(ctx, h) {
+		t.Fatal("owner confirmed the same failed turn")
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if !p.ScheduledSessionReady(ctx, h) {
+		t.Fatal("unlocked thread with a terminal error cannot recover")
+	}
+	p.mu.Lock()
+	p.pending["approval"] = pending{approval: provider.Approval{SessionID: "unloaded"}}
+	p.mu.Unlock()
+	if p.ScheduledSessionReady(ctx, h) {
+		t.Fatal("pending approval bypassed")
+	}
+}
+
 func TestDirectoryUsesLiveAppOwnerWithoutOpeningConversation(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
 	p := New(config.Config{}, "", events.New())

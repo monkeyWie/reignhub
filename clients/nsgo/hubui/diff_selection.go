@@ -125,7 +125,7 @@ func diffSourceView(cx *core.Scope, path string, hunks func() string, back func(
 				excerpts = newCode.Get()
 			}
 			for _, h := range excerpts {
-				code := core.Text{Content: h.code, Style: core.Style{FontFamily: core.FontMonospace, FontSize: 13}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).foreground} }}
+				code := core.Text{Content: h.code, Style: core.Style{FontSize: 13}, StyleFunc: func() core.Style { return core.Style{Color: palette(cx).foreground, FontFamily: codeFont(cx)} }}
 				area := core.View{TestID: "diff-source-code", Selectable: true, Children: []core.Node{code}}
 				bindSelectionCopy(cx, &area, core.KeyAlways)
 				blocks = append(blocks, singleLine(cx, func() string { return h.header }, 11, true), area)

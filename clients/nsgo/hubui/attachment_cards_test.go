@@ -26,7 +26,7 @@ func attachmentCardsRoleFixture(t *testing.T, dark bool, role string, options ..
 	portrait := gridPhotoPNG(t, 60, 80)
 	f := &downloadFixture{demoAPI: newDemoAPI(), data: landscape, gate: make(chan struct{})}
 	var s *State
-	opts := append([]nsgotest.Option{nsgotest.Size(820, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: dark})}, options...)
+	opts := append([]nsgotest.Option{nsgotest.Size(820, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: dark, Locale: "zh-CN"})}, options...)
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		s = newState(cx, f)
@@ -568,7 +568,7 @@ func TestMobilePhotoStripsScrollThroughLastImage(t *testing.T) {
 		list, first, last string
 		size              core.Points
 	}{
-		{"upload-previews", "upload-photo-0.png", "upload-photo-7.png", 64},
+		{"upload-previews", "upload-photo-0.png", "upload-photo-7.png", touchDraftImageSize + 2*uploadRingSpace},
 		{"user-images-photos", "attachment-0", "attachment-7", 88},
 	} {
 		id := "id:" + strip.list

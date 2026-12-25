@@ -13,6 +13,7 @@ import (
 // Text offsets use UTF-16 code units, matching Codex events and browser strings.
 type StreamEvent struct {
 	FailureCode string        `json:"failureCode,omitempty"`
+	QuotaGroup  string        `json:"quotaGroup,omitempty"`
 	ID          int64         `json:"id"`
 	SessionID   string        `json:"sessionId"`
 	TurnID      string        `json:"turnId,omitempty"`
@@ -145,6 +146,13 @@ func (l *EventLog) Publish(event StreamEvent) {
 	l.changed = make(chan struct{})
 }
 
+type lifecycleKey struct{}
+
+// WithLifecycle subscribes to session turn and approval changes without text.
+func WithLifecycle(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lifecycleKey{}, true)
+}
+
 type watchedTurnKey struct{}
 
 // WithWatchedTurn requests lifecycle metadata for one background task.
@@ -169,6 +177,7 @@ func (l *EventLog) Position() (string, int64) {
 
 func (l *EventLog) read(ctx context.Context, session, epoch string, after int64, probe bool) (StreamBatch, error) {
 	turn, _ := ctx.Value(watchedTurnKey{}).(string)
+	lifecycle, _ := ctx.Value(lifecycleKey{}).(bool)
 	timeout := time.NewTimer(15 * time.Second)
 	defer timeout.Stop()
 	for {
@@ -187,6 +196,9 @@ func (l *EventLog) read(ctx context.Context, session, epoch string, after int64,
 		if replay != nil && replay.touched > after {
 			for _, event := range replay.history {
 				if event.ID <= after {
+					continue
+				}
+				if lifecycle && event.Kind != "turn" && event.Kind != "approval" {
 					continue
 				}
 				if turn != "" && (event.Kind != "turn" || event.TurnID != turn) {

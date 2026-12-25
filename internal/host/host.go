@@ -19,12 +19,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/monkeyWie/qent/packet"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/agents"
 	"github.com/monkeyWie/reignhub/internal/config"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/internal/remote"
@@ -33,6 +34,7 @@ import (
 )
 
 type Grant struct {
+	RetiredHost  string            `json:"retiredHost,omitempty"`
 	Pairing      string            `json:"pairing,omitempty"`
 	Revoked      bool              `json:"revoked,omitempty"`
 	Info         device.ClientInfo `json:"info,omitempty"`
@@ -58,6 +60,8 @@ type Intent struct {
 	Password string            `json:"password"`
 }
 type Manager struct {
+	renewal         *registrationRenewal
+	renewWake       chan struct{}
 	directory       *hostDirectory
 	accountRevision uint64
 	accountKeys     map[string]accountPeer
@@ -80,8 +84,11 @@ type Manager struct {
 
 func New(c config.Config, d *control.Dispatcher, ice func(config.Config) remote.Options) *Manager {
 	m := &Manager{cfg: c, d: d, ice: ice, pending: map[string]device.Pairing{}, intents: map[string]Intent{}, attempts: map[string][]time.Time{}, agentAttempts: map[string]context.CancelFunc{}, agentWake: map[string]chan struct{}{}, status: "尚未配置设备服务"}
+	m.renewWake = make(chan struct{}, 1)
 	d.ProviderEnabled = m.agentEnabled
+	d.QuotaGrant = m.quotaGrant
 	d.RemotePreviewAllowed = func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cfg.AllowsRemotePreview() }
+	d.DeviceLinkAllowed = func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cfg.DeviceLinkEnabled }
 	d.RemoteTerminalAllowed = func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.cfg.RemoteTerminalEnabled }
 	for id := range d.Providers {
 		m.agentWake[id] = make(chan struct{}, 1)
@@ -202,6 +209,7 @@ func (m *Manager) Run(ctx context.Context) {
 		}
 	}()
 	current := ""
+	var rejected device.Identity
 	var retryService string
 	var retryAfter time.Time
 	retryDelay := 2 * time.Second
@@ -210,8 +218,13 @@ func (m *Manager) Run(ctx context.Context) {
 	for {
 		m.mu.Lock()
 		c := m.cfg
+		renewal := m.renewal
 		m.mu.Unlock()
 		signature := c.ServiceURL
+		if renewal != nil {
+			rejected = renewal.identity
+			current = ""
+		}
 		if signature != retryService {
 			retryService = signature
 			retryAfter = time.Time{}
@@ -230,7 +243,12 @@ func (m *Manager) Run(ctx context.Context) {
 			m.path = ""
 			m.status = "正在登记设备"
 			m.mu.Unlock()
-			e := m.register(ctx, c)
+			setup, finish := context.WithTimeout(ctx, qroute.StageTimeout)
+			e := m.register(setup, c, rejected)
+			finish()
+			if e == nil {
+				rejected = device.Identity{}
+			}
 			var policy connectivity.Policy
 			if e == nil {
 				m.mu.Lock()
@@ -247,6 +265,13 @@ func (m *Manager) Run(ctx context.Context) {
 						m.mu.Unlock()
 					}
 				}
+			}
+			if renewal != nil {
+				m.mu.Lock()
+				renewal.err = e
+				m.renewal = nil
+				close(renewal.done)
+				m.mu.Unlock()
 			}
 			if e != nil {
 				retryAfter = time.Now().Add(connectivity.RetryJitter(retryDelay))
@@ -301,7 +326,7 @@ func (m *Manager) Run(ctx context.Context) {
 						m.mu.Unlock()
 					}
 				})
-				opts.DirectAddresses = func() []nativepath.Endpoint { return m.directAddresses(i) }
+				opts.DirectAddresses = func() []packet.Endpoint { return m.directAddresses(i) }
 				opts.ResolveKey = m.key
 				directory := newHostDirectory()
 				m.mu.Lock()
@@ -334,11 +359,12 @@ func (m *Manager) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.renewWake:
 		case <-tick.C:
 		}
 	}
 }
-func (m *Manager) register(ctx context.Context, c config.Config) error {
+func (m *Manager) register(ctx context.Context, c config.Config, rejected device.Identity) error {
 	service, e := device.ServiceURL(c.ServiceURL)
 	if e != nil {
 		return e
@@ -351,6 +377,18 @@ func (m *Manager) register(ctx context.Context, c config.Config) error {
 	}
 	defer db.Close()
 	e = db.LoadIdentity(service, "host", &s)
+	if e == nil && rejected.Service == service && rejected.Token != "" && s.Identity.Token == rejected.Token {
+		// Retain local settings and the device key. Routes, grants and the
+		// cached service signing key belong to the rejected registration.
+		next, err := device.Register(ctx, service, s.Identity, true)
+		if err != nil {
+			return err
+		}
+		s = saved{Identity: next, PasswordHash: s.PasswordHash, Port: s.Port}
+		if err = replaceRegistration(ctx, db, s, rejected); err != nil {
+			return err
+		}
+	}
 	if e == nil {
 		rows, err := db.QueryContext(ctx, "SELECT client,value FROM host_grants WHERE service=?", service)
 		if err != nil {
@@ -367,6 +405,9 @@ func (m *Manager) register(ctx context.Context, c config.Config) error {
 			if err != nil {
 				rows.Close()
 				return err
+			}
+			if g.RetiredHost != "" {
+				continue
 			}
 			s.Grants[id] = g
 		}
@@ -416,6 +457,29 @@ func (m *Manager) key(id string) (string, bool) {
 	g, ok := m.state.Grants[id]
 	return g.Key, ok && !g.Revoked && (g.Expires == 0 || g.Expires > time.Now().Unix())
 }
+
+// Bind delayed work to the original authorization generation. Neither the
+// remote controller's identity alone nor a later pairing grants access to it.
+func (m *Manager) quotaGrant(peer string) string {
+	host, client, ok := strings.Cut(peer, "/")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !ok || host == "" || client == "" || m.state.Identity.ID != host {
+		return ""
+	}
+	var generation string
+	if a, ok := m.accountKeys[client]; ok {
+		if a.Binding == "" || a.key == "" {
+			return ""
+		}
+		generation = "account:" + a.Binding
+	} else if g, ok := m.state.Grants[client]; ok && !g.Revoked && g.Key != "" && g.Pairing != "" && (g.Expires == 0 || g.Expires > time.Now().Unix()) {
+		generation = "pairing:" + g.Pairing
+	} else {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(m.state.Identity.Service+"\x00"+peer+"\x00"+generation)))
+}
 func (m *Manager) syncRevocations(ctx context.Context) error {
 	m.mu.Lock()
 	i := m.state.Identity
@@ -442,7 +506,10 @@ func (m *Manager) syncDirectory(ctx context.Context) error {
 		AccountPeers []accountPeer
 		Pending      []device.Pairing
 	}
-	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v3/host/directory", map[string]string{"name": i.Name}, &snapshot); err != nil {
+	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v1/host/directory", map[string]string{"name": i.Name}, &snapshot); err != nil {
+		if device.RegistrationRejected(err) && ctx.Err() == nil {
+			m.requestRenewal(i)
+		}
 		return err
 	}
 	err := m.syncAccountPeers(ctx, i, rev, snapshot.AccountPeers)
@@ -523,6 +590,10 @@ func (m *Manager) respond(ctx context.Context, id string, allow bool) error {
 			return e
 		}
 		m.mu.Lock()
+		if m.state.Identity.ID != i.ID || m.state.Identity.Service != i.Service {
+			m.mu.Unlock()
+			return fmt.Errorf("设备登记已变更，请重新配对")
+		}
 		old, had := m.state.Grants[g.Client]
 		if had && !old.Revoked && old.Pairing == g.Pairing && old.AuthorizedAt > 0 {
 			g.AuthorizedAt = old.AuthorizedAt
@@ -541,7 +612,7 @@ func (m *Manager) respond(ctx context.Context, id string, allow bool) error {
 			return e
 		}
 	}
-	if e := device.Post(ctx, i.Service, i.Token, "/p2p/v3/pairings/respond", map[string]any{"id": id, "allow": allow, "reply": reply}, nil); e != nil {
+	if e := device.Post(ctx, i.Service, i.Token, "/p2p/v1/pairings/respond", map[string]any{"id": id, "allow": allow, "reply": reply}, nil); e != nil {
 		return e
 	}
 	m.mu.Lock()
@@ -563,7 +634,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		}
 	}
 	switch r.Method {
-	case "host.terminal.enabled", "host.preview.enabled":
+	case "host.terminal.enabled", "host.preview.enabled", "host.deviceLink.enabled":
 		if in.Enabled == nil {
 			return nil, fmt.Errorf("缺少开关状态")
 		}
@@ -572,9 +643,12 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		m.mu.Lock()
 		cfg := m.cfg
 		m.mu.Unlock()
-		if r.Method == "host.preview.enabled" {
+		switch r.Method {
+		case "host.deviceLink.enabled":
+			cfg.DeviceLinkEnabled = *in.Enabled
+		case "host.preview.enabled":
 			cfg.RemotePreviewEnabled = in.Enabled
-		} else {
+		case "host.terminal.enabled":
 			prior := cfg.AllowsRemotePreview()
 			cfg.RemotePreviewEnabled = &prior
 			cfg.RemoteTerminalEnabled = *in.Enabled
@@ -583,9 +657,13 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 			return nil, err
 		}
 		m.mu.Lock()
+		m.cfg.DeviceLinkEnabled = cfg.DeviceLinkEnabled
 		m.cfg.RemoteTerminalEnabled = cfg.RemoteTerminalEnabled
 		m.cfg.RemotePreviewEnabled = cfg.RemotePreviewEnabled
 		m.mu.Unlock()
+		if r.Method == "host.deviceLink.enabled" && !*in.Enabled && m.d.Terminals != nil {
+			m.d.Terminals.StopDirect()
+		}
 		if r.Method == "host.preview.enabled" && !*in.Enabled && m.d.Preview != nil {
 			m.d.Preview.CloseStreams()
 		}
@@ -637,7 +715,24 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		m.mu.Lock()
 		i := m.state.Identity
 		deployment := m.state.Policy.Deployment
+		pending := m.renewal
 		m.mu.Unlock()
+		if pending != nil {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-pending.done:
+				if pending.err != nil {
+					return nil, pending.err
+				}
+			}
+			m.mu.Lock()
+			i, deployment = m.state.Identity, m.state.Policy.Deployment
+			m.mu.Unlock()
+		}
+		if i.Token == "" {
+			return nil, fmt.Errorf("正在登记设备，请稍后重试")
+		}
 		if r.Method == "host.account.status" {
 			switch deployment {
 			case "self-hosted":
@@ -655,7 +750,22 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 		if params.ControllerToken != "" && i.Service != in.ServiceURL {
 			return nil, fmt.Errorf("设备服务地址已变更，请重新登录")
 		}
-		out, err := device.AccountAction(ctx, i.Service, i.Token, strings.TrimPrefix(r.Method, "host.account."), params)
+		action := strings.TrimPrefix(r.Method, "host.account.")
+		out, err := device.AccountAction(ctx, i.Service, i.Token, action, params)
+		if device.RegistrationRejected(err) {
+			if params.ControllerToken != "" {
+				// The companion can also be rejected. Only replace a host
+				// when its own credential is confirmed invalid.
+				if _, check := device.AccountAction(ctx, i.Service, i.Token, "status", device.AccountRequest{}); !device.RegistrationRejected(check) {
+					return nil, err
+				}
+			}
+			i, err = m.renewIdentity(ctx, i)
+			if err != nil {
+				return nil, err
+			}
+			out, err = device.AccountAction(ctx, i.Service, i.Token, action, params)
+		}
 		if err == nil && r.Method == "host.account.status" {
 			out["self"], out["service"] = i.ID, i.Service
 		}
@@ -707,7 +817,7 @@ func (m *Manager) Local(ctx context.Context, r control.Request) (any, error) {
 				status = "离线"
 			}
 		}
-		return map[string]any{"deviceId": i.ID, "connectionId": i.ConnectionID, "public": i.Public, "name": i.Name, "serviceUrl": m.cfg.ServiceURL, "status": status, "network": network, "activeRoutes": activeRoutes, "relayNodes": routes.DiagnosticNodes(m.network.IsRegistered), "passwordEnabled": m.state.PasswordHash != "", "remotePreviewEnabled": m.cfg.AllowsRemotePreview(), "remoteTerminalEnabled": m.cfg.RemoteTerminalEnabled, "pending": pending, "grants": grants, "qr": map[string]any{"version": 2, "service": i.Service, "connectionId": i.ConnectionID, "public": i.Public}}, nil
+		return map[string]any{"deviceId": i.ID, "connectionId": i.ConnectionID, "public": i.Public, "name": i.Name, "serviceUrl": m.cfg.ServiceURL, "status": status, "network": network, "activeRoutes": activeRoutes, "relayNodes": routes.DiagnosticNodes(m.network.IsRegistered), "passwordEnabled": m.state.PasswordHash != "", "remotePreviewEnabled": m.cfg.AllowsRemotePreview(), "deviceLinkEnabled": m.cfg.DeviceLinkEnabled, "remoteTerminalEnabled": m.cfg.RemoteTerminalEnabled, "pending": pending, "grants": grants, "qr": map[string]any{"version": 2, "service": i.Service, "connectionId": i.ConnectionID, "public": i.Public}}, nil
 	case "host.configure":
 		url, e := device.ServiceURL(in.ServiceURL)
 		if e != nil {
@@ -855,7 +965,7 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 			if selected == "" {
 				selected = strconv.Itoa(20000 + (int(binary.BigEndian.Uint16(seed[:2]))+attempt)%10000)
 			}
-			listener, err := remote.ListenPaired(ctx, net.JoinHostPort("", selected), nativepath.Key([]byte(i.Private), "host-listener"), i.ID, opts, m.d, status)
+			listener, err := remote.ListenPaired(ctx, net.JoinHostPort("", selected), packet.Key([]byte(i.Private), "host-listener"), i.ID, opts, m.d, status)
 			if err == nil {
 				m.mu.Lock()
 				m.state.Port = selected
@@ -929,7 +1039,7 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 		for ctx.Err() == nil {
 			if !pushed {
 				routes = relay.Routes{}
-				err = device.Post(ctx, i.Service, i.Token, "/p2p/v3/routes", map[string]string{"host": i.ID}, &routes)
+				err = device.Post(ctx, i.Service, i.Token, "/p2p/v1/routes", map[string]string{"host": i.ID}, &routes)
 			}
 			pushed = false
 			if err == nil && ctx.Err() == nil {
@@ -968,7 +1078,7 @@ func (m *Manager) startRoutes(ctx context.Context, i device.Identity, opts remot
 	})
 }
 
-func (m *Manager) directAddresses(i device.Identity) []nativepath.Endpoint {
+func (m *Manager) directAddresses(i device.Identity) []packet.Endpoint {
 	m.mu.Lock()
 	port := m.state.Port
 	owner := m.state.Identity.ID
@@ -976,11 +1086,11 @@ func (m *Manager) directAddresses(i device.Identity) []nativepath.Endpoint {
 	if port == "" || owner != i.ID {
 		return nil
 	}
-	return remote.DirectAddresses(port, nativepath.Pin(nativepath.Key([]byte(i.Private), "host-listener")))
+	return remote.DirectAddresses(port, packet.Pin(packet.Key([]byte(i.Private), "host-listener")))
 }
 
 func (m *Manager) notifyRevocation(ctx context.Context, i device.Identity, g Grant) error {
-	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v3/pairings/revoke", map[string]string{"client": g.Client, "pairing": g.Pairing}, nil); err != nil {
+	if err := device.Post(ctx, i.Service, i.Token, "/p2p/v1/pairings/revoke", map[string]string{"client": g.Client, "pairing": g.Pairing}, nil); err != nil {
 		return err
 	}
 	m.mu.Lock()

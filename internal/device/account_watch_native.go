@@ -8,5 +8,5 @@ import (
 )
 
 func accountWatchOptions(auth string) *websocket.DialOptions {
-	return &websocket.DialOptions{HTTPClient: connectivity.ConnectionWebSocketClient, Subprotocols: []string{"reign.p2p", auth}}
+	return &websocket.DialOptions{HTTPClient: connectivity.ConnectionWebSocketClient, Subprotocols: []string{"reign.p2p.v1", auth}}
 }

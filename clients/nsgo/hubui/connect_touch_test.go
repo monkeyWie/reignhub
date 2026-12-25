@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -30,7 +30,7 @@ func TestTouchConnectionButtonsWithKeyboard(t *testing.T) {
 
 func testTouchConnectionButtons(t *testing.T, height, keyboard core.Points) {
 	t.Helper()
-	f := &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan connectivity.Progress, 2), finish: make(chan error, 1)}
+	f := &pairingFixture{demoAPI: newDemoAPI(), steps: make(chan qroute.Progress, 2), finish: make(chan error, 1)}
 	var scope *core.Scope
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		scope = cx

@@ -5,20 +5,22 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
-
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/clients/nsgo/browserclient"
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
 	"github.com/monkeyWie/reignhub/internal/relay"
 	"github.com/monkeyWie/reignhub/pkg/composerdraft"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
-	"strings"
-	"sync"
-	"time"
 )
 
 type Storage interface {
@@ -82,16 +84,18 @@ func (a *API) list() (any, error) {
 			r["relayNodes"] = routes.DiagnosticNodes(nil)
 		}
 		c := a.clients[str(d, "id")]
-		r["path"] = "离线"
+		r["path"] = locales.Current().NetworkOffline()
 		r["connected"] = false
 		if c != nil {
 			r["path"] = c.Path()
 			r["connected"] = c.Connected()
 			features := c.HostFeatures()
-			r["terminal"], r["terminalProfiles"] = features.Terminal, features.TerminalProfiles
+			r["terminal"], r["terminalProfiles"], r["delegationEnabled"] = features.Terminal, features.TerminalProfiles, features.Delegation
 			r["network"] = c.Metrics()
 		}
 		r["accountLinked"] = str(d, "accountBinding") != ""
+		// Browser environments are first persisted after the peer handshake.
+		r["hasConnected"] = true
 		r["autoReconnect"] = d["reconnectDisabled"] != true && str(d, "key") != "" && (num(d, "expires") == 0 || num(d, "expires") > time.Now().Unix())
 		out = append(out, r)
 	}
@@ -110,7 +114,7 @@ func (a *API) loadIdentity(ctx context.Context, service, name string) (Object, e
 	if v != nil {
 		i := clone(obj(v))
 		if name != "" && name != str(i, "name") {
-			_, e = post(ctx, service, str(i, "token"), "/p2p/v3/devices/profile", Object{"name": name})
+			_, e = post(ctx, service, str(i, "token"), "/p2p/v1/devices/profile", Object{"name": name})
 			device.ReportService(ctx, e)
 			if e != nil {
 				return nil, e
@@ -135,7 +139,7 @@ func (a *API) loadIdentity(ctx context.Context, service, name string) (Object, e
 		return nil, e
 	}
 	pub := hex.EncodeToString(k.PublicKey().Bytes())
-	r, e := post(ctx, service, "", "/p2p/v3/devices/register", Object{"name": name, "public": pub, "isHost": false})
+	r, e := post(ctx, service, "", "/p2p/v1/devices/register", Object{"name": name, "public": pub, "isHost": false})
 	device.ReportService(ctx, e)
 	if e != nil {
 		return nil, e
@@ -152,12 +156,13 @@ func (a *API) current(id string, g int) bool {
 	return !a.closed && a.generation[id] == g
 }
 func (a *API) connect(ctx context.Context, p Object) (any, error) {
+	l := locales.Current()
 	service := strings.TrimRight(str(p, "service"), "/")
 	name := str(p, "name")
 	if name == "" && p["reconnectOnly"] != true {
-		name = "Web 浏览器"
+		name = l.WebBrowserClientName()
 	}
-	connectivity.Report(ctx, "service", "正在连接服务并验证本机身份", connectivity.StageTimeout)
+	qroute.Report(ctx, "service", l.ConnStepService(), qroute.StageTimeout)
 	var i Object
 	var e error
 	if p["reconnectOnly"] == true {
@@ -170,7 +175,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		return nil, e
 	}
 	token := str(i, "token")
-	connectivity.Note(ctx, "service", "service", "本机身份已验证", service, "success")
+	qroute.Note(ctx, "service", "service", l.WebIdentityVerified(), service, "success")
 	var r Object
 	cached := obj(p["cached"])
 	saved, e := a.saved()
@@ -180,7 +185,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 	if len(cached) > 0 {
 		r = Object{"online": true, "device": Object{"id": cached["host"], "public": cached["public"], "name": cached["name"], "connectionId": cached["connectionId"]}}
 	} else {
-		connectivity.Report(ctx, "lookup", "正在查找被控设备", connectivity.StageTimeout)
+		qroute.Report(ctx, "lookup", l.WebLookingUpHost(), device.ResolveTimeout)
 		accountAccess := true
 		code := strings.NewReplacer(" ", "", "-", "").Replace(str(p, "code"))
 		for _, v := range saved {
@@ -189,7 +194,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 				break
 			}
 		}
-		r, e = post(ctx, service, token, "/p2p/v3/devices/resolve", Object{"connectionId": p["code"], "accountAccess": accountAccess})
+		e = device.Resolve(ctx, service, token, str(p, "code"), accountAccess, &r)
 		device.ReportLookup(ctx, e, r["online"] == true)
 		if e != nil {
 			return nil, e
@@ -197,20 +202,20 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 	}
 	d := obj(r["device"])
 	if r["online"] == false {
-		return nil, errors.New("被控设备离线，请确认电脑上的 ReignHub 正在运行并已连接服务")
+		return nil, errors.New(l.WebHostOfflineError())
 	}
-	connectivity.Note(ctx, "lookup", "lookup", "已找到被控设备", str(d, "name"), "success")
+	qroute.Note(ctx, "lookup", "lookup", l.WebHostFound(), str(d, "name"), "success")
 	id, e := a.store.Route(ctx, service+"|"+str(d, "id"))
 	if e != nil {
 		return nil, e
 	}
 	if str(d, "id") == "" || str(d, "public") == "" {
-		return nil, errors.New("无效设备信息")
+		return nil, errors.New(l.WebInvalidDeviceInfo())
 	}
 	a.mu.Lock()
 	if a.closed || a.busy[id] != nil {
 		a.mu.Unlock()
-		return nil, errors.New("正在连接此设备或客户端已关闭")
+		return nil, errors.New(l.WebAlreadyConnecting())
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -220,7 +225,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.busy, id); a.mu.Unlock() }()
 	if str(p, "public") != "" && p["public"] != d["public"] {
-		return nil, errors.New("二维码公钥不匹配")
+		return nil, errors.New(l.WebQRKeyMismatch())
 	}
 	s := Object{}
 	for _, v := range saved {
@@ -231,13 +236,13 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 	}
 	expired := num(s, "expires") > 0 && num(s, "expires") <= time.Now().Unix()
 	if p["reconnectOnly"] == true && (s["reconnectDisabled"] == true || str(s, "key") == "" || expired) {
-		return nil, errors.New("自动重连已停止或授权已过期，请手动连接")
+		return nil, errors.New(l.WebAutoReconnectStopped())
 	}
 	if str(s, "public") != "" && s["public"] != d["public"] {
-		return nil, errors.New("设备身份已变化，需要重新配对")
+		return nil, errors.New(l.WebDeviceIdentityChanged())
 	}
 	if p["accountOnly"] == true && (str(r, "accountBinding") == "" || p["automatic"] == true && s["reconnectDisabled"] == true) {
-		return nil, errors.New("账号设备授权不可用或已停止自动连接")
+		return nil, errors.New(l.WebAccountAccessUnavailable())
 	}
 	if binding := str(r, "accountBinding"); binding != "" {
 		key, err := device.AccountKey(str(i, "private"), str(d, "public"), binding)
@@ -253,61 +258,61 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		}
 	} else if len(cached) == 0 && str(s, "accountBinding") != "" {
 		if p["reconnectOnly"] == true {
-			return nil, errors.New("账号设备关联已移除")
+			return nil, errors.New(l.WebAccountDeviceRemoved())
 		}
 		delete(s, "key")
 	}
 	if str(s, "key") == "" || expired {
-		connectivity.Report(ctx, "authorize", "等待被控设备授权", connectivity.StageTimeout)
+		qroute.Report(ctx, "authorize", l.WebWaitingApproval(), qroute.StageTimeout)
 		request := randomHex(16)
 		envelope, e := seal(i, str(d, "public"), "reignhub/pair/request/"+request, Object{"password": p["password"], "info": i["info"]})
 		if e != nil {
 			return nil, e
 		}
-		if _, e = post(ctx, service, token, "/p2p/v3/pairings/request", Object{"id": request, "host": d["id"], "envelope": envelope}); e != nil {
+		if _, e = post(ctx, service, token, "/p2p/v1/pairings/request", Object{"id": request, "host": d["id"], "envelope": envelope}); e != nil {
 			return nil, e
 		}
-		message := "请在被控电脑的 ReignHub 中允许此次连接"
+		message := l.WebApproveOnHostPrompt()
 		if p["password"] != "" && p["password"] != nil {
-			message = "正在等待被控电脑验证访问密码"
+			message = l.WebVerifyingPasswordPrompt()
 		}
-		connectivity.Report(ctx, "approval", message, connectivity.ApprovalTimeout)
+		qroute.Report(ctx, "approval", message, connectivity.ApprovalTimeout)
 		approvalCtx, stopApproval := context.WithTimeout(ctx, connectivity.ApprovalTimeout)
 		defer stopApproval()
 		var result Object
 		for approvalCtx.Err() == nil {
 			if !a.current(id, g) {
-				return nil, errors.New("连接已取消")
+				return nil, errors.New(l.WebConnectionCancelled())
 			}
-			result, e = post(approvalCtx, service, token, "/p2p/v3/pairings/result", Object{"id": request})
+			result, e = post(approvalCtx, service, token, "/p2p/v1/pairings/result", Object{"id": request})
 			if e != nil {
 				return nil, e
 			}
 			if result["state"] == "denied" {
-				return nil, errors.New("主机拒绝授权或密码错误")
+				return nil, errors.New(l.WebHostDeniedOrBadPassword())
 			}
 			if result["state"] == "approved" {
 				break
 			}
 			select {
 			case <-approvalCtx.Done():
-				return nil, fmt.Errorf("等待主机确认超时或取消: %w", approvalCtx.Err())
+				return nil, wrapError(l.WebApprovalTimedOutOrCancelled(approvalCtx.Err().Error()), approvalCtx.Err())
 			case <-time.After(time.Second):
 			}
 		}
 		if result["state"] != "approved" {
-			return nil, errors.New("等待主机确认超时")
+			return nil, errors.New(l.WebApprovalTimedOut())
 		}
 		reply, e := openEnvelope(i, str(d, "public"), "reignhub/pair/reply/"+request, str(result, "reply"))
 		if e != nil {
 			return nil, e
 		}
 		if reply["host"] != d["id"] || reply["public"] != d["public"] {
-			return nil, errors.New("无效主机授权")
+			return nil, errors.New(l.WebInvalidHostGrant())
 		}
 		s = Object{"id": id, "service": service, "connectionId": d["connectionId"], "name": d["name"], "host": d["id"], "public": d["public"], "key": reply["key"], "expires": reply["expires"]}
 	}
-	connectivity.Note(ctx, "authorize", "authorize", "设备授权已就绪", "", "success")
+	qroute.Note(ctx, "authorize", "authorize", l.WebAuthorizationReady(), "", "success")
 	deviceID, hostID := str(i, "id"), str(d, "id")
 	var routes relay.Routes
 	raw, _ := json.Marshal(s["routes"])
@@ -329,7 +334,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 		return nil
 	}
 	fetch := func(refresh context.Context) (relay.Routes, error) {
-		result, err := post(refresh, service, token, "/p2p/v3/routes", Object{"host": hostID})
+		result, err := post(refresh, service, token, "/p2p/v1/routes", Object{"host": hostID})
 		var fresh relay.Routes
 		if err != nil {
 			return fresh, err
@@ -357,7 +362,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 				// local STUN settings; independent relay connections never wait for HTTP.
 				go func() {
 					defer close(ready)
-					next, err := post(ctx, service, "", "/p2p/v3/config", Object{})
+					next, err := post(ctx, service, "", "/p2p/v1/config", Object{})
 					if err == nil {
 						refreshed = browserclient.STUN(next)
 						_ = a.store.Put("network:"+service, Object{"policy": next, "at": time.Now().Unix()})
@@ -388,7 +393,7 @@ func (a *API) connect(ctx context.Context, p Object) (any, error) {
 	if !a.current(id, g) {
 		a.edit.Unlock()
 		c.Close()
-		return nil, errors.New("连接已取消")
+		return nil, errors.New(l.WebConnectionCancelled())
 	}
 	if platform := device.NormalizePlatform(c.HostFeatures().Platform); platform != "" {
 		s["platform"] = platform
@@ -485,7 +490,7 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 					return nil, device.WaitOnline(ctx, target)
 				}
 			}
-			return nil, errors.New("设备配对不存在")
+			return nil, errors.New(locales.Current().WebPairingMissing())
 		}
 		out := []Object{}
 		for _, status := range device.Presence(ctx, targets) {
@@ -501,6 +506,7 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 	case "client.connect":
 		return a.connect(ctx, p)
 	case "client.reconnect":
+		l := locales.Current()
 		v, e := a.saved()
 		if e != nil {
 			return nil, e
@@ -512,13 +518,13 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 					service = p["service"]
 				}
 				if s["reconnectDisabled"] == true || str(s, "key") == "" || (num(s, "expires") > 0 && num(s, "expires") <= time.Now().Unix()) {
-					return nil, errors.New("自动重连已停止或授权已过期，请手动连接")
+					return nil, errors.New(l.WebAutoReconnectStopped())
 				}
 				old := a.client(str(s, "id"))
 				savedMode := s["relayOnly"] == true
 				if old != nil && connectivity.RequestedRelayOnly(ctx, savedMode) == savedMode {
-					connectivity.Report(ctx, "resume", "正在恢复原有连接", connectivity.StageTimeout)
-					probe, stop := context.WithTimeout(ctx, connectivity.ResumeTimeout)
+					qroute.Report(ctx, "resume", l.WebResumingConnection(), qroute.StageTimeout)
+					probe, stop := context.WithTimeout(ctx, qroute.ResumeTimeout)
 					err := old.Resume(probe)
 					stop()
 					if err == nil && connectivity.RequestedRelayOnly(ctx, savedMode) == savedMode {
@@ -536,20 +542,29 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 					old.Close()
 				}
 				params := Object{"service": service, "code": s["connectionId"], "public": s["public"], "relayOnly": s["relayOnly"], "reconnectOnly": true, "cached": s}
-				connectivity.Report(ctx, "resume", "正在复用设备配对与连接配置", connectivity.StageTimeout)
+				qroute.Report(ctx, "resume", l.WebReusingPairing(), qroute.StageTimeout)
 				return a.connect(ctx, params)
 			}
 		}
-		return nil, errors.New("设备配对不存在")
+		return nil, errors.New(l.WebPairingMissing())
 	case "client.disconnect", "client.forget":
+		l := locales.Current()
 		id := str(p, "id")
+		if id == "" || id == control.LocalTarget {
+			return nil, errors.New(l.WebSelectRemoteDevice())
+		}
 		a.edit.Lock()
 		a.mu.Lock()
+		c := a.clients[id]
+		if p["disconnectedOnly"] == true && (a.busy[id] != nil || c != nil && c.Connected()) {
+			a.mu.Unlock()
+			a.edit.Unlock()
+			return nil, errors.New(l.WebDeviceBusyRefresh())
+		}
 		a.generation[id]++
 		if stop := a.busy[id]; stop != nil {
 			stop()
 		}
-		c := a.clients[id]
 		delete(a.clients, id)
 		a.mu.Unlock()
 		if c != nil {
@@ -617,7 +632,7 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 					return v, e
 				}
 			}
-			return nil, errors.New("设备离线，请重新连接")
+			return nil, errors.New(locales.Current().WebDeviceOfflineReconnect())
 		}
 		v, e := c.Call(ctx, command)
 		if e == nil {
@@ -637,7 +652,7 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 		}
 		c := a.client(target)
 		if c == nil || !c.Connected() {
-			return nil, errors.New("设备离线：保留本地会话，连接后重试同步")
+			return nil, errors.New(locales.Current().WebDeviceOfflineCached())
 		}
 		v, e := c.Call(ctx, Object{"method": "sync", "provider": k.Provider, "epoch": old.Epoch, "after": old.Cursor})
 		if e != nil {
@@ -656,12 +671,22 @@ func (a *API) Call(ctx context.Context, method string, p Object, target string, 
 			return nil, e
 		}
 		return a.store.ListSessions(ctx, k)
-	case "client.assetCache.get", "client.assetCache.put", "client.assetCache.clear", "client.assetCache.removePrefix":
+	case "client.assetCache.get", "client.assetCache.put", "client.assetCache.clear", "client.assetCache.removePrefix", "client.assetCache.stats":
 		return a.store.Download(ctx, method, target, p)
 	default:
-		return nil, errors.New("浏览器仅提供远控功能")
+		return nil, errors.New(locales.Current().WebRemoteOnlyError())
 	}
 }
+
+type wrappedError struct {
+	msg string
+	err error
+}
+
+func (e wrappedError) Error() string { return e.msg }
+func (e wrappedError) Unwrap() error { return e.err }
+
+func wrapError(msg string, err error) error { return wrappedError{msg: msg, err: err} }
 func publishClientInfo(c *browserclient.Client, info any) {
 	if info == nil {
 		return
@@ -687,9 +712,16 @@ func (a *API) Navigation(ctx context.Context, k persistence.Session) ([]persiste
 	return nil, nil
 }
 
-func (a *API) SearchPrompts(ctx context.Context, sessions []persistence.Session, query string, limit int) ([]persistence.PromptHit, error) {
+func (a *API) IndexPrompts(ctx context.Context, k persistence.Session, ids []string) error {
+	if dao, ok := a.store.(persistence.PromptIndexer); ok {
+		return dao.IndexPrompts(ctx, k, ids)
+	}
+	return nil
+}
+
+func (a *API) SearchPrompts(ctx context.Context, q persistence.PromptQuery) ([]persistence.PromptHit, error) {
 	if dao, ok := a.store.(persistence.PromptSearcher); ok {
-		return dao.SearchPrompts(ctx, sessions, query, limit)
+		return dao.SearchPrompts(ctx, q)
 	}
 	return nil, nil
 }

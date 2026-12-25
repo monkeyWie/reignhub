@@ -77,6 +77,7 @@ func (s *State) reconcileEnvironments() {
 		}
 		ready[id] = s.connectionReady(id)
 		if !ready[id] {
+			s.draftModels.forget(id)
 			c.writeAccess = nil
 			if c.polling || !c.nextPoll.IsZero() {
 				s.cancelTargetCatalogue(id)
@@ -94,6 +95,7 @@ func (s *State) reconcileEnvironments() {
 			s.cancelTargetCatalogue(id)
 			delete(s.catalogues, id)
 			delete(s.workspaces, id)
+			s.draftModels.forget(id)
 		}
 	}
 	s.publishWorkspaces()
@@ -210,7 +212,7 @@ func (s *State) loadCatalogue(ctx context.Context, cancel context.CancelFunc, in
 		quiet := c.loaded && !c.manual && target != control.LocalTarget && reflect.DeepEqual(before.providers, after.providers) && reflect.DeepEqual(before.sessions, after.sessions)
 		if quiet && err == nil {
 			for _, session := range after.sessions {
-				if sessionRunning(session) {
+				if sessionRunning(session) || flag(session, "delegationRunning") {
 					quiet = false
 					break
 				}

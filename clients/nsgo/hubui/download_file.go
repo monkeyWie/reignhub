@@ -5,15 +5,18 @@ package hubui
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 func pickDownloadDirectory(cx *core.Scope, done func(string, error)) {
-	cx.PickDirectories(core.PickDirectoriesOptions{Title: "选择下载目录", Button: "下载到这里"}, func(dirs []core.Directory, err error) {
+	l := locales.For(cx)
+	cx.PickDirectories(core.PickDirectoriesOptions{Title: l.ChooseDownloadDir(), Button: l.ChooseDownloadDirButton()}, func(dirs []core.Directory, err error) {
 		if err != nil || len(dirs) == 0 {
 			done("", err)
 			return
@@ -22,9 +25,12 @@ func pickDownloadDirectory(cx *core.Scope, done func(string, error)) {
 	})
 }
 
-func saveDownloadFile(cx *core.Scope, dir, name, mime string, data []byte, done func(savedDownload, error)) {
+func downloadStageDirectory(_ *core.Scope, dir string) string { return dir }
+
+func saveDownloadFile(cx *core.Scope, dir, name, mime string, tmp *downloadTemp, done func(savedDownload, error)) {
 	go func() {
-		saved, err := writeDownloadFile(dir, name, data)
+		saved, err := publishDownloadFile(dir, name, tmp.Name())
+		tmp.remove()
 		var file savedDownload
 		if err == nil {
 			file = savedDownload{name: filepath.Base(saved), path: saved, folderLabel: filepath.Dir(saved)}
@@ -33,7 +39,7 @@ func saveDownloadFile(cx *core.Scope, dir, name, mime string, data []byte, done 
 	}()
 }
 
-func writeDownloadFile(dir, name string, data []byte) (string, error) {
+func publishDownloadFile(dir, name, source string) (string, error) {
 	ext := filepath.Ext(name)
 	for i := 0; i < 10000; i++ {
 		candidate := name
@@ -41,6 +47,13 @@ func writeDownloadFile(dir, name string, data []byte) (string, error) {
 			candidate = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), i, ext)
 		}
 		dest := filepath.Join(dir, candidate)
+		// A hard link publishes the verified file atomically without
+		// replacing an existing name. Some removable volumes require a copy.
+		if err := os.Link(source, dest); err == nil {
+			return dest, nil
+		} else if errors.Is(err, os.ErrExist) {
+			continue
+		}
 		f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if errors.Is(err, os.ErrExist) {
 			continue
@@ -48,7 +61,11 @@ func writeDownloadFile(dir, name string, data []byte) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		_, err = f.Write(data)
+		in, err := os.Open(source)
+		if err == nil {
+			_, err = io.Copy(f, in)
+			in.Close()
+		}
 		if closeErr := f.Close(); err == nil {
 			err = closeErr
 		}
@@ -58,5 +75,5 @@ func writeDownloadFile(dir, name string, data []byte) (string, error) {
 		}
 		return dest, nil
 	}
-	return "", fmt.Errorf("目录中的同名文件过多")
+	return "", fmt.Errorf("%s", locales.Current().TooManySameNameFiles())
 }

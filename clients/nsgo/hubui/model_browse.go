@@ -2,7 +2,6 @@ package hubui
 
 import (
 	"context"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -10,6 +9,8 @@ import (
 // A picker owns these choices until it closes. Discovery must never overwrite
 // the source session's model, even if several Agents are browsed in succession.
 type modelBrowse struct {
+	permissionOptions            Object
+	permission                   string
 	source, agent, model, effort string
 	workspace                    string
 	models                       []Object
@@ -26,35 +27,56 @@ func (b *modelBrowse) effortControl() Object {
 	return nil
 }
 
+// catalogueView shows a discovered list while keeping a selection it still
+// offers. A failed discovery leaves the previous list untouched.
+func catalogueView(b *modelBrowse, value any, err error) *modelBrowse {
+	next := *b
+	next.setCatalogue(value, err)
+	for _, m := range next.models {
+		if str(m, "id") == b.model {
+			next.model = b.model
+			for _, choice := range objects(next.effortControl()["choices"]) {
+				if str(choice, "id") == b.effort {
+					next.effort = b.effort
+				}
+			}
+			break
+		}
+	}
+	return &next
+}
+
+// Discovery is bounded by the API. This context only ends when the view goes.
 func (s *State) browseModels(cx *core.Scope, view *core.Signal[*modelBrowse], agent string) context.CancelFunc {
 	if agent == s.sessionAgent(s.selected) {
 		view.Set(nil)
 		return func() {}
 	}
 	previous := view.GetUntracked()
+	// Choosing the Agent that is already being browsed asks for a fresh list.
+	refresh := previous != nil && previous.source == s.key() && previous.agent == agent
+	target, path := s.target, s.messageCWD()
+	if !refresh {
+		// A cached list is usable at once; a stale one refreshes on its own.
+		if models, ok := s.draftModels.lookup(s.api, composerDestination{target, agent, path}); ok {
+			view.Set(catalogueView(&modelBrowse{source: s.key(), agent: agent}, models, nil))
+			return func() {}
+		}
+	}
 	pending := &modelBrowse{source: s.key(), agent: agent, loading: true}
-	if previous != nil && previous.source == pending.source && previous.agent == agent {
+	if refresh {
 		pending.models, pending.model, pending.effort = previous.models, previous.model, previous.effort
 	}
 	view.Set(pending)
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	target, path := s.target, s.messageCWD()
+	ctx, cancel := context.WithCancel(s.ctx)
 	go func() {
-		v, err := rpc(ctx, s.api, target, agent, "", "models", Object{"fresh": true, "options": Object{"cwd": path}})
+		v, err := s.draftModels.read(ctx, s.api, composerDestination{target, agent, path}, refresh)
 		cx.Post(func() {
 			defer cancel()
 			if ctx.Err() == context.Canceled || view.GetUntracked() != pending || s.key() != pending.source {
 				return
 			}
-			next := *pending
-			next.setCatalogue(v, err)
-			for _, m := range next.models {
-				if str(m, "id") == pending.model {
-					next.model = pending.model
-					break
-				}
-			}
-			view.Set(&next)
+			view.Set(catalogueView(pending, v, err))
 		})
 	}()
 	return cancel
@@ -67,10 +89,8 @@ func (s *State) refreshSessionModels() {
 	s.modelRequest++
 	request, key, target, agent, id := s.modelRequest, s.key(), s.target, str(s.selected, "providerId"), str(s.selected, "id")
 	s.runScopedAction(s.ctx, "refresh-models", true, func(ctx context.Context) (any, error) {
-		ctx, stop := context.WithTimeout(ctx, 12*time.Second)
-		defer stop()
 		return rpc(ctx, s.api, target, agent, id, "models", Object{"fresh": true})
-	}, func(v any) { s.models = objects(v); s.composerControlsRevision++; s.changed() }, func() bool { return request == s.modelRequest && s.key() == key })
+	}, func(v any) { s.applySessionModels(objects(v)); s.composerControlsRevision++; s.changed() }, func() bool { return request == s.modelRequest && s.key() == key })
 }
 
 func (b *modelBrowse) setCatalogue(value any, err error) {
@@ -79,6 +99,7 @@ func (b *modelBrowse) setCatalogue(value any, err error) {
 		b.err = err.Error()
 		return
 	}
+	b.model, b.effort, b.err = "", "", ""
 	b.models = objects(value)
 	for _, m := range b.models {
 		if flag(m, "default") {

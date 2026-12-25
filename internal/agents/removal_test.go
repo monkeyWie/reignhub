@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
 )
 
@@ -24,13 +25,13 @@ func TestRemoveSessionPersistsWithoutTouchingOtherConversations(t *testing.T) {
 			p.mu.Lock()
 			p.sessions[removed.ID].sending = true
 			p.mu.Unlock()
-			if err = p.RemoveSession(ctx, removed.ID); err == nil {
+			if err = p.RemoveSession(ctx, removed.ID, provider.RemovalOptions{}); err == nil {
 				t.Fatal("removed running session")
 			}
 			p.mu.Lock()
 			p.sessions[removed.ID].sending = false
 			p.mu.Unlock()
-			if err = p.RemoveSession(ctx, removed.ID); err != nil {
+			if err = p.RemoveSession(ctx, removed.ID, provider.RemovalOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = p.Transcript(ctx, removed.ID, ""); err == nil {
@@ -62,7 +63,7 @@ func TestRemoveSessionPersistsWithoutTouchingOtherConversations(t *testing.T) {
 					if ss.ID == kept.ID {
 						continue
 					}
-					if err = next.RemoveSession(ctx, ss.ID); err != nil {
+					if err = next.RemoveSession(ctx, ss.ID, provider.RemovalOptions{}); err != nil {
 						t.Fatal(err)
 					}
 					if err = next.discover(ctx); err != nil {
@@ -78,6 +79,39 @@ func TestRemoveSessionPersistsWithoutTouchingOtherConversations(t *testing.T) {
 						}
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestACPRemovalNativeDelete(t *testing.T) {
+	for _, mode := range []string{"unsupported", "ack", "reject", "disconnect"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("REIGN_TEST_ACP_DELETE", mode)
+			if mode == "unsupported" {
+				t.Setenv("REIGN_TEST_ACP_DELETE", "")
+			}
+			ctx := context.Background()
+			p := fixtureProvider(t, "acp", t.TempDir(), true)
+			page, err := p.Sessions(ctx, "")
+			if err != nil || len(page.Sessions) != 1 {
+				t.Fatal(page, err)
+			}
+			id := page.Sessions[0].ID
+			caps := p.Status(ctx).Capabilities
+			if !caps.SessionDetach || caps.SessionDelete != (mode != "unsupported") {
+				t.Fatal(caps)
+			}
+			err = p.RemoveSession(ctx, id, provider.RemovalOptions{DeleteOriginal: true})
+			if (err == nil) != (mode == "ack") || control.OutcomeUnknown(err) != (mode == "disconnect") {
+				t.Fatal("incorrect deletion result", err)
+			}
+			if mode == "disconnect" {
+				return
+			}
+			page, err = p.Sessions(ctx, "")
+			if err != nil || (len(page.Sessions) == 0) != (mode == "ack") {
+				t.Fatal("directory must change only after confirmation", page, err)
 			}
 		})
 	}

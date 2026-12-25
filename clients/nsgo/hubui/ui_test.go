@@ -25,6 +25,14 @@ func startRenderedApp(t testing.TB, app func(*core.Scope), opts ...nsgotest.Opti
 	return nsgotest.StartApp(t, app, opts...)
 }
 
+// Native targets own their signals on the engine goroutine.
+func previewValue[T any](app *nsgotest.App, read func() T) T {
+	var value T
+	app.Post(func() { value = read() })
+	app.Settle()
+	return value
+}
+
 func requireRenderedTest(t testing.TB) {
 	t.Helper()
 	if testing.Short() {
@@ -204,7 +212,7 @@ func TestLiveStatusAndEditorStability(t *testing.T) {
 	if app.Find("id:chat-input").ID != before || app.Find("id:chat-input").Text != "保留输入" {
 		t.Fatal("stream rebuilt input")
 	}
-	app.Press("role:button 正在读取文件")
+	app.Press("role:button 读取文件…")
 	app.Find("text:fixture.go")
 	app.Screenshot("live-activity")
 	app.Press("id:fixture-complete")

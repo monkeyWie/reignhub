@@ -8,13 +8,14 @@ import (
 	"net"
 	"syscall"
 	"time"
+
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 const (
 	// Setup budgets never apply to established business RPCs.
 	SetupAttemptTimeout  = 30 * time.Second
 	SocketAttemptTimeout = 10 * time.Second
-	ResumeTimeout        = 2 * time.Second
 	ApprovalTimeout      = 2 * time.Minute
 	SetupAttempts        = 3
 )
@@ -50,7 +51,7 @@ func retrySetup[T any](ctx context.Context, budget time.Duration, attempts int, 
 			}
 			return value, err
 		}
-		Note(ctx, fmt.Sprintf("setup-retry:%d", attempt), "retry", "当前连接未能就绪，正在快速重试", fmt.Sprintf("第 %d/%d 次 · %v", attempt+1, attempts, err), "warning")
+		qroute.Note(ctx, fmt.Sprintf("setup-retry:%d", attempt), "retry", "当前连接未能就绪，正在快速重试", fmt.Sprintf("第 %d/%d 次 · %v", attempt+1, attempts, err), "warning")
 		if err = RetryPause(ctx, attempt); err != nil {
 			return value, err
 		}

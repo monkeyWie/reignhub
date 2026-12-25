@@ -2,10 +2,12 @@ package hubui
 
 import (
 	"context"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 	"testing"
 	"time"
+
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 type mobileDemo struct{ *demoAPI }
@@ -150,13 +152,13 @@ func TestBrowserDeviceNames(t *testing.T) {
 		{"Mozilla/5.0 Chrome/142 OPR/123.0", "Opera 123"},
 		{"Mozilla/5.0 (iPhone) FxiOS/145.1 Mobile Safari/604.1", "Firefox 145"},
 		{"Mozilla/5.0 Safari/604.1", "Safari"},
-		{"unknown", "浏览器"},
+		{"unknown", locales.Current().BrowserClientName()},
 	} {
 		if got := browserDeviceName(tc.ua); got != tc.want {
 			t.Errorf("got %q want %q", got, tc.want)
 		}
 	}
-	if got := deviceName(Object{"name": "RAS", "connectionId": "123456"}); got != "设备 123456" {
+	if got := deviceName(Object{"name": "RAS", "connectionId": "123456"}); got != locales.Current().DeviceWithCode("123456") {
 		t.Fatal(got)
 	}
 }

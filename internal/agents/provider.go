@@ -38,7 +38,9 @@ type runtimeAgent interface {
 	Capabilities() provider.Capabilities
 }
 type session struct {
-	Named bool
+	pending           []queuedInput
+	paused, preparing bool
+	Named             bool
 	provider.Transcript
 	NativeID      string `json:"nativeId"`
 	Imported      bool   `json:"imported,omitempty"`
@@ -56,13 +58,17 @@ type session struct {
 	sending       bool
 	removing      bool
 	turn          string
+	turnStarted   time.Time
 	assistant     string
+	acpSettings   *acpSavedSettings
 }
 type sessionRef struct {
-	Named    bool             `json:"named,omitempty"`
-	Session  provider.Session `json:"session"`
-	NativeID string           `json:"nativeId"`
-	Imported bool             `json:"imported,omitempty"`
+	Pending     []queuedInput     `json:"pendingInputs,omitempty"`
+	Named       bool              `json:"named,omitempty"`
+	Session     provider.Session  `json:"session"`
+	NativeID    string            `json:"nativeId"`
+	Imported    bool              `json:"imported,omitempty"`
+	ACPSettings *acpSavedSettings `json:"acpSettings,omitempty"`
 }
 type pendingApproval struct {
 	approval provider.Approval
@@ -82,31 +88,36 @@ type permissionOption struct {
 }
 
 type Provider struct {
-	id              string
-	def             config.Agent
-	dir             string
-	assets          *assets.Store
-	life            context.Context
-	cancel          context.CancelFunc
-	mu              sync.Mutex
-	startMu         sync.Mutex
-	persistMu       sync.Mutex
-	piExtensionMu   sync.Mutex
-	removeMu        sync.Mutex
-	removed         map[string]bool
-	probe           runtimeAgent
-	caps            provider.Capabilities
-	zcodeAuth       zcodeAccountAuth
-	zcodeLogin      *zcodeDesktopAuth
-	loginAttempt    *zcodeLoginAttempt
-	loginState      string
-	discoverMu      sync.Mutex
-	discovered      time.Time
-	enabled, closed bool
-	lastError       string
-	sessions        map[string]*session
-	approvals       map[string]*pendingApproval
-	log             *provider.EventLog
+	zcodeUsageAccount    zcodeUsageAccount
+	usageCache           provider.UsageCache
+	agyLookup            agyLookup
+	agyFullAccessChecked bool
+	agyFullAccessFlag    string
+	usage                provider.Usage
+	id                   string
+	def                  config.Agent
+	dir                  string
+	assets               *assets.Store
+	life                 context.Context
+	cancel               context.CancelFunc
+	mu                   sync.Mutex
+	startMu              sync.Mutex
+	persistMu            sync.Mutex
+	piExtensionMu        sync.Mutex
+	removed              map[string]bool
+	probe                runtimeAgent
+	caps                 provider.Capabilities
+	zcodeAuth            zcodeAccountAuth
+	zcodeLogin           *zcodeDesktopAuth
+	loginAttempt         *zcodeLoginAttempt
+	loginState           string
+	discoverMu           sync.Mutex
+	discovered           time.Time
+	enabled, closed      bool
+	lastError            string
+	sessions             map[string]*session
+	approvals            map[string]*pendingApproval
+	log                  *provider.EventLog
 }
 
 func New(ctx context.Context, id string, def config.Agent, dir string, files *assets.Store) *Provider {
@@ -119,7 +130,7 @@ func (p *Provider) Status(context.Context) provider.Status {
 	needsAuthorization := path != "" && p.zcodeLogin != nil && !p.zcodeLogin.authorized()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := provider.Status{ID: p.id, Name: p.def.Name, State: "unavailable", Installed: path != "", InstallPath: path, Capabilities: p.caps, LastError: p.lastError, Detail: "未安装"}
+	s := provider.Status{UsageRevision: p.usageCache.Revision(), ID: p.id, Name: p.def.Name, State: "unavailable", Installed: path != "", InstallPath: path, Capabilities: p.caps, LastError: p.lastError, Detail: "未安装"}
 	s.NeedsAuthorization = needsAuthorization
 	if path != "" && p.zcodeLogin != nil {
 		s.AuthorizationState = p.loginState
@@ -186,7 +197,7 @@ func (p *Provider) Start(ctx context.Context) error {
 	p.probe = rt
 	p.caps = rt.Capabilities()
 	p.caps.ProjectManage, p.caps.ProjectList, p.caps.ProjectCreate = true, true, true
-	p.caps.SessionRemoval = "detach"
+	p.caps.SessionDetach = true
 	p.caps.SessionRename = true
 	p.enabled = true
 	p.lastError = ""
@@ -213,14 +224,22 @@ func (p *Provider) Close() error {
 			runtimes = append(runtimes, s.runtime)
 			s.runtime = nil
 		}
+		shutdownStatus := "interrupted"
+		if p.def.Protocol == "acp" {
+			shutdownStatus = "failed"
+		}
 		s.sending = false
+		s.turn = ""
 		if s.Session.ActiveTurnID != "" {
-			s.Session.Status = "interrupted"
+			s.Session.Status = shutdownStatus
 			s.Session.ActiveTurnID = ""
 		}
 		for i := range s.Turns {
 			if s.Turns[i].Status == "inProgress" {
-				s.Turns[i].Status = "interrupted"
+				s.Turns[i].Status = shutdownStatus
+				if p.def.Protocol == "acp" {
+					s.Turns[i].FailureCode = "hostRestarted"
+				}
 				s.mark(i, -1)
 			}
 		}
@@ -264,7 +283,8 @@ func (p *Provider) Sessions(ctx context.Context, cursor string) (provider.Sessio
 	p.mu.Lock()
 	rows := []provider.Session{}
 	for _, s := range p.sessions {
-		if p.removed[s.Session.ID] || s.nativeMissing || s.removing || s.opening && !s.persisted {
+		// A pending removal can still fail. Only report absence after it commits.
+		if p.removed[s.Session.ID] || s.nativeMissing || s.opening && !s.persisted {
 			continue
 		}
 		rows = append(rows, s.Session)
@@ -347,15 +367,54 @@ func (p *Provider) Transcript(ctx context.Context, id, cursor string) (provider.
 	if err == nil {
 		err = json.Unmarshal(raw, &t)
 	}
+	if err != nil {
+		return provider.Transcript{}, err
+	}
+	if p.standardAgyCLI() {
+		turns := t.Turns
+		if q.Before != nil && page.End.Turn == q.Before.Turn && len(turns) > 0 {
+			turns = turns[:len(turns)-1]
+		}
+		agyQuotaHistory(turns)
+		if cursor == "" && len(turns) > 0 && turns[len(turns)-1].QuotaGroup != "" && t.Session.Status == "completed" {
+			t.Session.Status = "failed"
+		}
+	}
+	p.mu.Lock()
+	if p.caps.QueueInput {
+		t.Queue = s0.inputQueue()
+	}
+	p.mu.Unlock()
+	// Export only the visible replies, outside the session lock. The persisted
+	// Agent history remains the source of the message, not the exported copy.
+	for i := range t.Turns {
+		turn := &t.Turns[i]
+		for j := range turn.Items {
+			if item := &turn.Items[j]; item.Role == "assistant" {
+				p.assets.ExportMessageLinks(ctx, assets.Scope(p.id, id), t.Session.CWD, turn.ID, item, nil)
+			}
+		}
+	}
 	if c := page.Before; c != nil {
 		t.NextCursor = fmt.Sprintf("%d/%d", c.Turn, c.Item)
 		if c.Item > 0 && len(t.Turns) > 0 {
 			t.PartialTurn = t.Turns[0].ID
 		}
 	}
-	return t, err
+	return t, nil
 }
 func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provider.Session, error) {
+	return p.create(ctx, o, nil)
+}
+
+func (p *Provider) CreateWorkspace(ctx context.Context, roots []string) (provider.Session, error) {
+	if len(roots) == 0 {
+		return provider.Session{}, provider.ErrUnavailable
+	}
+	return p.create(ctx, provider.CreateOptions{CWD: roots[0]}, &provider.Project{Root: roots[0], Roots: roots})
+}
+
+func (p *Provider) create(ctx context.Context, o provider.CreateOptions, project *provider.Project) (provider.Session, error) {
 	if err := p.ready(); err != nil {
 		return provider.Session{}, err
 	}
@@ -363,7 +422,6 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	if err != nil || strings.TrimSpace(o.CWD) == "" {
 		return provider.Session{}, errors.New("请选择工作目录")
 	}
-	var project *provider.Project
 	if o.ProjectID != "" {
 		saved, err := p.ReadProject(ctx, o.ProjectID)
 		if err != nil {
@@ -376,7 +434,7 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	}
 	id := device.Random()[:24]
 	now := time.Now().UnixMilli()
-	s := &session{Transcript: provider.Transcript{Session: provider.Session{ID: id, ProviderID: p.id, Project: project, ProjectAssigned: project != nil, Title: "新会话", CWD: cwd, Model: o.Model, SourceKind: "custom", CreatedAt: now, UpdatedAt: now}, Turns: []provider.Turn{}}, opening: true}
+	s := &session{Transcript: provider.Transcript{Session: provider.Session{ID: id, ProviderID: p.id, Project: project, ProjectAssigned: o.ProjectID != "", Title: "新会话", CWD: cwd, Model: o.Model, SourceKind: "custom", CreatedAt: now, UpdatedAt: now}, Turns: []provider.Turn{}}, opening: true}
 	p.mu.Lock()
 	p.sessions[id] = s
 	p.mu.Unlock()
@@ -384,7 +442,7 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	native := ""
 	if err == nil {
 		native, err = rt.Open(ctx, cwd, "")
-		if err == nil && o.Model != "" && (p.def.Protocol == "zcode" || p.def.Protocol == "pi") {
+		if err == nil && o.Model != "" && (p.def.Protocol == "zcode" || p.def.Protocol == "pi" || p.standardAgyCLI()) {
 			err = rt.configure(ctx, provider.ComposerChange{Control: "model", Value: o.Model})
 		}
 	}
@@ -393,6 +451,9 @@ func (p *Provider) Create(ctx context.Context, o provider.CreateOptions) (provid
 	if err == nil {
 		s.runtime = rt
 		s.NativeID = native
+		if p.def.Protocol == "acp" && o.Model != "" {
+			s.acpSettings = &acpSavedSettings{Model: o.Model}
+		}
 	} else {
 		delete(p.sessions, id)
 	}
@@ -456,19 +517,38 @@ func (p *Provider) sessionRuntime(ctx context.Context, id string, write bool) (r
 	stale := s.runtime
 	s.runtime = nil
 	cwd, native := s.Session.CWD, s.NativeID
+	savedACP := cloneACPSettings(s.acpSettings)
 	p.mu.Unlock()
 	if stale != nil {
 		_ = stale.Close()
+	}
+	if p.def.Protocol == "acp" {
+		_ = p.persist(id)
 	}
 	var rt runtimeAgent
 	var err error
 	if externalPi && !write {
 		rt, err = newPi(ctx, p, id, true)
+	} else if p.def.Protocol == "acp" {
+		wantFull := savedACP != nil && savedACP.FullAccess && p.fullAccessFlag(ctx) != ""
+		var acpRT *acpRuntime
+		acpRT, err = newACPWithOptions(ctx, p, id, wantFull)
+		if err == nil {
+			if wantFull && savedACP != nil && savedACP.BasePermission != nil {
+				acpRT.basePermission = cloneControl(savedACP.BasePermission)
+			}
+			rt = acpRT
+		}
 	} else {
 		rt, err = p.newRuntime(ctx, id)
 	}
 	if err == nil {
 		_, err = rt.Open(ctx, cwd, native)
+	}
+	if err == nil {
+		if acpRT, ok := rt.(*acpRuntime); ok && savedACP != nil {
+			err = acpRT.restoreSettings(ctx, savedACP, write)
+		}
 	}
 	p.mu.Lock()
 	s.opening = false
@@ -491,6 +571,28 @@ func (p *Provider) SendWithModel(ctx context.Context, id, text, model string) er
 	return p.SendAttachments(ctx, id, text, model, nil)
 }
 func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, ids []string) error {
+	return p.sendAttachments(ctx, id, text, model, ids, "")
+}
+
+func (p *Provider) inputFiles(id string, ids []string) ([]provider.Attachment, []string, error) {
+	attachments := []provider.Attachment{}
+	paths := []string{}
+	for _, aid := range ids {
+		if p.assets == nil {
+			return nil, nil, errors.New("附件存储不可用")
+		}
+		a, path, err := p.assets.Input(assets.Scope(p.id, id), aid)
+		if err != nil {
+			return nil, nil, err
+		}
+		attachments = append(attachments, a)
+		paths = append(paths, path)
+	}
+
+	return attachments, paths, nil
+}
+
+func (p *Provider) sendAttachments(ctx context.Context, id, text, model string, ids []string, queuedID string) error {
 	access, err := p.SessionWriteAccess(ctx, id)
 	if err != nil {
 		return err
@@ -502,9 +604,6 @@ func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, 
 		return provider.ErrUnavailable
 	}
 	if p.def.Protocol == "zcode" {
-		if len(ids) > 0 {
-			return errors.New("ZCode 暂时仅支持发送文本")
-		}
 		if err := p.refreshZCodeHistory(ctx, id); err != nil {
 			return err
 		}
@@ -513,18 +612,9 @@ func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, 
 	if err != nil {
 		return err
 	}
-	attachments := []provider.Attachment{}
-	paths := []string{}
-	for _, aid := range ids {
-		if p.assets == nil {
-			return errors.New("附件存储不可用")
-		}
-		a, path, err := p.assets.Input(assets.Scope(p.id, id), aid)
-		if err != nil {
-			return err
-		}
-		attachments = append(attachments, a)
-		paths = append(paths, path)
+	attachments, paths, err := p.inputFiles(id, ids)
+	if err != nil {
+		return err
 	}
 	p.mu.Lock()
 	s := p.sessions[id]
@@ -540,23 +630,52 @@ func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, 
 		p.mu.Unlock()
 		return errors.New("Agent 正在回复，请等待完成或停止生成")
 	}
+	if p.closed || ctx.Err() != nil || s.runtime != rt {
+		p.mu.Unlock()
+		return provider.ErrUnavailable
+	}
+	if queuedID != "" {
+		if !s.preparing || len(s.pending) == 0 || s.pending[0].ID != queuedID {
+			p.mu.Unlock()
+			return provider.ErrTurnChanged
+		}
+		// Remove the input in the same history patch that starts its turn.
+		s.pending, s.preparing = s.pending[1:], false
+		p.publishQueue(s)
+	} else if len(s.pending) > 0 {
+		p.mu.Unlock()
+		return errors.New("请先处理待发送消息")
+	}
 	if model == "" && (p.def.Protocol != "zcode" || s.NativeID == "") {
 		model = s.Session.Model
 	}
+	now := time.Now()
+	nowMS := now.UnixMilli()
 	turnID := device.Random()[:16]
 	s.turn = turnID
+	s.turnStarted = now
 	s.assistant = ""
 	s.sending = true
 	s.Session.ActiveTurnID = turnID
 	s.Session.Status = "inProgress"
-	s.Session.UpdatedAt = time.Now().UnixMilli()
-	s.Session.RecencyAt = s.Session.UpdatedAt
+	s.Session.UpdatedAt = nowMS
+	s.Session.RecencyAt = nowMS
 	s.Session.Model = model
+	if p.def.Protocol == "acp" && model != "" {
+		if s.acpSettings == nil {
+			s.acpSettings = &acpSavedSettings{}
+		}
+		if s.acpSettings.Model != "" && s.acpSettings.Model != model {
+			s.acpSettings.Effort = ""
+			s.acpSettings.EffortLevel = ""
+		}
+		s.acpSettings.Model = model
+	}
 	if !s.Named && s.Session.Title == "新会话" {
-		r := []rune(strings.TrimSpace(text))
+		r := []rune(strings.TrimSpace(provider.SelectedSpans(ctx).PlainText(text)))
 		s.Session.Title = string(r[:min(len(r), 60)])
 	}
-	user := provider.Item{ID: device.Random()[:16], Role: "user", Type: "userMessage", Text: text, Attachments: attachments, TimestampMS: ptr(s.Session.RecencyAt)}
+	user := provider.Item{ID: device.Random()[:16], Role: "user", Type: "userMessage", Text: text, PromptSpans: provider.SelectedSpans(ctx), Attachments: attachments, TimestampMS: ptr(s.Session.RecencyAt)}
 	s.Turns = append(s.Turns, provider.Turn{ID: turnID, Status: "inProgress", RecencyAt: s.Session.RecencyAt, Items: []provider.Item{user}})
 	s.mark(len(s.Turns)-1, 0)
 	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turnID, Kind: "turn", Status: "inProgress", RecencyAt: s.Session.RecencyAt})
@@ -574,21 +693,36 @@ func (p *Provider) SendAttachments(ctx context.Context, id, text, model string, 
 
 type turnFailure struct{ code, message string }
 
-func (e *turnFailure) Error() string { return e.message }
+func (e *turnFailure) Error() string        { return e.message }
+func (e *turnFailure) ResponseCode() string { return e.code }
 
 func (p *Provider) finish(id, turn string, err error) {
 	p.mu.Lock()
 	s := p.sessions[id]
-	if s == nil || s.turn != turn {
+	if s == nil || !s.sending || s.turn != turn || p.closed {
 		p.mu.Unlock()
 		return
+	}
+	var quotaGroup string
+	if p.standardAgyCLI() && err == nil && len(s.Turns) > 0 {
+		t := &s.Turns[len(s.Turns)-1]
+		if quotaGroup = agyQuotaTail(t); quotaGroup != "" {
+			err = &turnFailure{provider.UsageLimitExceeded, provider.FailureMessage(provider.UsageLimitExceeded)}
+			j := len(t.Items) - 1
+			s.mark(len(s.Turns)-1, j)
+			// A terminal item replaces the warning already streamed as text.
+			item := t.Items[j]
+			p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turn, ItemID: item.ID, Kind: "item", Item: &item})
+		}
 	}
 	status := "completed"
 	failureCode := ""
 	if err != nil {
 		status = "failed"
 		var cause *turnFailure
-		if errors.Is(err, context.Canceled) {
+		if p.def.Protocol == "acp" && p.life.Err() != nil {
+			failureCode = "hostRestarted"
+		} else if errors.Is(err, context.Canceled) {
 			status = "interrupted"
 		} else if errors.As(err, &cause) {
 			failureCode = cause.code
@@ -603,24 +737,56 @@ func (p *Provider) finish(id, turn string, err error) {
 	}
 	s.sending = false
 	s.Session.Status = status
+	if p.standardAgyCLI() && failureCode == provider.UsageLimitExceeded {
+		if quotaGroup == "" {
+			quotaGroup = provider.AntigravityQuotaGroup(s.Session.Model)
+		}
+		p.usageCache.Changed(nil)
+	} else if status == "completed" && (p.standardAgyCLI() || p.zcodeLogin != nil) {
+		p.usageCache.Changed(nil)
+	}
 	s.Session.ActiveTurnID = ""
-	s.Session.UpdatedAt = time.Now().UnixMilli()
+	finished := time.Now()
+	finishedMS := finished.UnixMilli()
+	var durationMS *int64
+	if !s.turnStarted.IsZero() {
+		d := max(int64(0), finished.Sub(s.turnStarted).Milliseconds())
+		durationMS = &d
+		s.turnStarted = time.Time{}
+	}
+	s.Session.UpdatedAt = finishedMS
 	if status == "completed" {
-		s.Session.RecencyAt = max(s.Session.RecencyAt, s.Session.UpdatedAt)
+		s.Session.RecencyAt = max(s.Session.RecencyAt, finishedMS)
 	}
 	if len(s.Turns) > 0 {
 		s.mark(len(s.Turns)-1, -1)
-		s.Turns[len(s.Turns)-1].Status = status
-		s.Turns[len(s.Turns)-1].FailureCode = failureCode
-		s.Turns[len(s.Turns)-1].RecencyAt = s.Session.RecencyAt
+		t := &s.Turns[len(s.Turns)-1]
+		t.Status = status
+		t.FailureCode = failureCode
+		t.QuotaGroup = quotaGroup
+		t.RecencyAt = s.Session.RecencyAt
+		t.DurationMS = durationMS
+		if p.def.Protocol == "acp" && status == "completed" {
+			for j := len(t.Items) - 1; j >= 0; j-- {
+				item := &t.Items[j]
+				if item.Role == "assistant" && item.Type == "agentMessage" {
+					item.TimestampMS = ptr(finishedMS)
+					s.mark(len(s.Turns)-1, j)
+					snapshot := *item
+					p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turn, ItemID: item.ID, Kind: "item", Item: &snapshot})
+					break
+				}
+			}
+		}
 		if err != nil && status == "failed" {
 			item := provider.Item{ID: device.Random()[:16], Role: "system", Type: "error", Text: err.Error()}
-			s.Turns[len(s.Turns)-1].Items = append(s.Turns[len(s.Turns)-1].Items, item)
-			s.mark(len(s.Turns)-1, len(s.Turns[len(s.Turns)-1].Items)-1)
+			t.Items = append(t.Items, item)
+			s.mark(len(s.Turns)-1, len(t.Items)-1)
 			p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turn, ItemID: item.ID, Kind: "item", Item: &item})
 		}
 	}
-	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turn, Kind: "turn", Status: status, FailureCode: failureCode, RecencyAt: s.Session.RecencyAt})
+	queueInput := p.caps.QueueInput
+	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: turn, Kind: "turn", Status: status, FailureCode: failureCode, QuotaGroup: quotaGroup, DurationMS: durationMS, RecencyAt: s.Session.RecencyAt})
 	p.mu.Unlock()
 	if completedRuntime != nil {
 		_ = completedRuntime.Close()
@@ -629,10 +795,14 @@ func (p *Provider) finish(id, turn string, err error) {
 		p.mu.Lock()
 		p.lastError = e.Error()
 		p.mu.Unlock()
+		err = e
+	}
+	if queueInput {
+		p.advanceQueue(id, turn, err == nil)
 	}
 }
 func (p *Provider) text(id, text string) {
-	p.appendText(id, text, 0, false)
+	p.appendText(id, text, time.Now().UnixMilli(), false)
 }
 
 func (p *Provider) appendText(id, text string, timestamp int64, newMessage bool) string {
@@ -717,7 +887,54 @@ func upsertTool(t *provider.Turn, item provider.Item) int {
 	return len(t.Items) - 1
 }
 
+func (p *Provider) offloadDiffs(sessionID string, files []codediff.File) []codediff.File {
+	if len(files) == 0 {
+		return files
+	}
+	return p.assets.OffloadDiffs(assets.Scope(p.id, sessionID), files)
+}
+
+func (p *Provider) offloadTurns(sessionID string, turns []provider.Turn) {
+	for i := range turns {
+		for j := range turns[i].Items {
+			if len(turns[i].Items[j].FileChanges) > 0 {
+				turns[i].Items[j].FileChanges = p.offloadDiffs(sessionID, turns[i].Items[j].FileChanges)
+			}
+		}
+	}
+}
+
+func (p *Provider) updateTurnDiff(id string, files []codediff.File) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[id]
+	if s == nil || !s.sending || len(s.Turns) == 0 {
+		return
+	}
+	t := &s.Turns[len(s.Turns)-1]
+	item := provider.Item{ID: "reignhub:turn-diff:" + t.ID, Role: "system", Type: "turnDiff", Status: "completed", FileChanges: files}
+	idx := -1
+	for i := range t.Items {
+		if t.Items[i].ID == item.ID {
+			t.Items[i] = item
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Items = append(t.Items, item)
+		idx = len(t.Items) - 1
+	}
+	s.mark(len(s.Turns)-1, idx)
+	p.scheduleCommit(id, s)
+	snapshot := t.Items[idx]
+	p.log.Publish(provider.StreamEvent{SessionID: id, TurnID: s.turn, ItemID: item.ID, Kind: "item", Item: &snapshot})
+}
+
 func (p *Provider) updateTool(id string, item provider.Item) {
+	if len(item.FileChanges) > 0 {
+		item.FileChanges = p.offloadDiffs(id, item.FileChanges)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := p.sessions[id]
@@ -763,7 +980,7 @@ func (p *Provider) Steer(ctx context.Context, id, turn, text string) error {
 	p.mu.Lock()
 	s = p.sessions[id]
 	if s != nil && s.sending && s.turn == expected {
-		item := provider.Item{ID: device.Random()[:16], Role: "user", Type: "userMessage", Text: text, TimestampMS: ptr(time.Now().UnixMilli())}
+		item := provider.Item{ID: device.Random()[:16], Role: "user", Type: "userMessage", Text: text, PromptSpans: provider.SelectedSpans(ctx), TimestampMS: ptr(time.Now().UnixMilli())}
 		s.Turns[len(s.Turns)-1].Items = append(s.Turns[len(s.Turns)-1].Items, item)
 		s.mark(len(s.Turns)-1, len(s.Turns[len(s.Turns)-1].Items)-1)
 		s.Session.RecencyAt = max(s.Session.RecencyAt, *item.TimestampMS)
@@ -786,6 +1003,9 @@ func (p *Provider) Models(ctx context.Context) ([]provider.Model, error) {
 	p.mu.Unlock()
 	if rt == nil {
 		return []provider.Model{}, nil
+	}
+	if p.standardAgyCLI() {
+		return p.agyModels(ctx, "")
 	}
 	return rt.Models(), nil
 }
@@ -853,6 +1073,7 @@ type nativeSession struct {
 }
 
 func (p *Provider) replaceHistory(id string, turns []provider.Turn) {
+	p.offloadTurns(id, turns)
 	p.mu.Lock()
 	if s := p.sessions[id]; s != nil && !s.sending {
 		s.Turns = turns
@@ -866,6 +1087,16 @@ func (p *Provider) replaceHistory(id string, turns []provider.Turn) {
 			}
 		}
 		s.Session.RecencyAt = max(s.Session.RecencyAt, provider.ConversationRecency(turns))
+		if len(turns) > 0 {
+			switch last := turns[len(turns)-1].Status; last {
+			case "failed", "interrupted":
+				s.Session.Status = last
+			case "completed":
+				if (s.Session.Status == "failed" || s.Session.Status == "interrupted") && lastAssistantIndex(turns[len(turns)-1].Items) >= 0 {
+					s.Session.Status = "completed"
+				}
+			}
+		}
 		s.Imported = false
 	}
 	p.mu.Unlock()

@@ -16,7 +16,6 @@ The host connects to its private socket under the Hub data directory using the o
 
 The local Agent settings can explicitly restart the private executor after a Codex update. A confirmed restart stops the verified private listener (or closes the owned stdio process), reconnects with the installed CLI and refreshes the active local model picker. Normal host shutdown detaches from the persistent listener. The restart action is advertised only for a connected backend whose platform supports stopping that executor.
 
-
 ## Runtime paths
 
 - New threads inherit the controlled host's local desktop permission selection at creation. The host reads the active account's persisted selection from the desktop state store and supplies it to `thread/start`. With server defaults or custom configured permissions, Codex resolves the workspace configuration. Subsequent sends use the thread's effective policy. For unloaded threads without a live permission snapshot, the selected thread's read-only state index can identify full access or restricted access with on-request approval. Restricted policies without reviewer metadata have no preselected preset. On writable Codex sessions, permission changes are available during an active turn with the same confirmation for full access. An IPC follower prefers the current owner's permission snapshot over older thread settings.
@@ -41,8 +40,12 @@ live deltas, unchanged updates and source immutability. Run `go test ./internal/
 
 Project metadata in [projects.go](projects.go) retains every configured root from
 `project/list` or the desktop assignment fallback in `Project.Roots`, including
-directories without a current session. `Project.Root` remains the primary root
-for ordinary single-root grouping and creation defaults. Native membership comes from the thread or a desktop assignment. Creating within a native project reads its current roots and passes both `projectId` and `runtimeWorkspaceRoots` to `thread/start`. Git display metadata is supplied by
+directories without a current session. Omit the cursor on the first page of
+`project/list` and pass only the continuation returned by Codex. A complete
+listing replaces the index. Confirmed project reads and saves also populate it
+so a failed refresh preserves the name and ordered roots of a new session.
+`Project.Root` remains the primary root
+for ordinary single-root grouping and creation defaults. Native membership comes from the thread or a desktop assignment. Creating within a native project reads its current roots and passes both `projectId` and `runtimeWorkspaceRoots` to `thread/start`. Check the returned project ID and ordered roots before binding the draft. Windows can return uppercase drive letters even when `project/read` preserves lowercase drive letters. Keep directory-name case and root order significant. Git display metadata is supplied by
 the common host workspace resolver from the actual execution checkout; it does
 not use a possibly historical Codex creation-time branch. See the
 [Provider contract](../../docs/platform/agent-providers.md#project-identity-across-agents).
@@ -128,6 +131,13 @@ including text references accompanying files; existing rich elements survive.
 Missing arrays can crash the App conversation page even after a message has
 persisted. Server acceptance does not imply successful App rendering.
 
+Selected composer targets use native `text_elements` with the expanded
+UTF-8 byte range and original label as the placeholder. Apply them only
+to the initial text input. Check each annotated range against the canonical
+expansion when reading user and steering items. Never infer a selection
+from a pasted command. Separate upload text, skills and the execution
+prompt remain unchanged.
+
 Steer routing checks the current owner's latest turn before dispatch: an ended
 turn uses a new-turn request. A race rejection is returned without automatically
 replaying the write. Only verified pre-submission rejections count as definite
@@ -155,6 +165,13 @@ threads through existing read-only IPC and projects activity into the shared
 Session summary. No `resume`, conversation-item hydration, writer takeover or App
 restart is used. IPC snapshots remain host-local; directory clients receive
 metadata, not unselected conversation content.
+
+For scheduled sends, a terminal latest turn and an empty, known queue can
+allow recovery from `notLoaded` or `systemError`. Pending approvals and lock
+probe failures block dispatch. An unloaded thread needs an unheld writer
+lock. A locked `systemError` thread needs either the private backend's
+ownership or a live IPC owner confirming the same terminal turn without
+pending requests. The normal write route still resolves ownership at send time.
 
 Directory enrichment has four concurrent reads and a two-second page budget,
 sharing the existing 128-follower cap. Unknown ownership, disconnect or failed
@@ -229,6 +246,8 @@ for sidebar ordering. `recency_test.go` verifies streaming, steering, completion
 metadata edits, caching and failed-read recovery with isolated fixtures.
 
 Unknown state or patch structures can break watch independently of history. Schema version alone does not identify App versus IDE creation. Read verified v11/v13 state and apply Immer array-path patches transactionally against revisions; reject unknown structures. Initial history and watch run independently, with read-only history fallback and canonical/live merging. The adapter currently publishes v11 owner state; reading v13 is not complete v13 owner support.
+
+For live events and history, map Codex safety blocks to the fixed `safetyPolicyBlocked` cause. Never forward the raw error or infer that the user prompt itself caused the block.
 
 Sources and regressions: [state handling](ipc_state.go), [schema](ipc_schema.go), [schema tests](ipc_schema_test.go), [ownership tests](ipc_test.go) and [controller history failure tests](../../clients/nsgo/hubui/session_failure_test.go). Use isolated fixtures; real App behavior and unsupported upstream operations require separate verification.
 
@@ -396,8 +415,13 @@ corrupt/unreadable storage remains unknown. The controller caps a stale union at
 200 entries rather than accumulating unbounded messages during a prolonged failure.
 
 Export only text, IDs, normalized state and attachment names/kinds. Composer
-paths, credentials and execution context stay host-local. The UI currently offers
-queue preview, not queue mutation. Tests in [queue_test.go](queue_test.go) use
+paths, credentials and execution context stay host-local. During a live turn ReignHub appends through `thread/queue/add` with a fresh
+client message ID and the same input construction as direct sends. Validate
+the turn against the IPC owner when following and against the private runtime
+otherwise. Codex drains its durable queue. Remove by server submission ID and
+allow explicit `thread/queue/start` only for a verified idle private writer
+and the current head. Desktop staging entries remain read-only. Never replay
+a write after an ambiguous acknowledgement. Tests in [queue_test.go](queue_test.go) use
 temporary JSON/SQLite and isolated IPC, covering bootstrap, changes, consumption,
 owner isolation, malformed state, cancellation, recovery and fragment assembly.
 VS Code fixtures also cover first-open persisted queues, missing/corrupt/oversized
@@ -413,38 +437,44 @@ layouts. These fixtures do not operate real conversations or prove every Codex
 App/CLI/VS Code queue implementation. The shared encrypted endpoint fields need
 no changes in Go relay, Worker room or public service TS types.
 
+## Integration activity
+
+[Tool projection](activity.go) recognizes Codex's `cua_repl.js` and
+surface-tagged `node_repl.js` calls. Keep only a bounded, whitespace-normalized
+`arguments.title` and a recognized application name from
+`result._meta["codex/toolSurface"]`. Browser activity uses the reported browser
+family or history provider. Computer use can identify a browser or ReignHub by
+application ID. Unidentified computer interactions use Computer Use. Pending
+calls can acquire a name on completion. Keep step
+order and status, including failed calls. Never infer the application from the
+script or transmit the script, result, browsing history, or raw app ID.
+
 ## File links
 
-The scoped attachment store exports Markdown file references from the session
-workspace and Hub attachment directory. For an assistant link to an artifact in
-another Git checkout, the same turn must already contain a successful execution
-whose owner-reported working directory contains the file and whose output
-identifies its full path, or a completed Codex file change for the linked file
-before the reply. Adds and updates identify the resulting file, moves identify
-the destination, and deletes withdraw the earlier edit. Historical pages use the
-same evidence even when the edit is on a different page. This evidence stays on the host, including when the UI
-pages the tool row separately. Files are opened within the validated directory. Markdown documents with source lines or line anchors carry an inline attachment for preview. Other line references stay in the message text. Preserve each exported link’s original destination as `Attachment.Source`.
-The controller previews Markdown links directly and opens exported remote image links in the gallery. For other file links it reveals local files through NSGo's file-manager API and downloads remote files through their exported attachment IDs. It never turns a remote path
-into an arbitrary filesystem read or opens it on the controller. This changes no
-Go/Worker service endpoints or encrypted relay behavior. Isolated attachment and
-controller link tests cover path decoding, location suffixes, remote routing,
-missing files and actual downloaded bytes.
+A local Markdown link or image in an Agent reply identifies the file for
+that conversation. The host can export regular files anywhere it can read,
+including Downloads, without a preceding tool call, Git checkout or edit.
+Ordinary links in user messages stay in the body, including links in quoted
+conversation history. A remote click resolves the exact Markdown destination
+against the stored message, limited to the workspace or session inputs.
+Inline images retain preview metadata. Only native images, explicit Desktop
+file mentions and verified files in ReignHub's upload list appear as user
+attachments. Streamed text and historical pages omit native skill and mention
+context from the displayed request.
+Commands, code samples and bare paths do not grant file access. Only a
+link in the stored message or its previously exported attachment can
+satisfy a controller lookup. Preserve the exact destination in
+`Attachment.Source`. Resolve relative paths against the session working
+directory and `~/` against the host user's home.
 
-Assistant messages can reference interactive HTML with a standalone Codex `visualize` marker. Export the artifact through the existing session-scoped attachment service from the working directory or the dated visualization directory owned by the same native thread. Preserve quoted examples as text. Assistant Markdown image references can also export raster images from this thread’s dated visualization directory, including nested illustration folders. Preserve the original Markdown destination so the controller can display the image at its position in the reply and open it in the gallery.
+The attachment store binds ordinary downloads to the indexed bytes. It
+snapshots validated external raster images so gallery previews survive
+temporary-file cleanup. A Markdown document with a line reference remains
+previewable. Source locations in other formats stay in the message text.
+The same rules apply to historical pages and cached messages without
+attachment metadata.
 
-The host also recognizes `~/Pictures/ReignHub/` as a picture output directory.
-An image or image link in a Codex assistant message can reference a nested raster file
-there even when the session runs in another workspace. The host opens the file
-within that directory and validates its image header before publishing a
-session-scoped attachment. This applies when reading existing messages as well
-as new replies. The output directory and its parents must resolve under their
-original names within the host user's home.
-
-An assistant reply can also include a temporary screenshot that Codex opened
-with a native `imageView` earlier in the same turn. Match the full path and
-snapshot the raster image in the session attachment store on the first history
-read that finds it. Subsequent reads can serve the original and its thumbnail
-after the OS cleans up the temporary directory. A Markdown link alone gives
-no access to temporary files.
-
-For pictures in `$CODEX_HOME/artifacts/`, an assistant link must match the full path in a preceding successful command’s output or a native image view in the same turn. Archive the validated raster for the session, including when reading a historical page that contains only the reply. An ordinary link retains its text and exposes a gallery thumbnail. Markdown image syntax displays the picture inline.
+Standalone Codex visualization markers retain their own sandbox. Only use
+the session workspace or the dated visualization directory owned by this
+thread. Preserve quoted examples as text. Keep links into another thread's
+visualization directory private.

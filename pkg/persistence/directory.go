@@ -24,7 +24,7 @@ type DirectoryDAO interface {
 // Cache only a confirmed creation in the same Provider scope. A local cache
 // failure cannot turn an accepted remote write into a retryable command.
 func CacheCreatedSession(ctx context.Context, dao DirectoryDAO, k DirectoryKey, method string, result any) {
-	if method != "create" && method != "session.fork" {
+	if method != "create" && method != "session.createMatched" && method != "session.fork" {
 		return
 	}
 	row, _ := result.(Object)

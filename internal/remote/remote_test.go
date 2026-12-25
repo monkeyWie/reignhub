@@ -14,7 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/qent/packet/secure"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
@@ -95,7 +96,7 @@ func TestRelayAndP2P(t *testing.T) {
 					fixture.RelayAllowed = func(string, string, string) bool { return false }
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if tc.relayUnavailable && r.URL.Path == "/p2p/v3/relay" {
+					if tc.relayUnavailable && r.URL.Path == "/p2p/v1/relay" {
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(503)
 						_, _ = w.Write([]byte(`{"code":"SERVICE_UNAVAILABLE","message":"中继暂不可用"}`))
@@ -123,8 +124,8 @@ func TestRelayAndP2P(t *testing.T) {
 			go func() { hostDone <- serveHostObserved(ctx, p, hostOpts, dispatcher, monitor) }()
 			waitFor(t, func() bool { return monitor.Snapshot().State == "connected" })
 			var traceMu sync.Mutex
-			trace := []connectivity.Progress{}
-			opts.Progress = func(p connectivity.Progress) { traceMu.Lock(); trace = append(trace, p); traceMu.Unlock() }
+			trace := []qroute.Progress{}
+			opts.Progress = func(p qroute.Progress) { traceMu.Lock(); trace = append(trace, p); traceMu.Unlock() }
 			// The host is ready. One attempt with room for instrumented ICE/TCP
 			// checks avoids leaving cancelled direct peers awaiting cleanup while
 			// the next attempt asserts there is exactly one authenticated peer.
@@ -290,32 +291,32 @@ func TestRelayAndP2P(t *testing.T) {
 }
 func TestPairingAndAuthenticatedEncryption(t *testing.T) {
 	key := strings.Repeat("ab", 32)
-	sender, _ := newCryptor(key)
-	receiver, _ := newCryptor(key)
-	packet, err := sender.seal("peer/c2h/data", []byte("private conversation"))
+	sender, _ := secure.Session(key, "test", "client", "host", false)
+	receiver, _ := secure.Session(key, "test", "client", "host", false)
+	packet, err := sender.Seal("peer/c2h/data", []byte("private conversation"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(packet), "private conversation") {
 		t.Fatal("plaintext leaked")
 	}
-	if _, err = receiver.open("different-peer/c2h/data", packet); err == nil {
+	if _, err = receiver.Open("different-peer/c2h/data", packet); err == nil {
 		t.Fatal("AAD not bound")
 	}
 	corrupt := append([]byte(nil), packet...)
 	corrupt[len(corrupt)-1] ^= 1
-	if _, err = receiver.open("peer/c2h/data", corrupt); err == nil {
+	if _, err = receiver.Open("peer/c2h/data", corrupt); err == nil {
 		t.Fatal("tampering accepted")
 	}
-	plain, err := receiver.open("peer/c2h/data", packet)
+	plain, err := receiver.Open("peer/c2h/data", packet)
 	if err != nil || string(plain) != "private conversation" {
 		t.Fatal(err)
 	}
-	if _, err = receiver.open("peer/c2h/data", packet); err == nil {
+	if _, err = receiver.Open("peer/c2h/data", packet); err == nil {
 		t.Fatal("replay accepted")
 	}
-	other, _ := newCryptor(strings.Repeat("cd", 32))
-	if _, err = other.open("peer/c2h/data", packet); err == nil {
+	other, _ := secure.Session(strings.Repeat("cd", 32), "test", "client", "host", false)
+	if _, err = other.Open("peer/c2h/data", packet); err == nil {
 		t.Fatal("wrong key accepted")
 	}
 	p := Pairing{Relay: "wss://example.com", Host: relay.ID(), Key: key, RelayToken: "token"}
@@ -346,22 +347,20 @@ func TestFreshHandshakeSeparatesReusedRelayIDs(t *testing.T) {
 	sender, _ := sessionCryptor(key, "reused-relay-id", first, false)
 	receiver, _ := sessionCryptor(key, "reused-relay-id", first, true)
 	newConnection, _ := sessionCryptor(key, "reused-relay-id", second, true)
-	packet, err := sender.seal("peer/c2h/chunk", []byte("send instruction"))
+	packet, err := sender.Seal("peer/c2h/chunk", []byte("send instruction"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = receiver.open("peer/c2h/chunk", packet); err != nil {
+	if _, err = receiver.Open("peer/c2h/chunk", packet); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = newConnection.open("peer/c2h/chunk", packet); err == nil {
+	if _, err = newConnection.Open("peer/c2h/chunk", packet); err == nil {
 		t.Fatal("old command replayed into a new session")
 	}
-	base1, _ := newCryptor(key)
-	base1.random = true
-	base2, _ := newCryptor(key)
-	base2.random = true
-	one, _ := base1.seal("hello", []byte("challenge"))
-	two, _ := base2.seal("hello", []byte("challenge"))
+	base1, _ := secure.Handshake(key, "test")
+	base2, _ := secure.Handshake(key, "test")
+	one, _ := base1.Seal("hello", []byte("challenge"))
+	two, _ := base2.Seal("hello", []byte("challenge"))
 	if string(one[:12]) == string(two[:12]) {
 		t.Fatal("long-term handshake nonces reused")
 	}

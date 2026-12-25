@@ -10,9 +10,48 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestEffortToggleLabels(t *testing.T) {
+	for _, tc := range []struct{ language, off, on, adaptive, auto, xhigh, high, max, ultra, persistent string }{
+		{"zh-Hans", "关闭", "开启", "自适应", "自动", "极高", "高", "最高", "极致", "持续执行"},
+		{"en", "Off", "On", "Adaptive", "Auto", "Extra high", "High", "Maximum", "Ultra", "Persistent"},
+	} {
+		l := locales.In(tc.language)
+		if effortLabel(l, "", "disabled", "disabled") != tc.off ||
+			effortLabel(l, "", "enabled", "enabled") != tc.on ||
+			effortLabel(l, "", "enabled", "Adaptive") != tc.adaptive ||
+			effortLabel(l, "", "auto", "Auto") != tc.auto ||
+			effortLabel(l, "", "xhigh", "Extra High") != tc.xhigh ||
+			effortLabel(l, "xhigh", "extra_high", "Extra High") != tc.xhigh ||
+			effortLabel(l, "", "high", "High Thinking") != tc.high ||
+			effortLabel(l, "", "max", "max") != tc.max ||
+			effortLabel(l, "", "ultra", "ultra") != tc.ultra ||
+			effortLabel(l, "", "persistent", "persistent") != tc.persistent ||
+			effortLabel(l, "", "custom-mode", "Turbo") != "Turbo" {
+			t.Errorf("unexpected effort labels for %s", tc.language)
+		}
+	}
+}
+
+func TestPermissionLabelsAndDescriptionsLocalized(t *testing.T) {
+	for _, tc := range []struct{ language, plan, guarded, full, fullHint string }{
+		{"zh-Hans", "计划模式", "自主模式", "完全访问", "直接运行命令和修改文件，无需逐次批准"},
+		{"en", "Plan mode", "Guarded", "Full access", "Run commands and edit files without asking for approval"},
+	} {
+		l := locales.In(tc.language)
+		if permissionLabel(l, "plan", "Plan") != tc.plan ||
+			permissionLabel(l, "guarded", "Guarded") != tc.guarded ||
+			permissionLabel(l, "full", "Full") != tc.full ||
+			permissionDescription(l, "full", "English raw") != tc.fullHint ||
+			permissionLabel(l, "", "Custom Policy") != "Custom Policy" {
+			t.Errorf("unexpected permission localization for %s", tc.language)
+		}
+	}
+}
 
 type composerSettingsAPI struct {
 	*demoAPI
@@ -27,6 +66,9 @@ func (a *composerSettingsAPI) Call(ctx context.Context, method string, p Object,
 	if method == "client.call" {
 		switch str(r, "method") {
 		case "composer.settings":
+			if _, hasDeadline := ctx.Deadline(); hasDeadline {
+				return nil, errors.New("composer.settings UI added a redundant timeout")
+			}
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			controls := []Object{{"id": "permission", "kind": "permission", "duringTurn": true, "label": "权限", "selected": a.permission, "selectedLabel": a.permissionLabel, "choices": []Object{{"id": "ask", "label": "请求批准"}, {"id": "full", "label": "完全访问", "permissionMode": "full"}}}}
@@ -35,6 +77,9 @@ func (a *composerSettingsAPI) Call(ctx context.Context, method string, p Object,
 			}
 			return controls, nil
 		case "composer.configure":
+			if _, hasDeadline := ctx.Deadline(); hasDeadline {
+				return nil, errors.New("composer.configure UI added a redundant timeout")
+			}
 			params := object(r["params"])
 			a.writes <- params
 			select {
@@ -61,6 +106,16 @@ func TestComposerSettingsKeyboard(t *testing.T) {
 	testComposerControls(t, true)
 }
 
+func assertModelIconAlignment(t *testing.T, app *nsgotest.App, action string) {
+	t.Helper()
+	header := globalBounds(app.Find("id:" + action))
+	check := globalBounds(app.Find("id:model-selection-check"))
+	delta := header.Origin.X + header.Size.Width/2 - check.Origin.X - check.Size.Width/2
+	if delta < -1 || delta > 1 {
+		t.Fatalf("model header icon and check are misaligned: %v vs %v", header, check)
+	}
+}
+
 func TestModelPickerKeepsBoundAgent(t *testing.T) {
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
@@ -72,7 +127,7 @@ func TestModelPickerKeepsBoundAgent(t *testing.T) {
 		s.providers = []Object{{"id": "pi", "name": "Pi", "enabled": true}}
 		s.model = "first"
 		s.models = []Object{{"id": "first", "name": "First model"}, {"id": "second", "name": "Second model"}}
-		return s.windowFrame(cx, core.View{Style: fill, Children: []core.Node{spacer(), s.composerModelPicker(cx, func() bool { return false }, core.NewSignal(cx, false))}})
+		return s.windowFrame(cx, core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignEnd}), Children: []core.Node{spacer(), s.composerModelPicker(cx, func() bool { return false }, core.NewSignal(cx, false))}})
 	}, nsgotest.Size(390, 420), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	app.Press("id:model-selector")
 	const bound = "id:project-agent-codex-app"
@@ -85,6 +140,11 @@ func TestModelPickerKeepsBoundAgent(t *testing.T) {
 	if !strings.Contains(pi.Props.Label, "设备离线") {
 		t.Fatal("missing reason for the disabled Agent", pi.Props.Label)
 	}
+	assertModelIconAlignment(t, app, "refresh-models")
+	app.Find("id:effort-heading >> text:默认")
+	if !app.Find("id:composer-setting-effort").Props.Disabled {
+		t.Fatal("missing Agent settings enabled the effort slider")
+	}
 	app.Screenshot("bound-session-model-picker")
 	app.Type("id:model-search", "Second")
 	app.MouseDown(other, core.MouseButtonLeft)
@@ -94,13 +154,185 @@ func TestModelPickerKeepsBoundAgent(t *testing.T) {
 	}
 }
 
+func TestModelPickerEffortDuringRefresh(t *testing.T) {
+	var scope *core.Scope
+	var browse *core.Signal[*modelBrowse]
+	var models []Object
+	for _, name := range []string{"Astra", "Sol", "Terra", "Lite", "Pro", "Mini", "Nano", "Core"} {
+		models = append(models, Object{"id": name, "name": name, "imageInput": true})
+	}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s := newState(cx, newDemoAPI())
+		s.applyColors()
+		cx.SetAppearance(core.AppearanceDark)
+		scope = cx
+		s.target = "fixture"
+		for _, id := range []string{"codex-app", "pi", "zcode", "antigravity", "claude-code", "cursor", "deepseek-harness", "gemini", "opencode", "kiro"} {
+			s.providers = append(s.providers, Object{"id": id, "installed": true, "state": "ready", "capabilities": Object{"create": true}})
+		}
+		s.devices = []Object{{"id": s.target, "connected": true}}
+		browse = core.NewSignal(cx, &modelBrowse{agent: "codex-app", model: "Astra", models: models})
+		picker := s.modelPicker(cx, s.target, func() bool { return false }, core.NewSignal(cx, false), browse, func(string) {}, func() {}, func() {
+			next := *browse.GetUntracked()
+			next.loading = true
+			browse.Set(&next)
+		})
+		return s.windowFrame(cx, core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignEnd}), Children: []core.Node{spacer(), picker}})
+	}, nsgotest.Size(640, 540), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	app.Press("id:model-selector")
+	app.WaitFor("id:refresh-models", time.Second)
+	assertModelIconAlignment(t, app, "refresh-models")
+	track := globalBounds(app.Find("id:composer-setting-effort"))
+	list := globalBounds(app.Find("id:model-results"))
+	app.Press("id:refresh-models")
+	app.WaitFor("id:models-refreshing", time.Second)
+	assertModelIconAlignment(t, app, "models-refreshing")
+	app.Find("id:effort-heading >> text:默认")
+	if !app.Find("id:composer-setting-effort").Props.Disabled || len(app.Find("id:effort-placeholder").Children) != 4 {
+		t.Fatal("loading enabled a placeholder level")
+	}
+	app.MouseDown("id:effort-placeholder", core.MouseButtonLeft)
+	app.MouseUp("id:effort-placeholder", core.MouseButtonLeft)
+	app.Drag("id:effort-placeholder", core.Point{X: 72})
+	app.Key("ctrl+t")
+	if browse.GetUntracked().effort != "" || app.Exists("id:effort-stop-low") {
+		t.Fatal("interacting with the placeholder chose an effort level")
+	}
+	resolve := func(choices []Object) {
+		app.Post(func() {
+			next := *browse.GetUntracked()
+			next.loading = false
+			next.models = slices.Clone(models)
+			next.models[0] = copyObject(models[0])
+			next.models[0]["effort"] = Object{"id": "effort", "selected": "high", "choices": choices}
+			browse.Set(&next)
+		})
+		app.Settle()
+		if globalBounds(app.Find("id:composer-setting-effort")) != track || globalBounds(app.Find("id:model-results")) != list {
+			t.Fatal("model discovery moved the list or the effort control")
+		}
+	}
+	resolve(nil)
+	app.Find("id:effort-heading >> text:默认")
+	app.Screenshot("desktop-model-default")
+	resolve([]Object{{"id": "high"}})
+	app.Find("id:effort-heading >> text:高")
+	if !app.Find("id:composer-setting-effort").Props.Disabled {
+		t.Fatal("single effort level should be read-only")
+	}
+	resolve([]Object{{"id": "low"}, {"id": "medium"}, {"id": "high"}, {"id": "max"}})
+	if app.Find("id:composer-setting-effort").Props.Disabled || app.Exists("id:effort-placeholder") || browse.GetUntracked().effort != "" {
+		t.Fatal("refresh should enable choices without making a selection")
+	}
+	app.Find("id:effort-stop-max")
+	app.Screenshot("desktop-model-ready")
+	panel := globalBounds(app.Find("id:model-panel"))
+	app.Scroll("id:project-agents", app.Find("id:project-agents").Content.Height)
+	app.WaitUntil(time.Second, func() bool {
+		last := globalBounds(app.Find("id:project-agent-kiro"))
+		return last.Origin.Y+last.Size.Height <= panel.Origin.Y+panel.Size.Height
+	})
+	last := globalBounds(app.Find("id:project-agent-kiro"))
+	if app.Find("id:project-agents").Offset.Y <= 0 || last.Size.Height < 36 {
+		t.Fatal("last Agent should scroll fully into view", last, panel)
+	}
+	if globalBounds(app.Find("id:model-results")) != list || app.Find("id:model-results").Offset.Y != 0 {
+		t.Fatal("scrolling Agents moved model results")
+	}
+	stable := func() {
+		t.Helper()
+		app.Settle()
+		if globalBounds(app.Find("id:model-panel")) != panel || globalBounds(app.Find("id:composer-setting-effort")) != track {
+			t.Fatal("model count changed picker height or slider position")
+		}
+	}
+	app.Post(func() { browse.Set(&modelBrowse{agent: "zcode", loading: true}) })
+	spinner := globalBounds(app.WaitFor("id:loading-agent-models", time.Second))
+	stable()
+	delta := spinner.Origin.X + spinner.Size.Width/2 - (list.Origin.X + list.Size.Width/2)
+	dy := spinner.Origin.Y + spinner.Size.Height/2 - (list.Origin.Y + list.Size.Height/2)
+	if delta < -1 || delta > 1 || dy < -1 || dy > 1 || app.Exists("id:models-refreshing") || !app.Find("id:refresh-models").Props.Disabled {
+		t.Fatal("expected a single centered loading indicator", spinner, list)
+	}
+	app.Screenshot("desktop-model-loading")
+	app.Post(func() { browse.Set(&modelBrowse{agent: "zcode", model: "Astra", models: models[:1]}) })
+	app.WaitFor("id:model-results", time.Second)
+	stable()
+	app.Type("id:model-search", "missing")
+	app.WaitFor("id:model-search-empty", time.Second)
+	stable()
+	app.Post(func() { scope.SetAppearance(core.AppearanceLight) })
+	app.Clear("id:model-search")
+	stable()
+	app.Screenshot("desktop-model-single")
+}
+
+func TestModelPickerHeight(t *testing.T) {
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s = newState(cx, newDemoAPI())
+		s.applyColors()
+		s.target = "fixture"
+		s.selected = Object{"id": "fixture-chat", "deviceId": s.target, "providerId": "kiro"}
+		for _, id := range []string{"codex-app", "pi", "zcode", "antigravity", "claude-code", "cursor", "deepseek-harness", "gemini", "opencode"} {
+			s.providers = append(s.providers, Object{"id": id})
+		}
+		picker := s.composerModelPicker(cx, func() bool { return false }, core.NewSignal(cx, false))
+		return s.windowFrame(cx, core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignEnd}), Children: []core.Node{spacer(), picker}})
+	}, nsgotest.Size(640, 540), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Press("id:model-selector")
+	app.WaitFor("id:project-agent-kiro", time.Second)
+	checkHeight := func(want core.Points) {
+		t.Helper()
+		app.Settle()
+		if got := app.Find("id:model-panel").Frame.Size.Height + 2; got != want {
+			t.Fatalf("picker height including borders = %v, want %v", got, want)
+		}
+	}
+	checkHeight(321)
+	rail := app.Find("id:project-agents")
+	current := globalBounds(app.Find("id:project-agent-kiro"))
+	if rail.Offset.Y <= 0 || current.Origin.Y+current.Size.Height > globalBounds(rail).Origin.Y+rail.Frame.Size.Height {
+		t.Fatal("the bound Agent should be visible on open", current, globalBounds(rail))
+	}
+	app.Scroll("id:project-agents", -rail.Content.Height)
+	firstVisible := func() bool {
+		return globalBounds(app.Find("id:project-agent-codex-app")).Origin.Y >= globalBounds(app.Find("id:project-agents")).Origin.Y
+	}
+	app.WaitUntil(time.Second, firstVisible)
+	last := core.Points(-1)
+	for _, id := range []string{"codex-app", "claude-code", "antigravity", "cursor"} {
+		y := globalBounds(app.Find("id:project-agent-" + id)).Origin.Y
+		if y <= last {
+			t.Fatalf("unexpected Agent order at %s", id)
+		}
+		last = y
+	}
+	app.Post(s.changed)
+	app.Settle()
+	if !firstVisible() {
+		t.Fatal("a background update reset manual scrolling")
+	}
+	// The bound Agent occupies one additional row outside the catalogue.
+	app.Post(func() { s.providers = s.providers[:6]; s.changed() })
+	checkHeight(282)
+	app.Post(func() { s.providers = s.providers[:1]; s.changed() })
+	checkHeight(243)
+	app.Resize(640, 300)
+	checkHeight(220)
+}
+
 func testComposerControls(t *testing.T, keyboard bool) {
 	for _, width := range []core.Points{390, 1100} {
 		t.Run(choose(width < 500, "phone", "desktop"), func(t *testing.T) {
 			a := &composerSettingsAPI{demoAPI: newDemoAPI(), permission: "ask", effort: choose(keyboard, "high", "low"), writes: make(chan Object, 1), result: make(chan error, 1)}
+			var effortShortcut string
 			app := startRenderedView(t, func(cx *core.Scope) core.Node {
 				cx.SetTheme(core.DefaultTheme())
 				s := newState(cx, a)
+				effortShortcut = "id:effort-heading >> text:" + cx.KeyLabel("ctrl+t")
 				s.applyColors()
 				if keyboard {
 					cx.SetAppearance(core.AppearanceDark)
@@ -194,7 +426,7 @@ func testComposerControls(t *testing.T, keyboard bool) {
 			app.WaitUntil(time.Second, func() bool { return !app.Exists("id:model-effort-saving") && app.Exists("text:最高") })
 			app.Screenshot("composer-model-picker-" + choose(keyboard, "keyboard", "drag") + "-" + choose(width < 500, "narrow", "wide"))
 			if keyboard {
-				if app.Exists("text:⌃ T") {
+				if app.Exists(effortShortcut) {
 					app.Key("ctrl+t")
 				} else {
 					app.MouseDown("id:effort-stop-low", core.MouseButtonLeft)
@@ -241,8 +473,11 @@ func testComposerControls(t *testing.T, keyboard bool) {
 			app.WaitFor("role:button Second model", 2*time.Second)
 			activate("role:button Second model")
 			app.WaitUntil(time.Second, func() bool {
-				return app.Exists("id:composer-setting-permission") && !app.Exists("id:composer-setting-effort")
+				return app.Exists("id:composer-setting-permission") && app.Exists("id:effort-heading >> text:默认") && app.Find("id:composer-setting-effort").Props.Disabled
 			})
+			if app.Exists("id:effort-stop-max") || app.Exists(effortShortcut) || len(a.writes) != 0 {
+				t.Fatal("model without effort settings retained controls or submitted a default")
+			}
 			app.Key("escape")
 			app.WaitFor("role:button Second model", time.Second)
 			if app.Exists("text:Second model 最高") {
@@ -472,15 +707,18 @@ func testMobileModelSheetKeyboard(t *testing.T, appearance core.Appearance) {
 	app.WaitFor("id:model-sheet", 3*time.Second)
 	app.WaitFor("id:composer-setting-effort", time.Second)
 	before := app.Find("id:composer-setting-effort")
-	if !before.Props.Disabled || app.Exists("id:effort-stop-low") {
+	assertModelIconAlignment(t, app, "refresh-models")
+	app.Find("id:effort-heading >> text:默认")
+	if !before.Props.Disabled || app.Exists("id:effort-stop-low") || !app.Exists("id:effort-placeholder") {
 		t.Fatal("unresolved effort should show an inactive track")
 	}
 	bounds := before.Bounds()
 	list := app.Find("id:model-results").Bounds()
+	app.Screenshot("mobile-model-default-" + choose(appearance == core.AppearanceDark, "dark", "light"))
 	app.Post(func() { s.updateProjectEffort(s.projectDraft(s.selected)); s.changed() })
 	app.WaitFor("id:effort-stop-low", time.Second)
 	after := app.Find("id:composer-setting-effort")
-	if after.Props.Disabled || after.Bounds() != bounds || app.Find("id:model-results").Bounds() != list {
+	if after.Props.Disabled || app.Exists("id:effort-placeholder") || after.Bounds() != bounds || app.Find("id:model-results").Bounds() != list {
 		t.Fatalf("effort arrival moved the phone layout: before %v after %v", bounds, after.Bounds())
 	}
 	app.Press("id:model-search")
@@ -513,7 +751,8 @@ func testMobileModelSheetKeyboard(t *testing.T, appearance core.Appearance) {
 	app.Drag("id:effort-thumb", core.Point{X: slider.Size.Width - app.Find("id:effort-thumb").Bounds().Size.Width})
 	app.WaitUntil(2*time.Second, func() bool { return s.projectDraft(s.selected).Effort == "high" && app.Exists("id:model-sheet") })
 	app.Screenshot("mobile-model-picker-" + choose(appearance == core.AppearanceDark, "dark", "light"))
-	app.PressAt("id:model-sheet", core.Point{X: 3, Y: 3})
+	// The top 24 points include rounded corners. Tap inside the left padding.
+	app.PressAt("id:model-sheet", core.Point{X: 3, Y: 32})
 	app.Advance(300 * time.Millisecond)
 	app.Find("id:effort-thumb")
 	app.PressAt("id:model-fixture", core.Point{X: 12, Y: 12})

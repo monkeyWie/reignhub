@@ -155,7 +155,7 @@ func TestUnreachableOwnerPreservesDraftUntilExplicitSendAfterRecovery(t *testing
 		// Stale history must neither clear nor later revive the writer lock.
 		s.setTranscript(Object{"session": row, "turns": turns})
 		return s.conversation(cx, true)
-	}, nsgotest.Size(1000, 844), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	}, nsgotest.Size(1000, 844), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	const draft = "再检查一下这个问题"
 	app.Type("id:chat-input", draft)
 	app.Post(func() {
@@ -263,5 +263,43 @@ func TestComposerPinyinAcrossSoftWrap(t *testing.T) {
 	}
 	if app.Find(field).Frame.Size.Height <= height || s.draft.GetUntracked() != prefix+"后" || f.sends.Load() != 0 {
 		t.Fatal("wrapped candidate did not remain in the expanded draft")
+	}
+}
+
+func TestAndroidSendDuringComposition(t *testing.T) {
+	if nsgotest.Target() != "android" {
+		t.Skip("requires Android InputConnection and a native composing span")
+	}
+	f := &delayedSendAPI{demoAPI: newDemoAPI(), release: make(chan struct{})}
+	app, s := conversationFixture(t, f, 360, Object{}, true)
+	const field = "id:chat-input"
+	app.Press(field)
+	app.Type(field, "检查文件 🙂 ")
+	app.Compose(field, "test")
+	app.Settle()
+	editor := app.Find(field).ID
+	before := previewValue(app, func() string { return s.draft.GetUntracked() })
+	if before != "检查文件 🙂 test" || !previewValue(app, func() bool { return s.composerComposing }) {
+		t.Fatalf("missing native preedit in draft: %q", before)
+	}
+	app.Screenshot("ime-before-send")
+	app.Press("id:send-message")
+	app.WaitUntil(2*time.Second, func() bool { return f.sends.Load() == 1 })
+	app.Advance(300 * time.Millisecond)
+	app.Screenshot("ime-after-send")
+	if !previewValue(app, func() bool {
+		sent := s.outgoing[s.key()]
+		return !s.composerComposing && s.draft.GetUntracked() == "" && len(sent) == 1 && sent[0].Text == before
+	}) {
+		t.Fatal("the editor must finish composing and queue the complete draft once")
+	}
+	if app.Find(field).Text != "" || app.Find(field).ID != editor || !app.Find(field).Focused {
+		t.Fatalf("unexpected editor after send, focused=%v text=%q", app.Find(field).Focused, app.Find(field).Text)
+	}
+	app.Type(field, "下一条")
+	close(f.release)
+	app.WaitForGone("id:send-loading", 2*time.Second)
+	if app.Find(field).Text != "下一条" || f.sends.Load() != 1 {
+		t.Fatal("send completion clobbered the next draft or sent twice")
 	}
 }

@@ -3,6 +3,8 @@ package hubui
 import (
 	"slices"
 	"strings"
+
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 )
 
 type groupDirectory struct{ Target, Path string }
@@ -70,7 +72,7 @@ func projectDirectory(session Object) Directory {
 	}
 	name := str(object(session["project"]), "name")
 	if name == "" {
-		name = "无工作目录"
+		name = locales.Current().NoWorkingDirectory()
 		parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
 		if len(parts) > 0 {
 			name = parts[len(parts)-1]

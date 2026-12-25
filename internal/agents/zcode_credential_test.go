@@ -657,7 +657,10 @@ func TestZCodeCredentialFailuresNameAnOutcome(t *testing.T) {
 		{&zcodeTokenError{"project_token_key_missing"}, errZCodePlanUnavailable},
 		{&zcodeTokenError{"project_token_disabled"}, errZCodePlanUnavailable},
 		{&zcodeTokenError{"project_token_plan_unsupported"}, errZCodePlanUnavailable},
-		{&zcodeTokenError{"project_token_timeout"}, errZCodeTurnFailed},
+		{&zcodeTokenError{"project_token_timeout"}, errZCodeAuthTimeout},
+		{&zcodeTokenError{"project_token_network_error"}, errZCodeAuthNetwork},
+		{&zcodeTokenError{"project_token_http_503"}, errZCodeAuthUnavailable},
+		{&zcodeTokenError{"project_token_http_429"}, errZCodeAuthRateLimit},
 		{errors.New("native text"), errZCodeTurnFailed},
 	} {
 		if got := zcodeAuthFailure(tc.err); got != tc.want {

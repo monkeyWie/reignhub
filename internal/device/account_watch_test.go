@@ -18,7 +18,7 @@ func TestAccountWatchReconcilesWelcomeChangesAndCancellation(t *testing.T) {
 			t.Errorf("unexpected watch path")
 			return
 		}
-		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"reign.p2p"}})
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"reign.p2p.v1"}})
 		if err != nil {
 			return
 		}

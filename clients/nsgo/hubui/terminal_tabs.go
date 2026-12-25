@@ -3,11 +3,9 @@
 package hubui
 
 import (
-	"context"
 	"path"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	model "github.com/monkeyWie/reignhub/internal/terminal"
@@ -197,10 +195,8 @@ func (s *State) terminalTabTooltip(cx *core.Scope, tab *terminalTab) base.Toolti
 func (s *State) terminalProfilePicker(cx *core.Scope, p *terminalPanel) core.Node {
 	profiles := core.NewSignalFunc(cx, []Object(nil), nil)
 	api, route := s.api, s.currentTerminalRoute()
-	ctx, cancel := context.WithTimeout(cx.Context(), 8*time.Second)
-	cx.Cleanup(cancel)
+	ctx := cx.Context()
 	go func() {
-		defer cancel()
 		v, err := route.request(ctx, api, "terminal.profiles", Object{})
 		if err == nil {
 			cx.Post(func() { profiles.Set(objects(v)) })

@@ -1,0 +1,27 @@
+---
+title: Gemini CLI
+description: Sign in with Google’s gemini command and connect it to ReignHub.
+---
+
+## Install Gemini CLI
+
+Install [Node.js](https://nodejs.org/) 20 or newer on the computer that will run the agent. Follow the [Gemini CLI installation guide](https://geminicli.com/docs/get-started/installation/) to install it in a terminal.
+
+```sh
+npm install -g @google/gemini-cli
+gemini --version
+```
+
+## Sign in or set up a key
+
+Run `gemini` and choose an authentication method available to your account. For Google sign-in, approve access in the browser and return to the terminal. If you use a Gemini API key, see the [authentication guide](https://geminicli.com/docs/get-started/authentication/). Check that you can send a message in the terminal.
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed Gemini CLI.
+2. Open **Settings → Agent Management** and find **Gemini CLI**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **Gemini CLI** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+ReignHub uses `gemini --acp`. Check `gemini --help` for the `--acp` option. If Windows only finds `gemini.cmd`, use [Windows npm setup](/docs/agents/acp#windows-npm) with `@google/gemini-cli/bundle/gemini.js` and keep `--acp` after the script path.

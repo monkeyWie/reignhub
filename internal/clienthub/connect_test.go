@@ -9,18 +9,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 func TestOfflineHostFailsBeforeRequestingApproval(t *testing.T) {
 	pairRequests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/p2p/v3/devices/register":
+		case "/p2p/v1/devices/register":
 			json.NewEncoder(w).Encode(map[string]any{"id": "controller", "connectionId": "123456", "token": "test"})
-		case "/p2p/v3/devices/resolve":
+		case "/p2p/v1/devices/resolve":
 			json.NewEncoder(w).Encode(map[string]any{"online": false, "device": map[string]any{"id": "host", "connectionId": "654321"}})
-		case "/p2p/v3/pairings/request":
+		case "/p2p/v1/pairings/request":
 			pairRequests++
 			http.Error(w, "must not request approval", 500)
 		default:
@@ -37,7 +37,7 @@ func TestOfflineHostFailsBeforeRequestingApproval(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	var presence string
-	ctx = connectivity.WithProgress(ctx, func(p connectivity.Progress) {
+	ctx = qroute.WithProgress(ctx, func(p qroute.Progress) {
 		if p.State == "running" {
 			stages = append(stages, p.Stage)
 		}

@@ -42,11 +42,18 @@ func serviceInlines(value string) []textview.Inline {
 		if i > last {
 			out = append(out, textview.Text{Text: value[last:i]})
 		}
-		out = append(out, textview.Link{URL: u.String(), Content: []textview.Inline{textview.Text{Text: raw}}})
+		out = append(out, serviceTextLink(u.String(), raw, false))
 		last = i + len(raw)
 	}
 	if out != nil && last < len(value) {
 		out = append(out, textview.Text{Text: value[last:]})
 	}
 	return out
+}
+
+func serviceTextLink(href, label string, code bool) textview.Link {
+	if messageWebURL(label) {
+		href = label
+	}
+	return textview.Link{URL: href, Content: []textview.Inline{textview.Custom{Name: "message-link", Text: label, Data: messageLink{href: href, code: code}}}}
 }

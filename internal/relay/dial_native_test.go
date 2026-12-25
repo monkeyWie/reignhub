@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/nativepath"
+	"github.com/monkeyWie/qent/packet"
 )
 
 // The fast transport completes its handshake and receives the membership
@@ -21,11 +21,11 @@ func TestRelayAdmissionFallsBackAfterProof(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
-			key := nativepath.Key([]byte("isolated relay"), "node")
+			key := packet.Key([]byte("isolated relay"), "node")
 			secret := authorizationKey(key)
 			gates := map[string]chan struct{}{"register": make(chan struct{}), "accept": make(chan struct{})}
 			var node rendezvous
-			listener, err := nativepath.Listen(ctx, "127.0.0.1:0", key, func(life context.Context, l *nativepath.Link) {
+			listener, err := packet.Listen(ctx, "127.0.0.1:0", key, func(life context.Context, l *packet.Link) {
 				defer l.Close()
 				raw, err := l.Setup(life)
 				var req memberRequest
@@ -58,7 +58,7 @@ func TestRelayAdmissionFallsBackAfterProof(t *testing.T) {
 			defer listener.Close()
 			host, device, namespace := ID(), ID(), ID()
 			enroll := func(id, role string) Enrollment {
-				return Enrollment{Endpoint: nativepath.Endpoint{Address: listener.Addr().String(), Pin: nativepath.Pin(key)}, Host: host, Device: id, Namespace: namespace, Role: role,
+				return Enrollment{Endpoint: packet.Endpoint{Address: listener.Addr().String(), Pin: packet.Pin(key)}, Host: host, Device: id, Namespace: namespace, Role: role,
 					Key: hex.EncodeToString(memberKey(secret, namespace, "", host, id, role))}
 			}
 			h, c := enroll(host, "host"), enroll(device, "client")
@@ -73,7 +73,7 @@ func TestRelayAdmissionFallsBackAfterProof(t *testing.T) {
 				t.Fatalf("registered over stalled %s", stalled)
 			}
 			invite := Invitation{Host: host, Device: device, Peer: ID()}
-			controller, err := nativepath.Dial(ctx, c.Endpoint, "TCP")
+			controller, err := packet.Dial(ctx, c.Endpoint, "TCP")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +98,7 @@ func TestRelayAdmissionFallsBackAfterProof(t *testing.T) {
 			if err := <-connected; err != nil {
 				t.Fatal(err)
 			}
-			for _, legs := range [][2]*nativepath.Link{{controller, accept}, {accept, controller}} {
+			for _, legs := range [][2]*packet.Link{{controller, accept}, {accept, controller}} {
 				if err := legs[0].Send(ctx, 0, []byte("fixture")); err != nil {
 					t.Fatal(err)
 				}
@@ -111,10 +111,10 @@ func TestRelayAdmissionFallsBackAfterProof(t *testing.T) {
 }
 
 func TestCancelRelayAdmissionWithUnresponsiveNode(t *testing.T) {
-	key := nativepath.Key([]byte("isolated unresponsive relay"), "node")
+	key := packet.Key([]byte("isolated unresponsive relay"), "node")
 	entered := make(chan struct{}, 2)
 	closed := make(chan struct{}, 2)
-	listener, err := nativepath.Listen(t.Context(), "127.0.0.1:0", key, func(ctx context.Context, l *nativepath.Link) {
+	listener, err := packet.Listen(t.Context(), "127.0.0.1:0", key, func(ctx context.Context, l *packet.Link) {
 		defer l.Close()
 		if _, err := l.Setup(ctx); err != nil {
 			return
@@ -135,7 +135,7 @@ func TestCancelRelayAdmissionWithUnresponsiveNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	member := Enrollment{Endpoint: nativepath.Endpoint{Address: listener.Addr().String(), Pin: nativepath.Pin(key)}, Key: hex.EncodeToString(make([]byte, 32))}
+	member := Enrollment{Endpoint: packet.Endpoint{Address: listener.Addr().String(), Pin: packet.Pin(key)}, Key: hex.EncodeToString(make([]byte, 32))}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)

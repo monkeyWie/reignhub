@@ -3,7 +3,6 @@ package hubui
 import (
 	"cmp"
 	"encoding/json"
-	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 	"reflect"
 	"slices"
@@ -57,7 +56,6 @@ func (o projectSortOrder) sortSessions(sessions []Object) {
 
 type sidebarPreferences struct {
 	Width             core.Points      `json:"width"`
-	Compact           bool             `json:"compact"`
 	Sort              projectSortOrder `json:"sort,omitempty"`
 	Hidden            bool             `json:"hidden,omitempty"`
 	Unread            map[string]bool  `json:"unread,omitempty"`
@@ -77,7 +75,6 @@ func (s *State) loadSidebarPreferences() {
 	var p sidebarPreferences
 	if raw, ok := s.cx.Storage().GetItem("session-sidebar"); ok && json.Unmarshal([]byte(raw), &p) == nil {
 		s.sidebarHidden.Set(p.Hidden)
-		s.compactSessions = p.Compact
 		if p.Width >= 260 && p.Width <= 480 {
 			s.sessionWidth.Set(p.Width)
 		}
@@ -99,10 +96,9 @@ func (s *State) loadSidebarPreferences() {
 			s.collapsed = p.Collapsed
 		}
 	}
-
 }
 func (s *State) saveSidebarPreferences() {
-	raw, err := json.Marshal(sidebarPreferences{Width: s.sessionWidth.GetUntracked(), Compact: s.compactSessions, Sort: s.projectSort, Hidden: s.sidebarHidden.GetUntracked(), Unread: s.unreadSessions, View: s.grouping, Pinned: s.pinned, Collapsed: s.collapsed, Removed: s.removedSessions, UncertainRemovals: s.uncertainRemovals})
+	raw, err := json.Marshal(sidebarPreferences{Width: s.sessionWidth.GetUntracked(), Sort: s.projectSort, Hidden: s.sidebarHidden.GetUntracked(), Unread: s.unreadSessions, View: s.grouping, Pinned: s.pinned, Collapsed: s.collapsed, Removed: s.removedSessions, UncertainRemovals: s.uncertainRemovals})
 	if err == nil {
 		err = s.cx.Storage().SetItem("session-sidebar", string(raw))
 	}
@@ -191,14 +187,14 @@ func sessionRunning(session Object) bool {
 }
 func (s *State) environmentName(target string) string {
 	if target == control.LocalTarget {
-		return locales.For(s.cx).LocalDevice()
+		return s.messages().LocalDevice()
 	}
 	for _, d := range s.devices {
 		if str(d, "id") == target {
 			return deviceName(d)
 		}
 	}
-	return "未命名设备"
+	return s.messages().UnnamedDevice()
 }
 func (s *State) providerName(target, id string) string {
 	if id == "codex-app" {
@@ -216,15 +212,33 @@ func (s *State) providerName(target, id string) string {
 	}
 	return id
 }
+
+// A hosted child's work changes only the directory indicator. Keep the
+// Provider's native status for approvals, steering and interruption.
+func (s *State) delegationRunning(session Object) bool {
+	target := str(session, "deviceId")
+	if target == "" {
+		target = s.target
+	}
+	if target == control.LocalTarget {
+		return len(s.delegationParents) > 0 && s.delegationParents[sessionIdentity(session)]
+	}
+	return flag(session, "delegationRunning") && s.sessionActivity[sessionIdentity(session)] == "running"
+}
+
 func (s *State) sessionActive(session Object) bool {
-	if !sessionRunning(session) {
+	if !s.delegationRunning(session) && (!sessionRunning(session) || s.sessionActivity[sessionIdentity(session)] != "running") {
 		return false
 	}
 	target := str(session, "deviceId")
 	if target == "" {
 		target = s.target
 	}
-	return s.connectionReady(target) && s.sessionActivity[sessionIdentity(session)] == "running"
+	return s.connectionReady(target)
+}
+
+func (s *State) directoryWaiting(session Object) bool {
+	return sessionWaiting(session) && !s.delegationRunning(session)
 }
 
 type sessionTreeNode struct {
@@ -246,11 +260,15 @@ func (s *State) sessionTree(sessions []Object) []*sessionTreeNode {
 }
 
 func (s *State) sessionTreeBy(sessions []Object, grouping string) []*sessionTreeNode {
+	return s.buildSessionTree(sessions, grouping, sessionProjectKey)
+}
+
+func (s *State) buildSessionTree(sessions []Object, grouping string, projectKey func(Object) string) []*sessionTreeNode {
 	root := &sessionTreeNode{}
 	for _, ss := range sessions {
 		target, p := str(ss, "deviceId"), s.sessionAgent(ss)
 		dir := projectDirectory(ss)
-		project := sessionProjectKey(ss)
+		project := projectKey(ss)
 		levels := []sessionTreeNode{}
 		if grouping == groupDevice || grouping == groupAgent {
 			levels = append(levels, sessionTreeNode{Key: target, Title: s.environmentName(target), Kind: "device", Target: target})
@@ -342,12 +360,32 @@ type directoryRow struct {
 	Directories                                                      []groupDirectory
 }
 
+func (node *sessionTreeNode) headerRow(depth int) directoryRow {
+	return directoryRow{ID: "tree:" + node.Key, Group: node.Key, Title: node.Title, Path: node.Path, Target: node.Target, Provider: node.Provider, Project: node.Project, Kind: node.Kind, Count: node.Count, Depth: depth, Header: true, Unread: node.Unread, Active: node.Active, Repositories: node.Repositories, Directories: node.Directories}
+}
+
 func (s *State) sessionWorking(ss Object) bool {
-	return !sessionWaiting(ss) && s.sessionActive(ss)
+	return !s.directoryWaiting(ss) && s.sessionActive(ss)
+}
+
+// Linked children stay accessible from the parent without occupying rows
+// in the default list. Explicit pins, search and filters can reveal them.
+func (s *State) sidebarSessions() []Object {
+	sessions := s.filteredSessions()
+	children := s.delegatedChildren()
+	if children == nil {
+		return sessions
+	}
+	return slices.DeleteFunc(sessions, func(ss Object) bool {
+		key := sessionIdentity(ss)
+		return s.pinned[key] == 0 && (flag(ss, "delegated") || children[key] || zcodeScratchSession(ss))
+	})
 }
 
 func (s *State) sidebarProjectSessions() []Object {
-	return slices.DeleteFunc(s.filteredSessions(), func(ss Object) bool { return s.pinned[sessionIdentity(ss)] != 0 })
+	return slices.DeleteFunc(s.sidebarSessions(), func(ss Object) bool {
+		return s.pinned[sessionIdentity(ss)] != 0
+	})
 }
 
 type sidebarRows struct {
@@ -367,13 +405,13 @@ func (s *State) directoryRows() sidebarRows {
 
 func (s *State) catalogueRows() sidebarRows {
 	s.read()
-	sessions := s.filteredSessions()
+	sessions := s.sidebarSessions()
 	var result sidebarRows
 	if len(sessions) == 0 {
 		if strings.TrimSpace(s.sessionSearch) != "" {
-			result.emptyID, result.emptyMessage = "search-empty", locales.For(s.cx).NoSessionSearchResults()
+			result.emptyID, result.emptyMessage = "search-empty", s.messages().NoSessionSearchResults()
 		} else if s.filters.count() > 0 {
-			result.emptyID, result.emptyMessage = "all-filter-empty", locales.For(s.cx).NoFilterMatches()
+			result.emptyID, result.emptyMessage = "all-filter-empty", s.messages().NoFilterMatches()
 		}
 		return result
 	}
@@ -415,7 +453,7 @@ func (s *State) catalogueRows() sidebarRows {
 		var walk func([]*sessionTreeNode, int)
 		walk = func(nodes []*sessionTreeNode, depth int) {
 			for _, node := range nodes {
-				rows = append(rows, directoryRow{ID: "tree:" + node.Key, Group: node.Key, Title: node.Title, Path: node.Path, Target: node.Target, Provider: node.Provider, Project: node.Project, Kind: node.Kind, Count: node.Count, Depth: depth, Header: true, Unread: node.Unread, Active: node.Active, Repositories: node.Repositories, Directories: node.Directories})
+				rows = append(rows, node.headerRow(depth))
 				if s.collapsed[node.Key] {
 					continue
 				}

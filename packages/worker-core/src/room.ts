@@ -1,3 +1,4 @@
+import { validChannel, canForward } from "../../../sdk/qent/worker/packet";
 import { DurableObject } from "cloudflare:workers";
 import { and, eq, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -598,14 +599,13 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
       const auth = state;
       if (
         f.channel !== undefined &&
-        (state.route !== "signal" ||
-          !["QUIC", "TCP", "WebRTC"].includes(f.channel))
+        (state.route !== "signal" || !validChannel(f.channel))
       )
         throw new APIError("INVALID_FRAME", "无效的信令通道");
       if (auth.expires <= now)
         throw new APIError("LEASE_EXPIRED", "连接授权已到期");
       if (state.route === "signal") {
-        if (f.kind !== "hello" && f.kind !== "signal")
+        if (!canForward(true, f.channel, f.kind))
           throw new APIError("SIGNAL_ONLY", "业务数据必须使用中继或直连");
         const window = Math.floor(now / 60);
         if (state.window !== window) {
@@ -624,7 +624,7 @@ export class ReignHubRoom extends DurableObject<CoreEnv> {
             "RELAY_REQUIRES_SUBSCRIPTION",
             "当前权益不包含中继",
           );
-        if (f.kind !== "chunk" && f.kind !== "data")
+        if (!canForward(false, f.channel, f.kind))
           throw new APIError("INVALID_FRAME", "中继只接受加密业务帧");
       }
       if (typeof f.body !== "string")

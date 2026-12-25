@@ -94,3 +94,82 @@ func TestProjectDirectoriesUseHostPathsAndMutationReceipts(t *testing.T) {
 		t.Fatal("listed relative path")
 	}
 }
+
+type matchHost struct {
+	provider.Provider
+	projects []provider.Project
+	err      error
+	created  []provider.CreateOptions
+	redirect string
+}
+
+func (*matchHost) Status(context.Context) provider.Status {
+	return provider.Status{State: "ready", Capabilities: provider.Capabilities{Create: true, ProjectList: true}}
+}
+func (h *matchHost) Projects(context.Context) ([]provider.Project, error) {
+	return h.projects, h.err
+}
+func (h *matchHost) Create(_ context.Context, o provider.CreateOptions) (provider.Session, error) {
+	h.created = append(h.created, o)
+	if h.redirect != "" {
+		o.CWD = h.redirect
+	}
+	return provider.Session{ID: "new", CWD: o.CWD}, nil
+}
+
+func TestMatchedCreationUsesOnlyTheUniqueDirectoryAcrossAgents(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "config"), []byte("[remote \"origin\"]\nurl = https://example.org/team/repo.git\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var resolver workspace.Resolver
+	params, err := json.Marshal(ProjectMatch{Keys: []string{resolver.CheckoutKey(root)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := new(matchHost)
+	owner := &matchHost{projects: []provider.Project{{ID: "pair", Roots: []string{t.TempDir(), root}}, {ID: "duplicate", Root: root}}}
+	writes := 0
+	d := Dispatcher{Providers: map[string]provider.Provider{"codex-app": owner, "zcode": target}, Execute: func(r Request, run func() Response) Response {
+		writes++
+		if r.ReceiptOwner != "remote:paired" {
+			t.Fatal("missing mutation receipt owner")
+		}
+		return run()
+	}}
+	req := Request{Method: "session.createMatched", Provider: "zcode", ID: "1", Params: params}
+	run := func() Response { return d.HandleRemote(WithRemoteIdentity(t.Context(), "paired"), req) }
+	req.Method = "project.match"
+	if out := run(); out.Error != "" || string(out.Result) != `["matched"]` || writes != 0 || len(target.created) != 0 || !CancellableRead(req.Method) {
+		t.Fatal("discovery affected sessions or exposed a destination path", out)
+	}
+	req.Method = "session.createMatched"
+	if out := run(); out.Error != "" || writes != 1 || len(target.created) != 1 || target.created[0] != (provider.CreateOptions{CWD: workspace.CanonicalPath(root)}) || len(owner.created) != 0 {
+		t.Fatal("wrong destination or inherited unrelated roots", out)
+	}
+	req.ID = "2"
+	req.Options.CWD = t.TempDir()
+	if run().Error == "" {
+		t.Fatal("accepted a caller-supplied directory")
+	}
+	req.ID, req.Options = "3", provider.CreateOptions{}
+	owner.err = provider.ErrUnavailable
+	if out := run(); out.Code != ProjectUnavailable {
+		t.Fatal("accepted an unreadable project catalogue", out)
+	}
+	req.ID = "4"
+	d.ProviderEnabled = func(id string) bool { return id == "zcode" }
+	if out := run(); out.Code != ProjectMissing || len(target.created) != 1 {
+		t.Fatal("used a disabled Agent or created a session on failure", out)
+	}
+	req.ID = "5"
+	d.ProviderEnabled = nil
+	owner.err = nil
+	target.redirect = t.TempDir()
+	if out := run(); out.Code != ProjectUnconfirmed || len(target.created) != 2 {
+		t.Fatal("accepted redirected session", out)
+	}
+}

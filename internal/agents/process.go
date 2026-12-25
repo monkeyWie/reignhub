@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/config"
+	"github.com/monkeyWie/reignhub/internal/delegation"
 )
 
 func isMissing(err error) bool { return errors.Is(err, sql.ErrNoRows) }
@@ -74,6 +76,14 @@ type process struct {
 	done   chan struct{}
 	cancel context.CancelFunc
 	once   sync.Once
+}
+
+func (p *Provider) sessionDefinition(id string) config.Agent {
+	def := p.def
+	def.Env = make(map[string]string, len(p.def.Env)+2)
+	maps.Copy(def.Env, p.def.Env)
+	def.Env[delegation.Environment] = delegation.Origin(p.id, id)
+	return def
 }
 
 func spawn(parent context.Context, def config.Agent, extra []string, cwd string) (*process, error) {

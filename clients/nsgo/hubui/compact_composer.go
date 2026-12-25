@@ -8,21 +8,29 @@ import (
 
 // Reserve the floating header, the action row and their insets before
 // allowing the editor to grow. The native editor scrolls the remaining text.
-func compactEditorLimit(cx *core.Scope, lineHeight, maxLines core.Points, uploads bool) core.Points {
+func compactEditorLimit(cx *core.Scope, maxLines core.Points, uploads, destination, changes bool) core.Points {
+	lineHeight := composerTextStyle.LineHeight
 	insets := core.Insets(cx)
 	room := cx.Env().Window().Height - insets.Top - max(insets.Bottom, cx.Env().KeyboardHeight())
 	const header = 8 + compactHeaderPillHeight + 8
 	const actions = 44 + 16 + 8 + 10
 	room -= header + actions
+	if changes {
+		room -= 34
+	}
+	if destination {
+		room -= 44 + 8
+	}
 	if uploads {
-		room -= 64 + 30 + 8
+		room -= max(64, touchDraftImageSize+2*uploadRingSpace) + 8
 	}
 	return lineHeight * min(maxLines, max(1, core.Points(int(room/lineHeight))))
 }
 
 // Move the existing field and buttons between grid cells so a change of height
 // preserves the platform editor, its selection and any active composition.
-func (s *State) compactComposerBody(cx *core.Scope, field editorInput, attach, model, action core.Node, editing *core.Signal[bool], expanded func() bool) core.Node {
+func (c composerContent) compactBody(cx *core.Scope, input, attach, action core.Node, expanded func() bool) core.Node {
+	field, editing := c.field, c.editing
 	body := &core.Ref{}
 	keyboardWasOpen := false
 	cx.Effect(func() {
@@ -61,10 +69,10 @@ func (s *State) compactComposerBody(cx *core.Scope, field editorInput, attach, m
 				if e.Phase == core.TouchEnd {
 					activate()
 				}
-			}, OnMouseUp: func(core.MouseButtonEvent) { activate() }, Children: []core.Node{field}},
+			}, OnMouseUp: func(core.MouseButtonEvent) { activate() }, Children: []core.Node{input}},
 			core.View{StyleFunc: func() core.Style { return actionRow(1) }, Children: []core.Node{attach}},
 			core.Show{When: expanded, Then: func(cx *core.Scope) core.Node {
-				return core.View{Style: core.Style{GridRow: line(2), GridColumn: line(2), Direction: core.Row, AlignItems: core.AlignCenter, MinWidth: core.Pt(0)}, Children: []core.Node{s.composerSettingsRow(cx), spacer(), model}}
+				return core.View{Style: core.Style{GridRow: line(2), GridColumn: line(2), Direction: core.Row, AlignItems: core.AlignCenter, MinWidth: core.Pt(0)}, Children: []core.Node{c.settings(cx), spacer(), c.model}}
 			}},
 			core.View{Style: core.Style{Padding: core.Symmetric(4, 3)}, StyleFunc: func() core.Style { return actionRow(3) }, Children: []core.Node{action}},
 		}}

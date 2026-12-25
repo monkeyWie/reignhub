@@ -10,6 +10,7 @@ import (
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/clients/nsgo/nativecap"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/pkg/messagecontent"
 	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/core"
@@ -26,8 +27,13 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 	children := []core.Node{}
 	floatingHeader := s.width.GetUntracked() < compactBreakpoint
 	if d := s.projectDraft(s.selected); d != nil && len(s.messageRows) == 0 && d.History == nil {
-		project := cmp.Or(d.ProjectName, projectDirectory(s.selected).Title)
-		title := locales.For(cx).HomeProjectHeading(project)
+		title := func() string {
+			s.read()
+			if current := s.projectDraft(s.selected); current != nil {
+				return locales.For(cx).HomeProjectHeading(cmp.Or(current.ProjectName, projectDirectory(s.selected).Title))
+			}
+			return ""
+		}
 		children = append(children, s.startComposerLayout(cx, title, s.editableComposerLayout(cx, !s.bottomStartComposer(cx))))
 		if floatingHeader {
 			children = append(children, s.compactConversationHeader(cx, narrow))
@@ -236,21 +242,25 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 				}
 			})
 		}
-		cx.RequestAnimationFrame(func(time.Time) {
-			if s.timeline != anchor || hit.Session != promptSession(s.selected) {
-				return
-			}
-			for i, m := range s.messageRows {
-				if m.ID == hit.Landmark.ID {
-					jump(i)
+		// New history can rerun this effect before the next frame. Keep the
+		// pending jump on the timeline until it runs or the timeline leaves.
+		cx.Run(func() {
+			cx.RequestAnimationFrame(func(time.Time) {
+				if s.timeline != anchor || hit.Session != promptSession(s.selected) {
 					return
 				}
-			}
-			s.openLandmark(hit.Landmark, jump)
+				for i, m := range s.messageRows {
+					if m.ID == hit.Landmark.ID {
+						jump(i)
+						return
+					}
+				}
+				s.openLandmark(hit.Landmark, jump)
+			})
 		})
 	})
 	anchor.highlight = highlight
-	list := core.List{TestID: "chat-message-list", Ref: listRef, Alignment: core.ListAlignEnd, EstimatedSize: 120, Style: fill,
+	list := core.List{TestID: "chat-message-list", Ref: listRef, Alignment: core.ListAlignEnd, EstimatedSize: 120, Style: fill.Merge(core.Style{FlexBasis: core.Pt(0)}),
 		Count: func() int { return len(rows.Get()) + tailCount() }, Key: func(i int) any { return rowKey(i) },
 		OnLayout: func(b core.Bounds) {
 			viewport.Set(b.Size)
@@ -308,8 +318,11 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 					}
 					return nil
 				}
+				if turn, ok := strings.CutPrefix(id, "delegation:"); ok {
+					return s.activityBar(cx, turn)
+				}
 				if id == "thinking" {
-					return s.messageInset(cx, core.View{Style: core.Style{Padding: core.Edges{Top: 12, Bottom: 20}}, Children: []core.Node{activityText(cx, func() string { return "Thinking…" }, 13, func() core.Color { return palette(cx).mutedText }, func() bool { return true })}})
+					return s.messageInset(cx, core.View{Style: core.Style{Padding: core.Edges{Top: 12, Bottom: 20}}, Children: []core.Node{activityText(cx, func() string { return locales.For(cx).ThinkingLabel() }, 13, 1, func() core.Color { return palette(cx).mutedText }, func() bool { return true })}})
 				}
 				get := func() Message {
 					index := r.Index()
@@ -330,12 +343,12 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 		list.Behavior.KeyboardShouldPersistTaps = core.KeyboardTapsHandled
 	}
 	messageList := core.Func(func(cx *core.Scope) core.Node {
-		theme := *cx.Theme()
-		theme.Light.Text = theme.Light.Colors["reading-foreground"]
-		theme.Dark.Text = theme.Dark.Colors["reading-foreground"]
-		cx.SetTheme(&theme)
+		deriveTheme(cx, func(theme *core.Theme) {
+			theme.Light.Text = theme.Light.Colors["reading-foreground"]
+			theme.Dark.Text = theme.Dark.Colors["reading-foreground"]
+		})
 		if list.HideIndicator {
-			return core.View{Style: fill, Children: []core.Node{list, newWorkspaceScrollbars(cx).Scrollbar(cx, listRef, false)}}
+			return core.View{Style: fill.Merge(core.Style{FlexBasis: core.Pt(0)}), Children: []core.Node{list, newWorkspaceScrollbars(cx).Scrollbar(cx, listRef, false)}}
 		}
 		return list
 	})
@@ -358,7 +371,7 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 			v.Style.Width, v.Style.Height, v.Style.MinHeight, v.Style.CornerRadius = core.Pt(44), core.Pt(44), core.Pt(44), 22
 		}
 		return v
-	}}, s.changeChip(cx)}
+	}}}
 	timelineChildren = append(timelineChildren, core.View{PointerEvents: core.PointerEventsBoxNone,
 		Style: core.Style{Position: core.Absolute, Bottom: core.Pt(8), Left: core.Pt(0), Right: core.Pt(0), AlignItems: core.AlignCenter, Gap: 6},
 		StyleFunc: func() core.Style {
@@ -370,17 +383,20 @@ func (s *State) conversation(cx *core.Scope, narrow bool) core.Node {
 	if floatingHeader {
 		timelineChildren = append(timelineChildren, s.compactConversationHeader(cx, narrow))
 	}
-	children = append(children, core.View{TestID: "timeline", Style: fill, Children: timelineChildren})
+	children = append(children, core.View{TestID: "timeline", Style: fill.Merge(core.Style{FlexBasis: core.Pt(0)}), Children: timelineChildren})
+	changes := s.changeBar(cx)
 	composer := s.composer(cx)
 	if isMobile(cx) {
-		composer = core.View{StyleFunc: func() core.Style {
+		dock := core.View{Style: core.Style{MinHeight: core.Pt(0)}, StyleFunc: func() core.Style {
 			if editingQuestion.Get() {
 				return core.Style{Display: core.DisplayNone}
 			}
 			return core.Style{}
-		}, Children: []core.Node{composer}}
+		}, Children: []core.Node{changes, composer}}
+		children = append(children, s.activityBar(cx, ""), dock)
+	} else {
+		children = append(children, s.activityBar(cx, ""), changes, composer)
 	}
-	children = append(children, composer)
 	return s.conversationPane(cx, children)
 }
 
@@ -425,22 +441,7 @@ func (s *State) compactConversationHeader(cx *core.Scope, menu bool) core.Node {
 		}
 		return floatingPillSurface(cx)
 	}
-	buttons = append(buttons, core.View{TestID: "conversation-title-pill", Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pt(compactHeaderPillHeight), CornerRadius: 26, JustifyContent: core.JustifyCenter, Padding: core.Symmetric(6, 16), Gap: 2}, StyleFunc: func() core.Style {
-		if actionsOpen.Get() {
-			return core.Style{Opacity: core.Alpha(0)}
-		}
-		return floatingPillSurface(cx)
-	}, Children: []core.Node{
-		singleLine(cx, func() string { s.read(); return str(s.selected, "title") }, 14, false),
-		singleLine(cx, func() string {
-			s.read()
-			cwd := strings.TrimRight(strings.ReplaceAll(str(s.selected, "cwd"), "\\", "/"), "/")
-			if i := strings.LastIndex(cwd, "/"); i >= 0 {
-				cwd = cwd[i+1:]
-			}
-			return cwd
-		}, 11, true),
-	}}, trailing)
+	buttons = append(buttons, s.compactConversationTitle(cx, actionsOpen.Get), trailing)
 	return core.View{TestID: "conversation-header", PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), ZIndex: 5}, Children: []core.Node{
 		core.View{TestID: "conversation-header-fade", PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0)}, StyleFunc: func() core.Style {
 			bg := palette(cx).background
@@ -464,39 +465,72 @@ func (s *State) messageInset(cx *core.Scope, content core.Node) core.Node {
 		return core.Style{Padding: core.Symmetric(0, inset), MaxWidth: core.Pt(860 + inset*2)}
 	}, Children: []core.Node{content}}}}
 }
+
+func turnFailureText(l locales.Messages, code, agent string) string {
+	switch code {
+	case "safetyPolicyBlocked":
+		return l.TurnSafetyBlocked()
+	case provider.InvalidAPIKey:
+		return l.TurnInvalidKey()
+	case provider.Unauthorized:
+		return l.TurnUnauthorized()
+	case provider.RateLimitExceeded:
+		return l.TurnRateLimit()
+	case provider.PlanExpired:
+		return l.TurnPlanExpired()
+	case provider.InsufficientBalance:
+		return l.TurnInsufficientBalance()
+	case provider.BillingIssue:
+		return l.TurnBillingIssue()
+	case provider.SpendLimitExceeded:
+		return l.TurnSpendLimitExceeded()
+	case provider.SessionBudgetExceeded:
+		return l.TurnSessionBudgetExceeded()
+	case provider.ServerOverloaded:
+		return l.TurnServerOverloaded()
+	case provider.ModelNotIncluded:
+		return l.TurnModelNotIncluded()
+	case provider.AccountRestricted:
+		return l.TurnAccountRestricted()
+	case provider.UsageLimitExceeded:
+		return l.TurnUsageLimit()
+	case "contextWindowExceeded":
+		return l.TurnContextLimit()
+	case "modelNotFound":
+		return l.TurnModelMissing()
+	case "sessionBusy":
+		return l.TurnSessionBusy()
+	case "sendUnconfirmed":
+		return l.TurnSendUnconfirmed()
+	case "hostRestarted":
+		return l.TurnHostRestarted()
+	case "replyDisconnected":
+		return l.TurnReplyDisconnected()
+	case provider.AgentLoginExpired:
+		if agent == "zcode" {
+			return l.TurnAgentLoginExpired()
+		}
+		return l.TurnLoginExpired()
+	case "agentAuthNetworkError":
+		return l.TurnAgentAuthNetworkError()
+	case "agentAuthTimeout":
+		return l.TurnAgentAuthTimeout()
+	case "agentAuthUnavailable":
+		return l.TurnAgentAuthUnavailable()
+	case "credentialLocked":
+		return l.TurnCredentialLocked()
+	case provider.PlanUnavailable:
+		return l.TurnPlanUnavailable()
+	default:
+		return l.TurnFailed()
+	}
+}
+
 func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 	m := core.Untracked(cx, get)
 	if m.Role == "turnFailure" {
 		title := dynamicText(cx, func() string {
-			l := locales.For(cx)
-			switch get().FailureCode {
-			case "invalid_api_key":
-				return l.TurnInvalidKey()
-			case "unauthorized":
-				return l.TurnUnauthorized()
-			case "rateLimitExceeded":
-				return l.TurnRateLimit()
-			case "usageLimitExceeded":
-				return l.TurnUsageLimit()
-			case "contextWindowExceeded":
-				return l.TurnContextLimit()
-			case "modelNotFound":
-				return l.TurnModelMissing()
-			case "sessionBusy":
-				return l.TurnSessionBusy()
-			case "sendUnconfirmed":
-				return l.TurnSendUnconfirmed()
-			case "replyDisconnected":
-				return l.TurnReplyDisconnected()
-			case "agentLoginExpired":
-				return l.TurnAgentLoginExpired()
-			case "credentialLocked":
-				return l.TurnCredentialLocked()
-			case "planUnavailable":
-				return l.TurnPlanUnavailable()
-			default:
-				return l.TurnFailed()
-			}
+			return turnFailureText(locales.For(cx), get().FailureCode, str(s.selected, "providerId"))
 		}, 13, false)
 		title.Style.FlexShrink = core.Shrink(1)
 		return core.View{TestID: "message-" + m.ID, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(9, 12), CornerRadius: 8, BorderWidth: 1}, StyleFunc: func() core.Style { return core.Style{BorderColor: palette(cx).border} }, Children: []core.Node{glyph(cx, lucide.CircleAlert, 16), title}}
@@ -521,7 +555,13 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 	}
 	content := []core.Node{}
 	if user {
-		content = append(content, s.userImageGallery(cx, get), s.attachmentGallery(cx, get, true))
+		// Keep the original exports available to matching links in the body.
+		inputs := core.NewMemoFunc(cx, func() Message {
+			m := get()
+			m.Attachments = userInputAttachments(m)
+			return m
+		}, nil)
+		content = append(content, s.userImageGallery(cx, inputs.Get), s.attachmentGallery(cx, inputs.Get, true))
 	}
 	bodyText := smoothReply(cx, func() string {
 		if user {
@@ -539,23 +579,51 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 	}
 	var stream *textview.MarkdownStream
 	document := func(source string) textview.Document {
-		cwd := str(s.selected, "cwd")
-		if cwd == "" {
-			cwd = str(object(s.transcript["session"]), "cwd")
-		}
+		links := messageLinks{cwd: s.messageCWD(), local: s.localFileActions(cx)}
 		if !user && rendered().live {
 			if stream == nil {
 				stream = textview.NewMarkdownStream(textview.Options{Streaming: true})
 			}
-			return decorateMessageDocument(stream.Update(source), source, cwd)
+			return links.decorate(stream.Update(source), source)
 		}
 		stream = nil
-		return messageDocument(source, cwd, rendered().live)
+		return links.decorate(textview.ParseWith(source, textview.Options{Streaming: rendered().live}), source)
 	}
 	bubbleRef := new(core.Ref)
 	var linkPoint *core.Point
+	var pictures messagePictures
+	withPictures := func() Message { return pictures.include(get()) }
 	renderedText := func() string { return rendered().text }
-	body := ui.TextView{DocumentFunc: func() textview.Document { return document(renderedText()) }, CustomSpan: sourceReferenceSpan,
+	maxBodyWidth := choose(user, core.Points(680), core.Points(820))
+	var linkWidth *core.Signal[core.Points]
+	openLink := func(href string) {
+		if linkPoint == nil {
+			linkPoint = downloadOrigin(bubbleRef)
+		}
+		s.openLinkFrom(cx, get(), href, linkPoint)
+		linkPoint = nil
+	}
+	var holdLink func(string, core.Point)
+	if cx.Env().Desktop() {
+		linkWidth = core.NewSignal(cx, maxBodyWidth)
+	} else {
+		var menu core.Node
+		menu, holdLink = s.touchLinkMenu(cx, openLink)
+		content = append(content, menu)
+	}
+	body := ui.TextView{DocumentFunc: func() textview.Document { return document(renderedText()) },
+		CustomSpan: func(node textview.Custom) core.Span {
+			if target, ok := node.Data.(composerReference); ok {
+				return s.targetSpan(target)
+			}
+			if link, ok := node.Data.(messageLink); ok {
+				if holdLink != nil {
+					return touchLinkSpan(cx, node.Text, link, openLink, holdLink)
+				}
+				return s.messageLinkSpan(node.Text, link, linkWidth.Get, openLink, get)
+			}
+			return sourceReferenceSpan(node)
+		},
 		Plugins: diagramPlugins(func(cx *core.Scope, block textview.CodeBlock) core.Node {
 			return messageDiagram(cx, block, func() bool { return rendered().live })
 		}), RenderImage: func(cx *core.Scope, im textview.Image) core.Node {
@@ -572,26 +640,28 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 			return core.Dynamic(func(cx *core.Scope) core.Node {
 				a := resource.Get()
 				if a == nil {
-					return label(cx, choose(im.Alt != "", im.Alt, "图片不可用"), 13, true)
+					if u := webImageURL(im.Src); u != nil {
+						return pictures.tile(cx, s, u, im.Alt, withPictures)
+					}
+					return pictures.linkedTile(cx, s, im, withPictures)
 				}
-				return s.imageTile(cx, get, resource.Get)
+				return s.imageTile(cx, withPictures, resource.Get)
 			})
 		}, OpenLinks: false, OnLinkPress: func(e textview.LinkPressEvent) {
-			if linkPoint == nil {
-				linkPoint = downloadOrigin(bubbleRef)
-			}
-			s.openLinkFrom(cx, get(), e.URL, linkPoint)
-			linkPoint = nil
-		}, CodeBlockActions: []textview.CodeAction{{ID: textview.CopyAction, Label: "复制代码"}},
+			openLink(e.URL)
+		}, CodeBlockActions: []textview.CodeAction{{ID: textview.CopyAction, Label: locales.For(cx).CopyCode()}},
 		RenderCodeBlockAction: func(cx *core.Scope, a textview.CodeBlockAction) core.Node {
-			return core.View{TestID: "code-copy-icon", Tooltip: tooltipCard(cx, dynamicText(cx, func() string { return choose(a.Done(), "已复制", "复制代码") }, 12, false)), Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+			l := locales.For(cx)
+			return core.View{TestID: "code-copy-icon", Tooltip: tooltipCard(cx, dynamicText(cx, func() string { return choose(a.Done(), l.CopiedLabel(), l.CopyCode()) }, 12, false)), Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 				return core.View{TestID: choose(a.Done(), "code-copy-done", "code-copy-ready"), Children: []core.Node{glyph(cx, choose(a.Done(), lucide.Check, lucide.Copy), 16)}}
 			})}}
 		}, Styles: textview.Styles{textview.PartRoot: core.Style{FontSize: 15, LineHeight: 25, MinWidth: core.Pt(0), Width: bodyWidth}}, StyleOf: func(p textview.Part) core.Style {
 			c := palette(cx)
 			switch p {
-			case textview.PartRoot, textview.PartParagraph, textview.PartHeading, textview.PartCodeBlockCode, textview.PartKeyboard:
+			case textview.PartRoot, textview.PartParagraph, textview.PartHeading, textview.PartKeyboard:
 				return core.Style{Color: c.readingText}
+			case textview.PartCodeBlockCode:
+				return core.Style{Color: c.readingText, FontFamily: codeFont(cx)}
 			case textview.PartTable, textview.PartTableScroll:
 				// Fit the viewport to the message while keeping wide content scrollable.
 				return core.Style{MaxWidth: core.Pct(100), MinWidth: core.Pt(0)}
@@ -602,7 +672,7 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 			case textview.PartCodeBlockScroll:
 				return core.Style{Background: c.code, Padding: core.Edges{Top: 38, Left: 18, Right: 18, Bottom: 18}}
 			case textview.PartCode:
-				return core.Style{Color: c.brand, Background: c.code, CornerRadius: 4}
+				return core.Style{Color: c.brand, Background: c.code, CornerRadius: 4, FontFamily: codeFont(cx)}
 			case textview.PartLink, textview.PartFootnoteReference:
 				return core.Style{Color: c.brand, TextDecorationColor: c.brand.Faded(.5), Cursor: core.CursorPointer}
 			}
@@ -612,21 +682,36 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 	if user {
 		// A menu/selection belongs to these text views. Polls, delivery changes,
 		// and other messages must not dispose them while this text is unchanged.
-		text := core.NewMemo(cx, func() string { return displayText(get()) })
+		type userBody struct {
+			text  string
+			spans provider.PromptSpans
+		}
+		text := core.NewMemoFunc(cx, func() userBody {
+			m := get()
+			return userBody{executionText(m), m.PromptSpans}
+		}, func(a, b userBody) bool { return a.text == b.text && slices.Equal(a.spans, b.spans) })
 		bodyContent = core.Dynamic(func(cx *core.Scope) core.Node {
 			children := []core.Node{}
-			request, history := splitHistoryPrompt(text.Get())
+			input := text.Get()
+			request, history := splitHistoryPrompt(input.text)
 			if history != nil {
 				children = append(children, history.disclosure(cx))
 			}
-			for _, part := range messagecontent.Parse(request) {
+			parts := messagecontent.Parse(request)
+			if len(parts) > 1 && len(input.spans) > 0 {
+				// Structured question replies own separate text views.
+				parts = messagecontent.Parse(input.spans.PlainText(request))
+				input.spans = nil
+			}
+			for _, part := range parts {
 				if len(part.Replies) > 0 {
 					children = append(children, questionReplyCard(cx, part.Replies))
 				} else if strings.TrimSpace(part.Text) != "" {
 					text := part.Text
 					view := body
 					view.DocumentFunc = func() textview.Document {
-						return document(messagecontent.UserMarkdown(strings.TrimRight(text, " \t\r\n")))
+						links := messageLinks{cwd: s.messageCWD(), local: s.localFileActions(cx)}
+						return links.userDocument(text, input.spans)
 					}
 					children = append(children, view)
 				}
@@ -641,7 +726,7 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 			point := e.Touches[0].PagePosition
 			linkPoint = &point
 		}
-	}, TestID: "message-body-" + m.ID, Selectable: true, OnTextSelection: onSelection, Style: core.Style{UserSelect: core.UserSelectText, Width: bodyWidth, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), MaxWidth: core.Pt(choose(user, core.Points(680), core.Points(820)))}, StyleFunc: func() core.Style {
+	}, TestID: "message-body-" + m.ID, Selectable: true, OnTextSelection: onSelection, Style: core.Style{UserSelect: core.UserSelectText, Width: bodyWidth, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), MaxWidth: core.Pt(maxBodyWidth)}, StyleFunc: func() core.Style {
 		if user {
 			if s.timeline != nil && s.timeline.highlight != nil && s.timeline.highlight.Get() == get().ID {
 				return core.Style{Background: palette(cx).accent.Faded(.19), CornerRadius: 16, Padding: core.Symmetric(10, 16)}
@@ -665,11 +750,12 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 		content = append(content, s.attachmentGallery(cx, get, false))
 	}
 	actions := core.Show{When: func() bool { return !get().Live && get().Delivery != "sending" }, Then: func(cx *core.Scope) core.Node {
+		l := locales.For(cx)
 		copyAction := s.copyButton(cx, "copy-message-"+m.ID, "", "ghost", func() string { return messageCopyText(get()) })
 		stamp := dynamicText(cx, func() string {
 			ts := get().Timestamp
 			if ts == 0 {
-				return "时间未知"
+				return l.UnknownTime()
 			}
 			return s.localTime(time.UnixMilli(ts)).Format("15:04")
 		}, 11, true)
@@ -678,38 +764,61 @@ func (s *State) message(cx *core.Scope, get func() Message) core.Node {
 		if user {
 			retryAction := core.Show{When: func() bool { return get().Delivery == "failed" }, Then: func(cx *core.Scope) core.Node {
 				retry := button(cx, "retry-message-"+m.ID, "", lucide.RotateCcw, "ghost", func() { s.retryOutgoing(m.ID) }).(core.View)
-				retry.Label = "重试发送"
-				retry.Tooltip = tooltipCard(cx, label(cx, "重试发送", 12, false))
+				retry.Label = l.RetrySend()
+				retry.Tooltip = tooltipCard(cx, label(cx, l.RetrySend(), 12, false))
 				retry.Disabled = func() bool { return !s.canSubmitMessage() }
 				return retry
 			}}
 			children = []core.Node{stamp, retryAction, copyAction}
 			margin = core.Edges{Right: -buttonHorizontalPadding}
 		}
+		resolving := func() bool { return m.ID != "" && s.linkLookup.pending.Get() == m.ID }
+		children = append(children, core.Show{When: resolving, Then: func(cx *core.Scope) core.Node {
+			return actionSpinner(cx, "link-loading-"+m.ID, locales.For(cx).PreviewLoading(), false, 14)
+		}})
 		return core.View{TestID: "message-actions-" + m.ID, Style: core.Style{Height: core.Pt(32), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Margin: margin}, StyleFunc: func() core.Style {
-			visible := hover.Get() || s.narrowLayout() || get().Delivery == "failed"
+			visible := resolving() || hover.Get() || s.narrowLayout() || get().Delivery == "failed"
 			return core.Style{Opacity: core.Alpha(choose(visible, float32(1), float32(0))), PointerEvents: choose(visible, core.PointerEventsAuto, core.PointerEventsNone)}
 		}, Children: children}
 	}}
 	if user {
 		state := core.NewMemo(cx, func() string { return get().Delivery })
+		content = append(content, core.Show{When: func() bool {
+			return state.Get() == "failed" && provider.FailureMessage(get().FailureCode) != ""
+		}, Then: func(cx *core.Scope) core.Node {
+			return dynamicText(cx, func() string {
+				return turnFailureText(locales.For(cx), get().FailureCode, str(s.selected, "providerId"))
+			}, 13, false)
+		}})
 		delivery := core.Dynamic(func(cx *core.Scope) core.Node {
+			l := locales.For(cx)
 			var feedback core.Node
 			switch state.Get() {
 			case "failed":
-				feedback = label(cx, "发送失败", 11, true)
+				feedback = label(cx, l.SendFailed(), 11, true)
 			case "uncertain":
-				feedback = label(cx, "发送结果待确认", 11, true)
+				feedback = label(cx, l.SendResultUnconfirmed(), 11, true)
 			default:
 				return nil
 			}
-			return core.View{TestID: "delivery-" + m.ID, Tooltip: tooltipCard(cx, dynamicText(cx, func() string { return get().DeliveryError }, 12, false)), Style: core.Style{JustifyContent: core.JustifyCenter}, Children: []core.Node{feedback}}
+			return core.View{TestID: "delivery-" + m.ID, Role: core.RoleStatus, Style: core.Style{JustifyContent: core.JustifyCenter}, Children: []core.Node{feedback}}
 		})
 		content = append(content, core.View{Style: core.Style{Direction: core.Row, Height: core.Pt(32), AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{delivery, actions}})
 	} else {
 		content = append(content, actions)
 	}
-	return core.View{TestID: "message-" + m.ID, OnMouseEnter: func(core.MouseEvent) { hover.Set(true) }, OnMouseLeave: func(core.MouseEvent) { hover.Set(false) }, Style: core.Style{AlignItems: choose(user, core.AlignEnd, core.AlignStretch), Padding: core.Edges{Top: 10, Bottom: 10}, Width: core.Pct(100), MinWidth: core.Pt(0)}, Children: content}
+	return core.View{TestID: "message-" + m.ID, OnLayout: func(b core.Bounds) {
+		if linkWidth == nil {
+			return
+		}
+		// Desktop links measure at their intrinsic size. Bound long
+		// URLs by the available row, even when the user bubble shrinks.
+		width := min(b.Size.Width, maxBodyWidth)
+		if user {
+			width -= 32
+		}
+		linkWidth.Set(max(1, width))
+	}, OnMouseEnter: func(core.MouseEvent) { hover.Set(true) }, OnMouseLeave: func(core.MouseEvent) { hover.Set(false) }, Style: core.Style{AlignItems: choose(user, core.AlignEnd, core.AlignStretch), Padding: core.Edges{Top: 10, Bottom: 10}, Width: core.Pct(100), MinWidth: core.Pt(0)}, Children: content}
 }
 
 type replyFrame struct {
@@ -777,8 +886,11 @@ func (s *State) activity(cx *core.Scope, get func() Message) core.Node {
 	open := core.NewSignal(cx, false)
 	hover := core.NewSignal(cx, false)
 	tools := func() []Object { return get().Tools }
-	summary := core.NewMemo(cx, func() activitySummary { return summarizeActivity(get()) })
+	summary := core.NewMemo(cx, func() activitySummary { return activityHeading(locales.For(cx), get()) })
 	title := func() string { return summary.Get().title }
+	// A command can finish while the Agent is still processing its result.
+	// Keep the live tail lit across the switch from action to count.
+	active := func() bool { return get().Live && s.connected() && len(s.approvals) == 0 }
 	color := func() core.Color {
 		if hover.Get() {
 			return ui.Mix(palette(cx).mutedText, palette(cx).foreground, .65)
@@ -786,9 +898,29 @@ func (s *State) activity(cx *core.Scope, get func() Message) core.Node {
 		return palette(cx).mutedText
 	}
 	icon := core.Icon{SVGFunc: func() *core.SVG { return activityType(summary.Get().kind).icon() }, Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Color: color()} }}
-	return core.View{TestID: "tool-group", Style: core.Style{Padding: core.Edges{Top: 10, Bottom: 10}, Gap: 8}, Children: []core.Node{core.View{TestID: "tool-group-toggle", Role: core.RoleButton, ShowsExpanded: true, Expanded: open.Get, LabelFunc: title, OnMouseEnter: func(core.MouseEvent) { hover.Set(true) }, OnMouseLeave: func(core.MouseEvent) { hover.Set(false) }, OnPress: func(core.PressEvent) { open.Set(!open.Get()) }, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 9, Padding: core.Symmetric(8, 0), CornerRadius: 8}, StyleFunc: func() core.Style {
-		return core.Style{Active: &core.Style{Opacity: core.Alpha(.65)}, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: palette(cx).focus}}
-	}, Children: []core.Node{icon, activityText(cx, title, 12, color, func() bool { return summary.Get().running && s.connected() }), core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node { return glyph(cx, lucide.ChevronUp, 12) }}}}, core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
+	integration := func() bool {
+		return summary.Get().kind == "integration"
+	}
+	arrow := core.Icon{SVGFunc: func() *core.SVG {
+		if integration() {
+			if open.Get() {
+				return lucide.ChevronDown()
+			}
+			return lucide.ChevronRight()
+		}
+		return lucide.ChevronUp()
+	}, Style: core.Style{Width: core.Pt(13), Height: core.Pt(13), FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Color: color()} }}
+	lines := choose(core.Untracked(cx, integration), 2, 1)
+	toggle := core.View{TestID: "tool-group-toggle", Role: core.RoleButton, ShowsExpanded: true, Expanded: open.Get, LabelFunc: title,
+		OnMouseEnter: func(core.MouseEvent) { hover.Set(true) }, OnMouseLeave: func(core.MouseEvent) { hover.Set(false) }, OnPress: func(core.PressEvent) { open.Set(!open.Get()) },
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 9, Padding: core.Symmetric(8, 0), CornerRadius: 8}, StyleFunc: func() core.Style {
+			return core.Style{Active: &core.Style{Opacity: core.Alpha(.65)}, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: palette(cx).focus}}
+		}, Children: []core.Node{icon, activityText(cx, title, 12, lines, color, active),
+			core.Show{When: func() bool { return integration() || open.Get() }, Then: func(*core.Scope) core.Node { return arrow }}}}
+	return core.View{TestID: "tool-group", Style: core.Style{Padding: core.Edges{Top: 10, Bottom: 10}, Gap: 8}, Children: []core.Node{toggle, core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
+		if integration() {
+			return integrationSteps(cx, get)
+		}
 		return core.List{Count: func() int { return len(tools()) }, EstimatedSize: 36, StyleFunc: func() core.Style {
 			return core.Style{Height: core.Pt(core.Points(min(8, len(tools()))) * 44), MaxHeight: core.Pt(352)}
 		}, Row: func(cx *core.Scope, r core.ListRow) core.Node {
@@ -800,19 +932,20 @@ func (s *State) activity(cx *core.Scope, get func() Message) core.Node {
 				t := v[r.Index()]
 				acts := objects(t["activities"])
 				parts := []core.Node{}
+				l := locales.For(cx)
 				for _, a := range acts {
 					title, d := str(a, "title"), str(a, "detail")
 					kind := str(a, "kind")
 					if (kind == "command" || kind == "execute") && d != "" {
-						title = "运行命令"
+						title = l.ActivityCommand()
 					}
-					parts = append(parts, row(glyph(cx, activityType(kind).icon, 13), label(cx, title, 12, true)))
+					parts = append(parts, row(glyph(cx, activityTypeFor(l, kind).icon, 13), label(cx, title, 12, true)))
 					if d != "" {
 						parts = append(parts, label(cx, d, 11, true))
 					}
 				}
 				if len(parts) == 0 {
-					parts = append(parts, label(cx, choose(str(t, "status") == "completed", "操作已完成", "正在执行…"), 12, true))
+					parts = append(parts, label(cx, choose(str(t, "status") == "completed", l.ActivityStepDone(), l.ActivityStepRunning()), 12, true))
 				}
 				return core.View{Style: core.Style{Padding: core.Symmetric(6, 0), Gap: 4}, Children: parts}
 			})
@@ -823,23 +956,14 @@ func (s *State) composer(cx *core.Scope) core.Node {
 	return core.Show{When: func() bool { s.read(); return s.sessionWriteAccess() == writeLocked }, Then: s.lockedComposer, Else: s.editableComposer}
 }
 
-func messageSubmitBehavior(cx *core.Scope) core.SubmitBehavior {
-	return choose(isMobile(cx), core.SubmitBehaviorNewline, core.SubmitBehaviorSubmit)
-}
-
 func (s *State) editableComposer(cx *core.Scope) core.Node {
+	s.watchQuotaSends(cx)
 	return s.editableComposerLayout(cx, false)
 }
 
 func (s *State) editableComposerLayout(cx *core.Scope, centered bool) core.Node {
 	s.watchComposerControls(cx)
 	input := &core.Ref{}
-	s.composerRef = input
-	cx.Cleanup(func() {
-		if s.composerRef == input {
-			s.composerRef = nil
-		}
-	})
 	key, generation := s.key(), s.sessionGeneration
 	entryID := fmt.Sprintf("composer-entry-%d", generation)
 	focusRequested, passiveFocus := false, false
@@ -869,132 +993,56 @@ func (s *State) editableComposerLayout(cx *core.Scope, centered bool) core.Node 
 			})
 		})
 	})
-	inputHeight := core.NewSignal(cx, core.Points(56))
 	running := func() bool { s.read(); return s.connected() && activeTurn(s.transcript) != nil }
 	disabled := func() bool { s.read(); return !s.connected() || !s.draftReady() }
 	compact := s.width.GetUntracked() < compactBreakpoint
-	editing := core.NewSignal(cx, false)
 	modelOpen := core.NewSignal(cx, false)
-	expanded := core.NewMemo(cx, func() bool { return compact && (modelOpen.Get() || editing.Get() || s.draft.Get() != "") })
-	activate := func() {
-		if compact {
-			editing.Set(true)
-		}
-	}
-	beginEdit := func() {
-		activate()
-		s.beginDraftEdit()
-	}
-	field := editorInput{
-		Ref: input, TestID: "chat-input", Label: "消息", Placeholder: "发送消息…",
-		Disabled: func() bool { s.read(); return !s.draftReady() || s.bindingProject() },
-		Value:    s.draft.Get, Multiline: true, NoAutoCorrect: true, SubmitBehavior: messageSubmitBehavior(cx),
-		OnChange: func(text string) {
-			if text != s.draft.GetUntracked() {
-				activate()
-			}
-			s.changeDraft(text)
-		},
-		OnKeyPress: func(key string) {
-			activate()
-			if key != "Enter" {
-				s.beginDraftEdit()
-			}
-		},
-		OnCompositionChange: func(c core.Composition) {
-			if c.Composing {
-				beginEdit()
-			}
-		},
-		OnSubmit: func(text string) { s.submitDraft(text, choose(running(), "steer", "send")) }, OnPaste: func(e core.PasteEvent) {
-			beginEdit()
-			if !isMobile(cx) {
-				s.paste(cx, e)
-			}
-		}, OnContentSizeChange: func(size core.Size) { inputHeight.Set(max(56, size.Height+12)) }, Style: core.Style{FontSize: 14, LineHeight: 23}, StyleFunc: func() core.Style {
-			height := min(168, inputHeight.Get())
-			padding := core.Symmetric(10, 4)
-			if compact {
-				padding = core.Symmetric(0, 4)
-				if !expanded.Get() {
-					height = 23
-				} else {
-					s.read()
-					height = min(max(40, inputHeight.Get()-12), compactEditorLimit(cx, 23, 7, len(s.uploads) > 0))
-					padding = core.Symmetric(0, 9)
-				}
-			}
-			return textInputStyle(cx).Merge(core.Style{Height: core.Pt(height), Padding: padding})
-		}}
-	attach := core.Show{When: func() bool { return s.agentCapability("imageInput") || s.agentCapability("fileInput") }, Then: func(cx *core.Scope) core.Node {
-		v := labelledIconButton(cx, "attach-files", "添加附件", lucide.Plus, func() { s.chooseFiles(cx) }).(core.View)
-		if compact {
-			v.Style.Width, v.Style.Height = core.Pt(44), core.Pt(44)
-			v.Style.Padding = core.All(0)
-		}
-		v.Disabled = disabled
-		return v
-	}}
-	action := s.composerActionButton(cx, running)
-	model := s.composerModelPicker(cx, running, modelOpen)
-	var body core.Node
-	if centered {
-		styleStartEditor(cx, &field, core.NewSignal(cx, core.Points(46)))
-	}
-	if compact && !centered {
-		// The first programmatic focus is for hardware keyboards. Only an
-		// editing gesture, key or subsequent focus should expand the field.
-		field.OnFocus = func() {
-			if !passiveFocus {
-				activate()
-			}
-			passiveFocus = false
-		}
-		body = s.compactComposerBody(cx, field, attach, model, action, editing, expanded.Get)
-	} else {
-		body = core.Group{field, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10}, Children: []core.Node{attach, s.composerSettingsRow(cx), spacer(), model, action}}}
-	}
-	inset := choose(compact, core.Points(10), 18)
-	container := core.Style{AlignItems: core.AlignCenter, Padding: core.Edges{Top: 6, Left: inset, Right: inset, Bottom: inset}}
+	card := s.composerCard(cx, composerContent{
+		centered: centered, input: input, modelOpen: modelOpen.Get,
+		passiveFocus: func() bool { passive := passiveFocus; passiveFocus = false; return passive },
+		disabled:     func() bool { s.read(); return !s.draftReady() || s.bindingProject() },
+		submit:       func(text string) { s.submitDraft(text, s.inputMethod(running())) },
+		model:        s.composerModelPicker(cx, running, modelOpen), settings: s.composerSettingsRow,
+		canAttach:      func() bool { return s.agentCapability("imageInput") || s.agentCapability("fileInput") },
+		attachDisabled: disabled,
+		action:         s.sessionComposerAction(cx, running),
+	})
+	inset := composerInset(compact)
+	container := core.Style{AlignItems: core.AlignCenter, MinHeight: core.Pt(0), Padding: core.Edges{Top: 6, Left: inset, Right: inset, Bottom: inset}}
 	if centered {
 		container = core.Style{Width: core.Pct(100), MaxWidth: core.Pt(startComposerWidth), MinWidth: core.Pt(0)}
 	}
-	cardContent := []core.Node{core.Show{When: func() bool { s.read(); return len(s.uploads) > 0 }, Then: func(cx *core.Scope) core.Node { return s.uploadPreviews(cx) }}, body}
-	var card core.View
-	if centered {
-		card = startComposerCard(cx, "composer-card", cardContent...)
-	} else {
-		card = core.View{TestID: "composer-card", Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(860), Padding: choose(compact, core.Symmetric(3, 5), core.All(12)), CornerRadius: choose(compact, core.Points(25), 18), BorderWidth: 1, Gap: choose(compact, core.Points(4), 10)}, StyleFunc: func() core.Style {
-			c := palette(cx)
-			return core.Style{Background: c.elevated, BorderColor: c.border, Color: c.foreground, Shadows: []core.BoxShadow{{Offset: core.Point{Y: 5}, Blur: 20, Color: core.RGB(0x000000).Faded(choose(cx.Dark(), float32(.18), float32(.07)))}}}
-		}, Children: cardContent}
-	}
-	return core.View{TestID: entryID, Style: container, Children: []core.Node{core.Show{When: s.errorAtComposer, Then: func(cx *core.Scope) core.Node { return s.errorOverlay(cx, true) }}, s.messageQueueView(cx), core.Show{When: func() bool { s.read(); return s.draftSaveFailed }, Then: func(cx *core.Scope) core.Node {
-		return button(cx, "retry-save-draft", "重试保存草稿", lucide.RotateCcw, "ghost", func() { s.draftSaveFailed = false; s.draftWriter.retry(); s.changed() })
+	return core.View{TestID: entryID, Style: container, Children: []core.Node{core.Show{When: s.errorAtComposer, Then: func(cx *core.Scope) core.Node { return s.errorOverlay(cx, true) }}, s.draftCreationStatus(), s.messageQueueView(cx), s.quotaSendRows(cx), core.Show{When: func() bool { s.read(); return s.draftSaveFailed }, Then: func(cx *core.Scope) core.Node {
+		return button(cx, "retry-save-draft", locales.For(cx).RetrySaveDraft(), lucide.RotateCcw, "ghost", func() { s.draftSaveFailed = false; s.draftWriter.retry(); s.changed() })
 	}}, core.Show{When: func() bool { s.read(); return s.draftLoads[s.key()] == "failed" }, Then: func(cx *core.Scope) core.Node {
-		return button(cx, "retry-draft", "重试恢复草稿", lucide.RotateCcw, "ghost", func() { s.loadDraft(); s.changed() })
+		return button(cx, "retry-draft", locales.For(cx).RetryLoadDraft(), lucide.RotateCcw, "ghost", func() { s.loadDraft(); s.changed() })
 	}}, card}}
 }
 
-func (s *State) composerActionButton(cx *core.Scope, running func() bool) core.Node {
+func (s *State) sessionComposerAction(cx *core.Scope, running func() bool) composerAction {
 	stop := core.NewMemo(cx, func() bool { return s.canInterrupt() && !s.hasDraftContent() })
-	busy := func() bool { return s.pendingSend() != "" }
+	scheduled := core.NewMemo(cx, s.quotaLimited)
+	busy := func() bool { return s.pendingSend() != "" || !stop.Get() && s.quotaBusy() }
 	disabled := func() bool { return !stop.Get() && !s.canSend() }
-	iconColor := func() core.Color {
-		c := palette(cx)
-		if conversationGlass(cx) {
-			return c.foreground
-		}
-		return c.background
-	}
+	queued := func() bool { return s.inputMethod(running()) == "queue.add" }
 	label := func() string {
+		l := locales.For(cx)
 		switch s.pendingSend() {
 		case "interrupt":
-			return "正在停止生成"
+			return l.StoppingGeneration()
 		case "":
-			return choose(stop.Get(), "停止生成", "发送消息")
+			if !stop.Get() && s.quotaBusy() {
+				return l.QuotaChecking()
+			}
+			if !stop.Get() && scheduled.Get() {
+				return l.QuotaSend()
+			}
+			if !stop.Get() && queued() {
+				return l.QueueMessage()
+			}
+			return choose(stop.Get(), l.StopGeneration(), l.SendMessage())
 		default:
-			return "正在发送"
+			return l.SendingMessage()
 		}
 	}
 	reason := func() string {
@@ -1003,46 +1051,52 @@ func (s *State) composerActionButton(cx *core.Scope, running func() bool) core.N
 		}
 		return ""
 	}
-	return core.View{TestID: "send-message", Role: core.RoleButton, LabelFunc: label, AccessibilityDescriptionFunc: reason,
-		Tooltip: tooltipCard(cx, dynamicText(cx, func() string {
-			if text := reason(); text != "" {
-				return text
-			}
-			return label()
-		}, 12, false)), Busy: busy, Disabled: disabled,
-		OnPress: func(core.PressEvent) {
+	directMethod := func() string {
+		if running() {
+			return "steer"
+		}
+		return "send"
+	}
+	return composerAction{
+		id: "send-message", loadingID: "send-loading", menuID: "send-delivery-menu", label: label, reason: reason,
+		busy: busy, disabled: disabled, stop: stop.Get, queued: queued, scheduled: scheduled.Get,
+		press: func() {
 			if stop.Get() {
 				s.send("interrupt")
 				return
 			}
-			s.send(choose(running(), "steer", "send"))
+			s.send(s.inputMethod(running()))
 		},
-		Style: core.Style{Width: core.Pt(36), Height: core.Pt(36), CornerRadius: 18, FlexShrink: core.Shrink(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-		StyleFunc: func() core.Style {
-			if conversationGlass(cx) {
-				st := pressStyle(cx)
-				st.GlassEffect, st.Color = core.GlassRegular, iconColor()
-				st.GlassInteractive = !disabled() && !busy()
-				if !busy() && disabled() {
-					st.Color = palette(cx).mutedText.Faded(.65)
-				}
-				return st
-			}
-			st := filledButtonStyle(cx)
-			if !busy() && disabled() {
-				st.Opacity = core.Alpha(.35)
-			}
-			return st
+		menuEnabled: func() bool {
+			return !stop.Get() && !busy() && !scheduled.Get() && s.hasDraftContent()
 		},
-		Children: []core.Node{core.Show{When: busy, Then: func(cx *core.Scope) core.Node {
-			return ui.Spinner{TestID: "send-loading", LabelFunc: label, Variant: ui.SpinnerSpokes, Size: 18, Tint: iconColor}
-		}, Else: func(cx *core.Scope) core.Node {
-			return core.Show{When: stop.Get, Then: func(cx *core.Scope) core.Node {
-				return core.View{Style: core.Style{Width: core.Pt(11), Height: core.Pt(11), CornerRadius: 2}, StyleFunc: func() core.Style { return core.Style{Background: iconColor()} }}
-			}, Else: func(cx *core.Scope) core.Node {
-				return core.Icon{SVG: lucide.ArrowUp(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}
-			}}
-		}}},
+		menu: func(cx *core.Scope) []contextMenuItem {
+			l := locales.For(cx)
+			return []contextMenuItem{
+				{
+					TestID: "send-delivery-direct",
+					Text:   l.SendDirect(),
+					Icon:   lucide.ArrowUp,
+					Disabled: func() bool {
+						return !s.canSendMethod(directMethod())
+					},
+					OnSelect: func() {
+						s.send(directMethod())
+					},
+				},
+				{
+					TestID: "send-delivery-queue",
+					Text:   l.SendQueue(),
+					Icon:   lucide.ListEnd,
+					Disabled: func() bool {
+						return !s.canSendMethod("queue.add")
+					},
+					OnSelect: func() {
+						s.send("queue.add")
+					},
+				},
+			}
+		},
 	}
 }
 
@@ -1061,12 +1115,13 @@ func (s *State) approvalCard(cx *core.Scope, a Object, rowIndex func() int) core
 		}
 		buttons = append(buttons, button(cx, "approval-option-"+str(a, "id")+"-"+str(o, "id"), str(o, "name"), nil, style, func() { s.decision(a, str(o, "id")) }))
 	}
+	l := locales.For(cx)
 	if flag(params, "input") {
 		value := core.NewSignal(cx, str(params, "value"))
-		buttons = append(buttons, editorInput{TestID: "approval-input-" + str(a, "id"), Label: "Agent 请求的内容", Value: value.Get, OnChange: value.Set, Multiline: true, Style: core.Style{MinHeight: core.Pt(72), MaxHeight: core.Pt(180)}, StyleFunc: func() core.Style { return textInputStyle(cx) }}, button(cx, "approval-submit-"+str(a, "id"), "提交", nil, "primary", func() { s.answerApproval(a, value.Get()) }))
+		buttons = append(buttons, editorInput{TestID: "approval-input-" + str(a, "id"), Label: l.ApprovalInputLabel(), Value: value.Get, OnChange: value.Set, Multiline: true, Style: core.Style{MinHeight: core.Pt(72), MaxHeight: core.Pt(180)}, StyleFunc: func() core.Style { return textInputStyle(cx) }}, button(cx, "approval-submit-"+str(a, "id"), l.DialogSubmit(), nil, "primary", func() { s.answerApproval(a, value.Get()) }))
 	}
 	if len(buttons) == 0 {
-		buttons = []core.Node{button(cx, "approve-"+str(a, "id"), "允许", nil, "primary", func() { s.decision(a, "accept") }), button(cx, "deny-"+str(a, "id"), "拒绝", nil, "outline", func() { s.decision(a, "decline") })}
+		buttons = []core.Node{button(cx, "approve-"+str(a, "id"), l.DialogAllow(), nil, "primary", func() { s.decision(a, "accept") }), button(cx, "deny-"+str(a, "id"), l.DialogDeny(), nil, "outline", func() { s.decision(a, "decline") })}
 	}
 	for i, node := range buttons {
 		if v, ok := node.(core.View); ok {
@@ -1075,13 +1130,13 @@ func (s *State) approvalCard(cx *core.Scope, a Object, rowIndex func() int) core
 		}
 	}
 	buttons = append(buttons, core.Show{When: func() bool { return s.actionPending(s.approvalKey(a)) }, Then: func(cx *core.Scope) core.Node {
-		return row(actionSpinner(cx, "approval-loading-"+str(a, "id"), "正在提交授权", false, 16), label(cx, "正在提交…", 12, true))
+		return row(actionSpinner(cx, "approval-loading-"+str(a, "id"), l.ApprovalSubmitting(), false, 16), label(cx, l.ApprovalSubmittingEllipsis(), 12, true))
 	}})
 	title := str(params, "title")
 	if title == "" {
 		title = str(a, "method")
 	}
-	return s.messageInset(cx, card(cx, label(cx, "Agent 请求授权", 14, false), label(cx, title, 12, true), core.View{Style: core.Style{Gap: 8}, Children: buttons}))
+	return s.messageInset(cx, card(cx, label(cx, l.ApprovalTitle(), 14, false), label(cx, title, 12, true), core.View{Style: core.Style{Gap: 8}, Children: buttons}))
 }
 
 func (s *State) workspaceSurface(cx *core.Scope) core.Style {

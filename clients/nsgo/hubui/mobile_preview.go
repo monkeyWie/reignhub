@@ -1,6 +1,8 @@
 package hubui
 
 import (
+	"context"
+
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/webpreview"
 	"github.com/nsgo-dev/nsgo/core"
@@ -8,6 +10,12 @@ import (
 )
 
 const initialPreviewFraction float32 = .58
+
+type mobilePreviewSetup struct {
+	failed *core.Signal[bool]
+	cancel context.CancelFunc
+	retry  func()
+}
 
 func (s *State) releasePreviewMapping(m *webpreview.Mapping) {
 	for win, p := range s.previewWindows {
@@ -46,7 +54,18 @@ func (s *State) withMobilePreview(cx *core.Scope, workspace core.Node) core.Node
 		}
 		return core.Untracked(cx, func() core.Node {
 			closePreview := func() { s.mobilePreview.Set(nil); s.previewFraction.Set(0) }
-			children := s.previewContent(cx, *p, closePreview, func() { s.previewFraction.Set(0) })
+			hide := func() { s.previewFraction.Set(0) }
+			var children []core.Node
+			if setup := p.setup; setup != nil {
+				cx.Cleanup(setup.cancel)
+				children = []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+					return mobilePreviewConnection(cx, p.source.Host, setup.failed.Get(), setup.retry, closePreview, hide)
+				})}
+			} else if p.mapping != nil {
+				children = []core.Node{s.mappedPreview(cx, *p, closePreview, hide)}
+			} else {
+				children = s.previewContent(cx, *p, closePreview, hide)
+			}
 			var start float32
 			grip := core.View{TestID: "web-preview-divider", Role: core.RoleButton, Label: locales.For(cx).ResizeWebPreview(),
 				Style: core.Style{Height: core.Pt(32), FlexShrink: core.Shrink(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
@@ -88,4 +107,46 @@ func (s *State) withMobilePreview(cx *core.Scope, workspace core.Node) core.Node
 	return core.View{Style: fill, OnLayout: func(b core.Bounds) { height = b.Size.Height }, Children: []core.Node{preview, core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden}), StyleFunc: func() core.Style {
 		return core.Style{Display: choose(s.previewFraction.Get() == 1, core.DisplayNone, core.DisplayFlex)}
 	}, Children: []core.Node{workspace}}}}
+}
+
+// A mapping can outlive its upstream service. Check it before mounting the
+// system WebView. Hiding and resizing keep the existing page and its state.
+func (s *State) mappedPreview(cx *core.Scope, p servicePreview, closePreview, hide func()) core.Node {
+	ctx := cx.Context()
+	const (
+		checking = iota
+		unavailable
+		ready
+	)
+	state := core.NewSignal(cx, unavailable)
+	probe := func() {
+		if ctx.Err() != nil || state.GetUntracked() != unavailable {
+			return
+		}
+		state.Set(checking)
+		go func() {
+			err := p.mapping.Probe(ctx)
+			cx.Post(func() {
+				if ctx.Err() == nil {
+					state.Set(choose(err == nil, ready, unavailable))
+				}
+			})
+		}()
+	}
+	probe()
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		phase := state.Get()
+		if phase == ready {
+			return core.Group(s.previewContent(cx, p, closePreview, hide))
+		}
+		return mobilePreviewConnection(cx, p.source.Host, phase == unavailable, probe, closePreview, hide)
+	})
+}
+
+func mobilePreviewConnection(cx *core.Scope, host string, failed bool, retry, closePreview, hide func()) core.Node {
+	bar := mobilePreviewToolbar(cx, func() string { return host }, closePreview, hide, retry, func() bool { return !failed })
+	if failed {
+		return core.Group{previewFailure(cx, locales.For(cx).WebServiceUnavailable(), retry), bar}
+	}
+	return core.Group{mobilePreviewLoading(cx), bar}
 }

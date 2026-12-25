@@ -3,6 +3,8 @@ package transport
 import (
 	"errors"
 	"sync"
+
+	qframe "github.com/monkeyWie/qent/packet/frame"
 )
 
 type queuedResponse[T any] struct {
@@ -47,7 +49,7 @@ func (i *Inbox[T]) PushSequence(v T, size int, seq uint32) {
 	if _, exists := i.pending[seq]; seq <= i.delivered || exists {
 		return
 	}
-	if size < 0 || i.bytes+size > MaxPayload || len(i.pending)+len(i.queue)-i.head >= 8192 {
+	if size < 0 || i.bytes+size > qframe.MaxPayload || len(i.pending)+len(i.queue)-i.head >= 8192 {
 		i.err = errors.New("设备响应积压过多，已取消本次读取，请重试")
 		i.queue = nil
 		i.pending = nil

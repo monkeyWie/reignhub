@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/monkeyWie/qent/packet"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
-	"github.com/monkeyWie/reignhub/internal/nativepath"
 )
 
 var wssOrigin = regexp.MustCompile(`^wss://([a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])(:[0-9]+)?/?$`)
@@ -28,11 +28,11 @@ func authorizationKey(key ed25519.PrivateKey) []byte {
 
 // Credential exports the public TLS pin and a domain-separated membership derivation key.
 func Credential(key ed25519.PrivateKey) string {
-	return "rh1." + nativepath.Pin(key) + "." + b64.EncodeToString(authorizationKey(key))
+	return "rh1." + packet.Pin(key) + "." + b64.EncodeToString(authorizationKey(key))
 }
 
 type RelayNode struct {
-	nativepath.Endpoint
+	packet.Endpoint
 	secret []byte
 	Region string
 }
@@ -85,7 +85,7 @@ func ResolveNodes(nodes []NodeConfig) ([]RelayNode, error) {
 			if u.Port() == "443" {
 				authority = strings.TrimSuffix(authority, ":443")
 			}
-			wss = "wss://" + authority + "/p2p/v3/node"
+			wss = "wss://" + authority + "/p2p/v1/node"
 		}
 		addrs, err := native.Resolve()
 		if err != nil {
@@ -94,7 +94,7 @@ func ResolveNodes(nodes []NodeConfig) ([]RelayNode, error) {
 		if len(addrs.UDP) > 1 || len(addrs.TCP) > 1 || (len(addrs.UDP)+len(addrs.TCP) == 0 && wss == "") {
 			return nil, errors.New("each external relay requires an address and supports one endpoint per transport")
 		}
-		endpoint := nativepath.Endpoint{Pin: pin, WSS: wss}
+		endpoint := packet.Endpoint{Pin: pin, WSS: wss}
 		if len(addrs.UDP) > 0 {
 			endpoint.UDPAddress = addrs.UDP[0]
 		}

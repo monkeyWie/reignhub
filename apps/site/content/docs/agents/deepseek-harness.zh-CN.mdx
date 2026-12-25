@@ -1,0 +1,34 @@
+---
+title: DeepSeek Harness
+description: 安装 dsh，配置模型密钥，再检查 ACP 支持。
+---
+
+## 安装 DeepSeek Harness
+
+在运行 Agent 的电脑上安装 [Node.js](https://nodejs.org/)。先检查当前版本要求，再安装 [DeepSeek 官方软件包](https://github.com/deepseek-ai/deepseek-harness)。
+
+```sh
+npm view @deepseek-ai/dsh engines
+node --version
+```
+
+确认 Node.js 版本符合要求后，运行以下命令。出现帮助信息就说明这版支持 ReignHub 需要的启动方式。
+
+```sh
+npm install -g @deepseek-ai/dsh
+dsh --profile acp --help
+```
+
+## 配置模型
+
+在终端运行 `dsh web`，打开终端显示的本地网址。在 **设置 → 模型** 中填入 [DeepSeek API 密钥](https://platform.deepseek.com/) 并保存。使用其他服务时见 [模型配置指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.zh.md)。
+
+## 在 ReignHub 中启用
+
+1. 在安装 DeepSeek Harness 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **DeepSeek Harness**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **DeepSeek Harness**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+ReignHub 会自动运行 `dsh --profile acp`。若发消息时提示缺少密钥，检查 [ACP 配置](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/bundle/acp-app) 使用的模型服务和凭证。Windows 若只找到 `dsh.cmd`，参考 [Windows npm 配置](/docs/agents/acp#windows-npm)，脚本为 `@deepseek-ai/dsh/lib/bin.js`，后面保留 `"--profile", "acp"`。

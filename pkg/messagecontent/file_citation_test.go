@@ -2,7 +2,7 @@ package messagecontent
 
 import "testing"
 
-func TestFileCitationText(t *testing.T) {
+func TestAssistantText(t *testing.T) {
 	const cite = `:codex-file-citation{path="/Application Support/inputs/abc/域名 汇总.csv" artifact_kind="workbook" purpose="source"}`
 	const name = "`域名 汇总.csv`"
 	for _, tc := range []struct{ source, want string }{
@@ -16,12 +16,12 @@ func TestFileCitationText(t *testing.T) {
 		{"Example: " + cite, "Example: " + cite},
 		{cite + " extra", cite + " extra"},
 	} {
-		if got := FileCitationText(tc.source, false); got != tc.want {
+		if got := AssistantText(tc.source, false); got != tc.want {
 			t.Errorf("format %q: got %q, want %q", tc.source, got, tc.want)
 		}
 	}
 	const partial = "Answer\n\n:codex-file-citation{path=\"/demo"
-	if FileCitationText(partial, true) != "Answer\n\n" || FileCitationText(partial, false) != partial {
+	if AssistantText(partial, true) != "Answer\n\n" || AssistantText(partial, false) != partial {
 		t.Fatal("incomplete citation did not follow the streaming state")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
@@ -55,7 +56,7 @@ func (w *sessionStream) bridgeSnapshot(prior, latest Object) (Object, error) {
 	for {
 		cursor := str(page, "nextCursor")
 		if cursor == "" || seen[cursor] {
-			return nil, errors.New("历史消息的分页位置未更新，请重试")
+			return nil, errors.New(locales.Current().HistoryPageNotUpdated())
 		}
 		seen[cursor] = true
 		v, err := rpc(w.ctx, w.s.api, w.target, w.provider, w.session, "transcript", Object{"cursor": cursor, "historyItems": persistence.PageSize, "fresh": true})
@@ -67,12 +68,12 @@ func (w *sessionStream) bridgeSnapshot(prior, latest Object) (Object, error) {
 		split := str(page, "partialTurn")
 		if len(turns) == 0 || str(older, "streamEpoch") != str(latest, "streamEpoch") ||
 			(split != "" && str(turns[len(turns)-1], "id") != split) || str(older, "nextCursor") == cursor {
-			return nil, errors.New("历史消息的分页边界已变化，请重试")
+			return nil, errors.New(locales.Current().HistoryBoundaryChanged())
 		}
 		for i, turn := range turns {
 			id := str(turn, "id")
 			if id == "" || turnIDs[id] && !(id == split && i == len(turns)-1) {
-				return nil, errors.New("历史消息的分页边界已变化，请重试")
+				return nil, errors.New(locales.Current().HistoryBoundaryChanged())
 			}
 			turnIDs[id] = true
 		}

@@ -93,13 +93,15 @@ type entry struct {
 	last       Snapshot
 }
 type Manager struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	cancel  context.CancelFunc
-	factory Factory
-	entries map[string]*entry
-	retired map[string]Scope
-	closed  bool
+	mu       sync.Mutex
+	ctx      context.Context
+	cancel   context.CancelFunc
+	factory  Factory
+	entries  map[string]*entry
+	retired  map[string]Scope
+	commands map[string]context.CancelFunc
+	files    map[string]*fileEntry
+	closed   bool
 }
 
 func New(ctx context.Context, factory Factory) *Manager {
@@ -475,6 +477,7 @@ func (m *Manager) startTerminationLocked(id string, e *entry) *termination {
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	m.closed = true
+	defer m.StopDirect()
 	m.cancel()
 	closings := make([]*termination, 0, len(m.entries))
 	for id, e := range m.entries {

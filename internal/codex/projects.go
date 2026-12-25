@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/monkeyWie/reignhub/internal/provider"
+	"github.com/monkeyWie/reignhub/internal/workspace"
 )
 
 type codexProject struct {
@@ -24,39 +26,72 @@ type projectIndex struct {
 	assignments map[string]provider.Project
 }
 
-// Project metadata is small and shared by every session page. Failure is
-// optional: older Agent servers can still list and control sessions normally.
+// Session pages share a project index. Only publish complete listings.
 func (p *Provider) refreshProjects(ctx context.Context) {
 	p.projectMu.Lock()
 	defer p.projectMu.Unlock()
-	if time.Since(p.projectsAt) < time.Minute {
+	if time.Now().Before(p.projectsRefreshAt) || ctx.Err() != nil {
 		return
 	}
-	p.projectsAt = time.Now()
+	// A failed refresh should not delay recovery for a full cache lifetime.
+	p.projectsRefreshAt = time.Now().Add(5 * time.Second)
+	index, err := p.readProjectIndex(ctx)
+	if err != nil {
+		if p.projects == nil {
+			p.projects = newProjectIndex(nil)
+			p.projects.loadDesktopAssignments(codexProjectHome())
+		}
+		return
+	}
+	p.projects = index
+	p.projectsRefreshAt = time.Now().Add(time.Minute)
+}
+
+func (p *Provider) readProjectIndex(ctx context.Context) (*projectIndex, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var projects []codexProject
-	cursor := ""
+	params := map[string]any{"limit": 100}
+	seen := map[string]bool{}
 	for {
 		var page struct {
 			Data       []codexProject
 			NextCursor string
 		}
-		if err := p.call(ctx, "project/list", map[string]any{"limit": 100, "cursor": cursor}, &page); err != nil {
-			if p.projects != nil {
-				return
-			}
-			break
+		if err := p.call(ctx, "project/list", params, &page); err != nil {
+			return nil, err
+		}
+		if seen[page.NextCursor] {
+			return nil, provider.ErrUnavailable
 		}
 		projects = append(projects, page.Data...)
-		if page.NextCursor == "" || page.NextCursor == cursor {
+		if page.NextCursor == "" {
 			break
 		}
-		cursor = page.NextCursor
+		// Codex treats even an empty cursor as an explicit sort anchor.
+		seen[page.NextCursor] = true
+		params["cursor"] = page.NextCursor
 	}
 	index := newProjectIndex(projects)
 	index.loadDesktopAssignments(codexProjectHome())
+	return index, nil
+}
+
+// Readers retain the published index after releasing projectMu. Publish a
+// copy so a confirmed project is available even between catalogue refreshes.
+func (p *Provider) rememberProject(project provider.Project, invalidate bool) {
+	p.projectMu.Lock()
+	defer p.projectMu.Unlock()
+	index := newProjectIndex(nil)
+	if p.projects != nil {
+		index.byID = maps.Clone(p.projects.byID)
+		index.assignments = p.projects.assignments
+	}
+	index.byID[project.ID] = project
 	p.projects = index
+	if invalidate {
+		p.projectsRefreshAt = time.Time{}
+	}
 }
 func newProjectIndex(projects []codexProject) *projectIndex {
 	index := &projectIndex{byID: map[string]provider.Project{}}
@@ -154,12 +189,26 @@ func (p *Provider) Projects(ctx context.Context) ([]provider.Project, error) {
 	if index == nil {
 		return nil, provider.ErrUnavailable
 	}
+	return index.list(), nil
+}
+
+// LiveProjects bypasses the sidebar cache for decisions that require a unique
+// checkout. Do not replace the shared snapshot or block its readers.
+func (p *Provider) LiveProjects(ctx context.Context) ([]provider.Project, error) {
+	index, err := p.readProjectIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return index.list(), nil
+}
+
+func (index *projectIndex) list() []provider.Project {
 	projects := make([]provider.Project, 0, len(index.byID))
 	for _, project := range index.byID {
 		projects = append(projects, project)
 	}
 	sort.Slice(projects, func(i, j int) bool { return projects[i].ID < projects[j].ID })
-	return projects, nil
+	return projects
 }
 
 func (project codexProject) info() provider.Project {
@@ -181,11 +230,15 @@ func (project codexProject) info() provider.Project {
 
 func (p *Provider) ReadProject(ctx context.Context, id string) (provider.Project, error) {
 	var out struct{ Project codexProject }
-	err := p.call(ctx, "project/read", map[string]string{"projectId": id}, &out)
-	if err == nil && out.Project.ID != id {
-		err = fmt.Errorf("Codex 未确认所选项目")
+	if err := p.call(ctx, "project/read", map[string]string{"projectId": id}, &out); err != nil {
+		return provider.Project{}, err
 	}
-	return out.Project.info(), err
+	if id == "" || out.Project.ID != id {
+		return provider.Project{}, fmt.Errorf("Codex 未确认所选项目")
+	}
+	project := out.Project.info()
+	p.rememberProject(project, false)
+	return project, nil
 }
 
 func (p *Provider) SaveProject(ctx context.Context, project provider.Project, key string) (provider.Project, error) {
@@ -215,11 +268,9 @@ func (p *Provider) SaveProject(ctx context.Context, project provider.Project, ke
 		return provider.Project{}, err
 	}
 	saved := out.Project.info()
-	if saved.ID == "" || project.ID != "" && saved.ID != project.ID || saved.Name != project.Name || !slices.Equal(saved.Roots, project.Roots) {
+	if saved.ID == "" || project.ID != "" && saved.ID != project.ID || saved.Name != project.Name || !slices.EqualFunc(saved.Roots, project.Roots, workspace.SameProjectRoot) {
 		return provider.Project{}, serverWriteError(method, fmt.Errorf("Codex 未确认项目目录"))
 	}
-	p.projectMu.Lock()
-	p.projectsAt = time.Time{}
-	p.projectMu.Unlock()
+	p.rememberProject(saved, true)
 	return saved, nil
 }

@@ -91,6 +91,7 @@ func (p *Provider) runLogin(attempt *zcodeLoginAttempt) {
 	outcome := "storageFailed"
 	defer func() {
 		p.mu.Lock()
+		p.usageCache.Invalidate()
 		p.loginState = outcome
 		p.loginAttempt = nil
 		if !published {

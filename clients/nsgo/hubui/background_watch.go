@@ -7,6 +7,13 @@ import (
 
 type nativeTaskMonitor struct{ cancel context.CancelFunc }
 
+func (s *State) stopNativeTaskMonitor(key string) {
+	if monitor := s.nativeTaskMonitors[key]; monitor != nil {
+		monitor.cancel()
+		delete(s.nativeTaskMonitors, key)
+	}
+}
+
 // A running task must still finish its notification after its chat is closed
 // or another device is selected. Reuse the Provider's existing event protocol.
 func (s *State) syncNativeTaskMonitors() {
@@ -21,14 +28,14 @@ func (s *State) syncNativeTaskMonitors() {
 				connected = true
 			}
 		}
-		selected := s.key() == target+"|"+str(task, "providerId")+"|"+str(task, "id")
+		selected := s.key() == key
 		needed := s.ctx.Err() == nil && connected && !selected && str(task, "status") == "inProgress"
 		monitor := s.nativeTaskMonitors[key]
-		if !needed && monitor != nil {
-			monitor.cancel()
-			delete(s.nativeTaskMonitors, key)
+		if !needed {
+			s.stopNativeTaskMonitor(key)
+			continue
 		}
-		if needed && monitor == nil {
+		if monitor == nil {
 			ctx, cancel := context.WithCancel(s.ctx)
 			monitor = &nativeTaskMonitor{cancel: cancel}
 			s.nativeTaskMonitors[key] = monitor

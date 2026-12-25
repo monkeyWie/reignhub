@@ -1,7 +1,7 @@
 import type { Locale } from "./i18n";
 
 // Optional links owned by the deployment operator. No hosted-service policy or
-// legal identity is shipped in the open-source client.
+// legal identity is shipped in the ReignHub client.
 export function legalLinks(locale: Locale) {
   const resolve = (value: string | undefined) => {
     if (!value) return undefined;

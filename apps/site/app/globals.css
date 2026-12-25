@@ -1250,15 +1250,16 @@
   font-size: 12px;
 }
 .sign-in-panel {
-  max-width: 416px;
+  max-width: 380px;
   margin: 0 auto 36px;
-  padding: clamp(18px, 4vw, 32px);
+  padding: clamp(16px, 4vw, 24px);
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 20px;
   background: var(--bg);
 }
 .sign-in-panel h1 {
-  margin: 0 0 6px;
+  margin: 0;
+  font-size: 21px;
   letter-spacing: -0.035em;
 }
 .sign-in-panel > p {
@@ -1285,28 +1286,111 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.email-sign-in .primary {
-  margin-top: 8px;
-}
 .email-sign-in p {
   margin: 0;
   font-size: 13px;
 }
+.sign-in-panel .email-sign-in {
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.sign-in-panel .field,
+.sign-in-panel .button {
+  min-width: 0;
+  margin: 0;
+  min-height: 46px;
+  border-radius: 11px;
+}
+.sign-in-panel .field:focus-visible {
+  box-shadow: none;
+  outline: none;
+  border-color: var(--fg);
+}
+.sign-in-address {
+  position: relative;
+}
+.sign-in-address ul {
+  position: absolute;
+  top: calc(100% + 4px);
+  width: 100%;
+  max-height: min(198px, 35dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: 1;
+  padding: 4px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg);
+  box-shadow: 0 6px 20px #0002;
+}
+.sign-in-address li {
+  padding: 10px;
+  line-height: 18px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.sign-in-address li:is(:hover, [aria-selected="true"]) {
+  background: var(--hover);
+}
+@media (pointer: coarse) {
+  .sign-in-address li {
+    padding-block: 13px;
+  }
+}
 .sign-in-methods {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
+  gap: 8px;
+}
+.sign-in-methods:empty {
+  display: none;
+}
+.sign-in-methods .button {
+  flex: 1;
+  gap: 6px;
+  padding-inline: 4px;
+  font-size: 13px;
+}
+@media (max-width: 400px) {
+  .sign-in-panel .sign-in-methods .button {
+    gap: 4px;
+    font-size: 12px;
+  }
+  .account-page:has(.sign-in-panel) {
+    padding-inline: 12px;
+  }
+}
+.sign-in-progress {
+  display: grid;
+  place-items: center;
+  height: 46px;
+  width: 100%;
+  color: var(--muted);
 }
 .sign-in-recipient {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 8px;
+  min-height: 44px;
+}
+.sign-in-recipient .button {
+  flex: none;
+  margin-right: -10px;
+}
+.sign-in-recipient label {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--muted);
 }
 .sign-in-recipient span {
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--muted);
 }
 .sign-in-code {
@@ -1340,18 +1424,7 @@
   font-size: 16px;
   cursor: text;
 }
-.login-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 16px;
-  margin-top: 16px;
-  border-top: 1px solid var(--border);
-}
-.login-actions .button {
-  flex: 1;
-  min-height: 44px;
-}
+.sign-in-panel > .sign-in-methods,
 .sign-in-panel > .account-message,
 .sign-in-panel > .account-legal {
   margin-top: 16px;

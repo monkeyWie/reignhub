@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"net"
 	"strings"
-
-	"github.com/pion/webrtc/v4"
 )
 
 const DefaultSTUNPort = "26331"
@@ -32,24 +30,6 @@ func (p Policy) Revision() string {
 
 func DefaultPolicy() Policy {
 	return Policy{PublicSTUN: []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302", "stun:stun.chat.bilibili.com:3478"}, SelfSTUN: []string{}}
-}
-
-func STUNOnly(servers []webrtc.ICEServer) []webrtc.ICEServer {
-	result := []webrtc.ICEServer{}
-	seen := map[string]bool{}
-	for _, server := range servers {
-		for _, raw := range server.URLs {
-			if strings.HasPrefix(raw, "stun:") && !seen[raw] {
-				result = append(result, webrtc.ICEServer{URLs: []string{raw}})
-				seen[raw] = true
-			}
-		}
-	}
-	return result
-}
-
-func (p Policy) Servers() []webrtc.ICEServer {
-	return STUNOnly([]webrtc.ICEServer{{URLs: p.PublicSTUN}, {URLs: p.SelfSTUN}})
 }
 
 func STUNURL(host, port string) string {

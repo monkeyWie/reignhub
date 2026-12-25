@@ -6,20 +6,23 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+
+	qroute "github.com/monkeyWie/qent/route"
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 )
 
 // Network leaves discovery endpoints under the service operator's control.
 func Network(ctx context.Context, service string) (connectivity.Policy, error) {
-	ctx, cancel := context.WithTimeout(ctx, connectivity.StageTimeout)
+	ctx, cancel := context.WithTimeout(ctx, qroute.StageTimeout)
 	defer cancel()
 	var policy connectivity.Policy
-	err := Post(ctx, service, "", "/p2p/v3/config", map[string]any{}, &policy)
+	err := Post(ctx, service, "", "/p2p/v1/config", map[string]any{}, &policy)
 	return policy, err
 }
 
@@ -57,6 +60,10 @@ func ServiceURL(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 func Post(ctx context.Context, service, token, path string, in, out any) error {
+	return post(ctx, connectivity.ConnectionHTTPClient, service, token, path, in, out)
+}
+
+func post(ctx context.Context, client *http.Client, service, token, path string, in, out any) error {
 	base, e := ServiceURL(service)
 	if e != nil {
 		return e
@@ -73,7 +80,7 @@ func Post(ctx context.Context, service, token, path string, in, out any) error {
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, e := connectivity.ConnectionHTTPClient.Do(r)
+	resp, e := client.Do(r)
 	if e != nil {
 		return e
 	}
@@ -81,10 +88,11 @@ func Post(ctx context.Context, service, token, path string, in, out any) error {
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1000))
 		var detail struct {
+			Code    string `json:"code"`
 			Message string `json:"message"`
 		}
-		if json.Unmarshal(b, &detail) == nil && detail.Message != "" {
-			return &HTTPError{StatusCode: resp.StatusCode, Detail: detail.Message}
+		if json.Unmarshal(b, &detail) == nil && (detail.Message != "" || detail.Code != "") {
+			return &HTTPError{StatusCode: resp.StatusCode, Code: detail.Code, Detail: detail.Message}
 		}
 		return &HTTPError{StatusCode: resp.StatusCode, Detail: strings.TrimSpace(string(b))}
 	}
@@ -95,10 +103,13 @@ func Post(ctx context.Context, service, token, path string, in, out any) error {
 }
 func Register(ctx context.Context, service string, i Identity, host bool) (Identity, error) {
 	var r struct{ ID, ConnectionID, Token string }
-	e := Post(ctx, service, "", "/p2p/v3/devices/register", map[string]any{"name": i.Name, "public": i.Public, "isHost": host}, &r)
+	e := Post(ctx, service, "", "/p2p/v1/devices/register", map[string]any{"name": i.Name, "public": i.Public, "isHost": host}, &r)
 	ReportService(ctx, e)
 	if e != nil {
 		return i, e
+	}
+	if r.ID == "" || r.ConnectionID == "" || r.Token == "" {
+		return i, errors.New("设备登记响应不完整")
 	}
 	i.ID = r.ID
 	i.ConnectionID = r.ConnectionID
@@ -111,7 +122,13 @@ func Register(ctx context.Context, service string, i Identity, host bool) (Ident
 // from authentication or network failures without parsing error strings.
 type HTTPError struct {
 	StatusCode int
+	Code       string
 	Detail     string
+}
+
+func RegistrationRejected(err error) bool {
+	var response *HTTPError
+	return errors.As(err, &response) && response.StatusCode == http.StatusUnauthorized && response.Code == "DEVICE_REQUIRED"
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Detail) }

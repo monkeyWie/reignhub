@@ -65,7 +65,7 @@ func TestHostAuthorizationButtonLabelsCentered(t *testing.T) {
 		s.host = Object{"pending": []Object{{"id": "fixture", "name": "Chrome 157", "kind": "browser", "platform": "darwin", "remember": true, "fingerprint": "0123456789abcdef"}}}
 		s.promptHost()
 		return s.hostAuthorizationLayer()
-	}, nsgotest.Size(800, 600))
+	}, nsgotest.Size(800, 600), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	for _, entry := range []struct{ id, text string }{{"deny-host-request", "拒绝"}, {"approve-host-request", "允许连接"}} {
 		button := globalBounds(app.Find("id:" + entry.id))
 		text := globalBounds(app.Find("text:" + entry.text))
@@ -88,7 +88,7 @@ func testHostAuthorizationClose(t *testing.T, width core.Points, dark bool) {
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.applyColors()
-		s.host = Object{"pending": []Object{{"id": "fixture", "name": "Microsoft Edge 157", "kind": "browser", "remember": true}}}
+		s.host = Object{"deviceLinkEnabled": true, "pending": []Object{{"id": "fixture", "name": "Microsoft Edge 157", "kind": "browser", "remember": true}}}
 		s.promptHost()
 		return s.hostAuthorizationLayer()
 	}, nsgotest.Size(width, 600), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: dark}))
@@ -128,13 +128,13 @@ func hostAuthorizationFixture(t *testing.T, expires int64) (*nsgotest.App, *Stat
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = newState(cx, f)
 		s.applyColors()
-		s.host = Object{"pending": []Object{{"id": "fixture", "name": "Microsoft Edge 157", "kind": "browser", "remember": true, "expires": expires}}}
+		s.host = Object{"deviceLinkEnabled": true, "pending": []Object{{"id": "fixture", "name": "Microsoft Edge 157", "kind": "browser", "remember": true, "expires": expires}}}
 		s.promptHost()
 		return core.View{Style: fill, Children: []core.Node{
 			s.hostAuthorizationLayer(),
 			core.Show{When: func() bool { s.read(); return s.error != "" }, Then: func(cx *core.Scope) core.Node { return s.errorOverlay(cx, false) }},
 		}}
-	}, nsgotest.Size(800, 600), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	}, nsgotest.Size(800, 600), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	return app, s, f
 }
 
@@ -207,8 +207,8 @@ func TestHostAuthorizationErrorIsAboveModalAndDismissible(t *testing.T) {
 	request.result <- errors.New("Fixture authorization failed")
 	app.WaitFor("id:error-banner", time.Second)
 	bounds := globalBounds(app.Find("id:error-banner"))
-	if bounds.Origin.X < 0 || math.Abs(float64(bounds.Origin.X+bounds.Size.Width-782)) > 1 {
-		t.Fatalf("global notification must stay at the viewport's right inset: %+v", bounds)
+	if bounds.Origin.Y < 0 || bounds.Origin.Y > 32 || math.Abs(float64(bounds.Origin.X*2+bounds.Size.Width-800)) > 1 {
+		t.Fatalf("global notification must stay at the top center: %+v", bounds)
 	}
 	app.Screenshot("authorization-error-above-modal")
 	// Dispatch through hit testing, not directly to the handler: the backdrop
@@ -230,6 +230,9 @@ type feedbackAPI struct {
 
 func (f *feedbackAPI) Call(ctx context.Context, method string, p Object, target string, r Object) (any, error) {
 	if method == "host.account.send" || method == "host.account.verify" || method == "host.configure" || method == "host.respond" || method == "client.call" && str(r, "method") == "decide" {
+		if _, hasDeadline := ctx.Deadline(); hasDeadline {
+			return nil, errors.New("UI action added a redundant timeout")
+		}
 		request := feedbackRequest{method: method, params: copyObject(p), result: make(chan error, 1)}
 		select {
 		case f.requests <- request:

@@ -28,6 +28,12 @@ func OutcomeUnknown(err error) bool {
 }
 
 func ErrorCode(err error) string {
+	if errors.Is(err, terminal.ErrFileChecksum) {
+		return "DEVICE_LINK_CHECKSUM"
+	}
+	if errors.Is(err, terminal.ErrFileDestination) {
+		return "DEVICE_LINK_DESTINATION"
+	}
 	if errors.Is(err, terminal.ErrMissing) {
 		return "TERMINAL_GONE"
 	}

@@ -42,12 +42,13 @@ func TestCommandPaletteKeyboard(t *testing.T) {
 			const search = "id:command-palette >> role:textbox"
 			app.WaitFor(search, time.Second)
 			app.Screenshot("command-palette-" + theme)
-			before := s.compactSessions
-			app.Type(search, "紧凑")
-			app.WaitFor("id:command-palette >> text:紧凑列表", time.Second)
+			app.Type(search, "快捷")
+			app.WaitFor("id:command-palette >> text:快捷键", time.Second)
 			app.Key("enter")
-			app.WaitUntil(time.Second, func() bool { return s.compactSessions != before && !app.Exists("id:command-palette") })
-			app.Screenshot("compact-sidebar-" + theme)
+			app.WaitFor("id:shortcut-commands", time.Second)
+			if app.Exists("id:command-palette") {
+				t.Fatal("command palette stayed open over shortcut settings")
+			}
 		})
 	}
 }
@@ -317,6 +318,38 @@ func TestSessionFilterIdentityAndMembership(t *testing.T) {
 	})
 }
 
+func TestProjectFilterMergesSameDeviceNames(t *testing.T) {
+	startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := sidebarInteractionFixture(cx)
+		s.sessions = []Object{
+			{"id": "first", "providerId": "pi", "deviceId": "local", "cwd": "/one/reignhub"},
+			{"id": "second", "providerId": "codex-app", "deviceId": "local", "cwd": "/two/main", "projectAssigned": true, "project": Object{"name": "reignhub", "id": "multi", "roots": []string{"/two/main", "/two/cloud"}}},
+			{"id": "remote", "providerId": "pi", "deviceId": "remote", "cwd": "/other/reignhub"},
+		}
+		opts := s.projectFilterOptions()
+		if len(opts) != 2 {
+			t.Fatal("expected one choice per device", opts)
+		}
+		local := projectFilterKey(s.sessions[0])
+		for _, opt := range opts {
+			if opt.key == local && (len(opt.project.Directories) != 3 || !strings.Contains(opt.searchable, "/two/cloud")) {
+				t.Fatal("lost merged paths")
+			}
+		}
+		s.filters.Projects = map[string]bool{local: true}
+		if len(s.filteredSessions()) != 2 {
+			t.Fatal("missing same-name sessions")
+		}
+		s.filters.Devices = map[string]bool{"remote": true}
+		s.filtersChanged()
+		opts = s.projectFilterOptions()
+		if len(opts) != 1 || opts[0].project.Target != "remote" || len(s.filters.Projects) != 0 || len(s.filteredSessions()) != 1 {
+			t.Fatal("device change retained an invisible project filter")
+		}
+		return core.View{}
+	})
+}
+
 func TestProjectFilterFollowsNativeRootChanges(t *testing.T) {
 	startRenderedView(t, func(cx *core.Scope) core.Node {
 		s := sidebarInteractionFixture(cx)
@@ -327,20 +360,20 @@ func TestProjectFilterFollowsNativeRootChanges(t *testing.T) {
 		pi := Object{"id": "pi", "deviceId": "remote", "providerId": "pi", "cwd": "/another/game", "projectKey": "game-repo"}
 		s.sessions = []Object{codex, same, pi}
 		for _, step := range []struct {
-			roots           []string
-			groups, members int
+			roots  []string
+			groups int
 		}{
-			{[]string{"/game"}, 1, 3}, {[]string{"/game", "/assets"}, 2, 2}, {[]string{"/game"}, 1, 3},
+			{[]string{"/game"}, 1}, {[]string{"/game", "/assets"}, 2}, {[]string{"/game"}, 1},
 		} {
 			project["roots"] = step.roots
 			s.filters = sessionFilters{}
 			opts := s.projectFilterOptions()
-			if len(opts) != step.groups || len(s.sessionTreeBy(s.sessions, groupProject)) != step.groups {
+			if len(opts) != 2 || len(s.sessionTreeBy(s.sessions, groupProject)) != step.groups {
 				t.Fatal("tree/filter groups", step, opts)
 			}
 			key := sessionProjectKey(codex)
-			s.filters.Projects = map[string]bool{key: true}
-			if len(s.filteredSessions()) != step.members {
+			s.filters.Projects = map[string]bool{projectFilterKey(codex): true}
+			if len(s.filteredSessions()) != 2 {
 				t.Fatal("filter members", step)
 			}
 			if step.groups == 2 {
@@ -455,7 +488,8 @@ func TestFilterMenuKeyboardSelection(t *testing.T) {
 	app.Key("space")
 	app.WaitUntil(time.Second, func() bool { return app.Exists(choice) && app.Find(choice).Props.Checked })
 	leaveFilterDimension(app, "device")
-	app.Key("down")
+	app.Key("down") // Projects
+	app.Key("down") // Agents
 	app.Key("enter")
 	app.WaitFor("id:filter-agent-all", time.Second)
 	closeSectionFilters(app)
@@ -486,33 +520,52 @@ func TestProjectFilterSearchAndMultiSelect(t *testing.T) {
 			}, nsgotest.Size(width, 800), nsgotest.Environment(env))
 			openSessionFilters(app)
 			proj := app.Find("id:filter-menu-project").Bounds()
-			if proj.Origin.Y >= app.Find("id:filter-menu-device").Bounds().Origin.Y {
-				t.Fatal("project must precede device")
+			if proj.Origin.Y <= app.Find("id:filter-menu-device").Bounds().Origin.Y {
+				t.Fatal("device must precede project")
 			}
 			openFilterDimension(app, "project")
 			search := "id:project-filter-search"
-			shared := "id:" + sessionFilterID("project", sessionProjectKey(s.sessions[0]))
-			design := "id:" + sessionFilterID("project", sessionProjectKey(s.sessions[2]))
+			shared := "id:" + sessionFilterID("project", projectFilterKey(s.sessions[1]))
+			design := "id:" + sessionFilterID("project", projectFilterKey(s.sessions[2]))
 			if b := app.Find("id:project-filter-results").Bounds(); b.Size.Height > 231 || b.Size.Height < 100 {
 				t.Fatal("unbounded or collapsed results", b)
 			}
 			app.Type(search, "/SRV/ReIgN")
+			app.WaitFor(shared+" >> text:Linux Studio", time.Second)
+			if app.Exists("id:"+sessionFilterID("project", projectFilterKey(s.sessions[0]))) || app.Exists(shared+` >> text:"/srv/reign"`) {
+				t.Fatal("expected a device-specific result without a visible path")
+			}
 			if !app.Exists(shared) || app.Exists(design) {
 				t.Fatal("project lookup must match paths case-insensitively")
 			}
 			app.Advance(400 * time.Millisecond)
 			app.Settle()
+			if !phone {
+				app.Hover(shared)
+				app.Advance(500 * time.Millisecond)
+				app.WaitUntil(time.Second, func() bool { return len(app.Query("id:group-info-location")) == 1 })
+				app.HoverOut()
+			}
 			app.Press(shared)
-			if !app.Find(shared).Props.Checked || len(s.filteredSessions()) != 2 {
-				t.Fatal("a shared project should include sessions across devices")
+			if !app.Find(shared).Props.Checked || len(s.filteredSessions()) != 1 {
+				t.Fatal("a project selection must stay on its device")
 			}
 			app.Advance(400 * time.Millisecond)
 			app.Settle()
 			app.Press(search + "-clear")
 			app.WaitUntil(2*time.Second, func() bool { return app.Find(search).Text == "" })
 			app.Type(search, "design")
+			app.WaitFor(design+" >> text:design", time.Second)
+			app.Find(design + " >> text:本机")
+			if !phone {
+				app.Hover(design)
+				app.Advance(500 * time.Millisecond)
+				app.WaitFor("id:group-info-card", time.Second)
+				app.Find(`id:group-info-card >> text:"/work/design"`)
+				app.HoverOut()
+			}
 			app.Press(design)
-			if !app.Find(design).Props.Checked || len(s.filteredSessions()) != 3 {
+			if !app.Find(design).Props.Checked || len(s.filteredSessions()) != 2 {
 				t.Fatal("changing the search lost the earlier selection")
 			}
 			app.Advance(400 * time.Millisecond)

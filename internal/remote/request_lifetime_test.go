@@ -2,12 +2,12 @@ package remote
 
 import (
 	"context"
-	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/monkeyWie/qent/packet/secure"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/relay"
@@ -98,8 +98,8 @@ func TestBusinessRequestFollowsConnectionLifetime(t *testing.T) {
 
 func TestFragmentLifetimeTracksProgress(t *testing.T) {
 	secret := strings.Repeat("ab", 32)
-	sender, _ := newCryptor(secret)
-	receiver, _ := newCryptor(secret)
+	sender, _ := secure.Session(secret, "test", "client", "host", false)
+	receiver, _ := secure.Session(secret, "test", "client", "host", false)
 	var result string
 	w := &wire{crypto: receiver, peer: "peer", chunks: map[string]*assembly{}, onData: func(b []byte) { result = string(b) }}
 	for i, data := range []string{"large ", "slow ", "snapshot"} {
@@ -108,8 +108,8 @@ func TestFragmentLifetimeTracksProgress(t *testing.T) {
 			// must renew the inactivity window, unlike the old 30s total age.
 			w.chunks["snapshot"].updated = time.Now().Add(-time.Minute)
 		}
-		plain, _ := json.Marshal(chunk{Encoding: "identity", RawSize: len("large slow snapshot"), Request: "history", ID: "snapshot", Index: i, Total: 3, Data: []byte(data)})
-		sealed, err := sender.seal(w.aad("chunk", false), plain)
+		plain, _ := (chunk{Encoding: "identity", RawSize: len("large slow snapshot"), Request: "history", ID: "snapshot", Index: i, Total: 3, Data: []byte(data)}).MarshalBinary()
+		sealed, err := sender.Seal(w.aad("chunk", false), plain)
 		if err != nil {
 			t.Fatal(err)
 		}

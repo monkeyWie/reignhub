@@ -10,6 +10,66 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func TestHoverPreviewsRequireActiveWindow(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("drives simulated window lifecycle")
+	}
+	env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}
+	var s *State
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s = sidebarInteractionFixture(cx)
+		s.sessions[0]["status"] = "idle"
+		s.api = &staticWorkspaceAPI{s.api}
+		return core.View{Style: fill, Children: []core.Node{
+			labelledIconButton(cx, "test-hint", "Action hint", lucide.Plus, func() {}),
+			core.View{Style: fill.Merge(core.Style{Width: core.Pt(360)}), Children: []core.Node{s.directory(cx)}},
+		}}
+	}, nsgotest.Size(900, 940), nsgotest.Environment(env))
+	for _, tc := range []struct{ trigger, preview string }{
+		{"id:" + sessionRowID("all", s.sessions[0]), "id:session-hover-card"},
+		{"id:test-hint", "text:Action hint"},
+	} {
+		app.Hover(tc.trigger)
+		app.Advance(450 * time.Millisecond)
+		app.WaitFor(tc.preview, time.Second)
+		env.Lifecycle = core.LifecycleInactive
+		app.SetEnvironment(env)
+		app.Settle()
+		if app.Exists(tc.preview) {
+			t.Fatalf("%s remained open after switching away", tc.preview)
+		}
+		app.HoverOut()
+		app.Hover(tc.trigger)
+		app.Advance(450 * time.Millisecond)
+		if app.Exists(tc.preview) {
+			t.Fatalf("%s opened on an inactive window", tc.preview)
+		}
+		env.Lifecycle = core.LifecycleActive
+		app.SetEnvironment(env)
+		app.Settle()
+		if app.Exists(tc.preview) {
+			t.Fatalf("%s reopened from a stale hover", tc.preview)
+		}
+		app.HoverOut()
+		app.Hover(tc.trigger)
+		app.Advance(100 * time.Millisecond)
+		env.Lifecycle = core.LifecycleBackground
+		app.SetEnvironment(env)
+		app.Advance(time.Second)
+		if app.Exists(tc.preview) {
+			t.Fatalf("%s opened after the window entered the background", tc.preview)
+		}
+		app.HoverOut()
+		env.Lifecycle = core.LifecycleActive
+		app.SetEnvironment(env)
+		app.Hover(tc.trigger)
+		app.Advance(450 * time.Millisecond)
+		app.WaitFor(tc.preview, time.Second)
+		app.HoverOut()
+		app.Advance(450 * time.Millisecond)
+	}
+}
+
 func TestIconTooltipPrefersTopAndFallsBelowAtViewportEdge(t *testing.T) {
 	for _, top := range []core.Points{10, 160} {
 		app := startRenderedView(t, func(cx *core.Scope) core.Node {

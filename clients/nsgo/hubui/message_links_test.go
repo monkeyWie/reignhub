@@ -197,8 +197,8 @@ func TestLocalLinkFailureAndWebLinkFeedback(t *testing.T) {
 		t.Fatal("missing local file failed silently")
 	}
 	app.Press("id:web")
-	if len(app.OpenedURLs) != 1 || app.OpenedURLs[0] != "https://example.invalid/docs" {
-		t.Fatal("web link was reinterpreted as a file")
+	if len(app.OpenedURLs) != 0 || s.webPreview.source == nil || s.webPreview.source.String() != "https://example.invalid/docs" {
+		t.Fatal("web link did not open in ReignHub")
 	}
 	for _, bad := range []string{"javascript:alert(1)", "file://foreign-host/private", "#anchor", "https://example.invalid/a", "data:text/plain,x"} {
 		if p := filelink.Resolve(bad, t.TempDir()); p != "" {
@@ -295,7 +295,7 @@ func TestEditedLocalMarkdownCardRetriesAndSavesDisplayedFile(t *testing.T) {
 		s.target, s.selected = "local", Object{"id": "fixture", "providerId": "codex-app", "cwd": dir}
 		s.downloads.pick = func(_ *core.Scope, done func(string, error)) { done(destination, nil) }
 		return core.View{Style: fill, Children: []core.Node{s.fileTile(cx, func() Object { return a }), core.Dynamic(func(cx *core.Scope) core.Node { return s.dialogView(cx, s.dialog.Get()) })}}
-	}, nsgotest.Size(760, 640), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	}, nsgotest.Size(760, 640), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 	card := "id:text-apk"
 	if !app.Exists(card) {
 		card = "id:attachment-apk"
@@ -466,5 +466,27 @@ func TestPhoneRemoteScreenshotLinkOpensSelectedOriginal(t *testing.T) {
 	img := app.Find("id:preview-image")
 	if img.Props.Label != "task-detail.png" || !bytes.Equal(img.Image.Source.Data, f.data) || len(s.downloads.tasks.GetUntracked()) != 0 {
 		t.Fatal("link did not open the selected original")
+	}
+}
+
+func TestLocalAssistantDirectoryLink(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("native filesystem fixture")
+	}
+	cwd := t.TempDir()
+	folder := filepath.Join(cwd, "screenshots")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		s := newState(cx, newDemoAPI())
+		s.target, s.selected = "local", Object{"id": "fixture", "providerId": "codex-app", "cwd": cwd}
+		return button(cx, "folder", "Folder", nil, "ghost", func() { s.openLink(cx, Message{Role: "assistant"}, "screenshots") })
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Press("id:folder")
+	app.WaitUntil(time.Second, func() bool { return len(app.OpenedFiles) == 1 })
+	if app.OpenedFiles[0].Path != folder {
+		t.Fatal("incorrect directory")
 	}
 }

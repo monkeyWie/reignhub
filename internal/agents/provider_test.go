@@ -52,6 +52,11 @@ func TestAgentProcessFixture(t *testing.T) {
 	options := []map[string]any{{"type": "select", "id": "models-choice", "name": "Model", "category": "model", "currentValue": "model/a", "options": []map[string]any{{"value": "model/a", "name": "Model A"}, {"value": "model/b", "name": "Model B"}}}}
 	options = append(options, map[string]any{"type": "select", "id": "trust", "category": "mode", "name": "Permissions", "currentValue": "ask", "options": []map[string]string{{"value": "ask", "name": "Ask"}, {"value": "accept", "name": "Accept edits"}}})
 	effort := map[string]any{"type": "select", "id": "depth", "category": "thought_level", "name": "Thinking", "currentValue": "short", "options": []map[string]string{{"value": "short", "name": "Short"}, {"value": "deep", "name": "Deep"}}}
+	agy := os.Getenv("REIGN_TEST_AGY") == "1"
+	if agy {
+		effort["id"], effort["currentValue"] = "thought_level", "low"
+		effort["options"] = []map[string]string{{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}}
+	}
 	options = append(options, effort)
 	piLevel := "low"
 	piModelID := "model/two"
@@ -77,6 +82,13 @@ func TestAgentProcessFixture(t *testing.T) {
 				write(map[string]any{"type": "response", "id": id, "command": typ, "success": true, "data": data})
 			}
 			switch typ {
+			case "get_commands":
+				reply(map[string]any{"commands": []map[string]any{
+					{"name": "skill:review", "source": "skill", "sourceInfo": map[string]any{"scope": "user", "path": "/private"}},
+					{"name": "skill:release", "source": "skill", "sourceInfo": map[string]any{"scope": "project"}},
+					{"name": "skill:unrelated", "source": "extension"},
+					{"name": "template", "source": "prompt"},
+				}})
 			case "get_available_models":
 				write(map[string]any{"type": "extension_ui_request", "method": "notify", "message": os.Getenv("REIGNHUB_PI_TOOL_GATE")})
 				reply(map[string]any{"models": []map[string]any{
@@ -126,7 +138,23 @@ func TestAgentProcessFixture(t *testing.T) {
 		}
 		switch method {
 		case "initialize":
-			reply(map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]bool{"image": false, "embeddedContext": true}, "sessionCapabilities": map[string]any{"list": map[string]any{}}}, "agentInfo": map[string]string{"name": "Fixture", "version": "1"}, "authMethods": []any{}})
+			caps := map[string]any{"list": map[string]any{}}
+			if os.Getenv("REIGN_TEST_ACP_DELETE") != "" {
+				caps["delete"] = map[string]any{}
+			}
+			reply(map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]bool{"image": false, "embeddedContext": true}, "sessionCapabilities": caps}, "agentInfo": map[string]string{"name": "Fixture", "version": "1"}, "authMethods": []any{}})
+		case "session/delete":
+			if string(params["sessionId"]) != `"external-1"` {
+				os.Exit(7)
+			}
+			switch os.Getenv("REIGN_TEST_ACP_DELETE") {
+			case "ack":
+				reply(map[string]any{})
+			case "reject":
+				write(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(msg["id"]), "error": map[string]any{"code": -32602, "message": "rejected"}})
+			default:
+				os.Exit(0)
+			}
 		case "session/new":
 			reply(map[string]any{"sessionId": "native-1", "configOptions": options})
 		case "session/load":
@@ -148,7 +176,11 @@ func TestAgentProcessFixture(t *testing.T) {
 			switch {
 			case id == "models-choice" && value == "model/b":
 				options[0]["currentValue"] = value
-				options = options[:2] // Model B has no reasoning control.
+				if !agy {
+					options = options[:2] // Model B has no reasoning control.
+				}
+			case agy && id == "thought_level" && value == "high" && options[0]["currentValue"] == "model/b":
+				effort["currentValue"] = value
 			case id == "trust" && value == "accept":
 				options[1]["currentValue"] = value
 			case id == "depth" && value == "deep":
@@ -633,6 +665,10 @@ func TestACPPermissionSemantics(t *testing.T) {
 		{"claude-code", "mode", "default", provider.PermissionAsk}, {"claude-code", "mode", "auto", provider.PermissionAutoReview},
 		{"claude-code", "mode", "acceptEdits", provider.PermissionAcceptEdits}, {"gemini", "mode", "auto_edit", provider.PermissionAcceptEdits},
 		{"gemini", "mode", "yolo", provider.PermissionFull}, {"custom", "mode", "auto", ""}, {"custom", "mode", "plan", ""},
+		{"antigravity", "mode", "default", provider.PermissionAsk}, {"antigravity", "mode", "auto", provider.PermissionAutoReview},
+		{"antigravity", "mode", "plan", ""}, {"custom", "mode", "accept-edits", provider.PermissionAcceptEdits},
+		{"custom", "permissionMode", "accept_edits", provider.PermissionAcceptEdits}, {"custom", "permission-mode", "onRequest", provider.PermissionAsk},
+		{"custom", "mode", "default", ""}, {"custom", "model", "accept-edits", ""},
 		{"custom", "mode", "dontAsk", ""}, {"custom", "model", "yolo", ""},
 	} {
 		c := acpChoice(tc.agent, tc.category, tc.id, "Native")
@@ -663,5 +699,30 @@ func TestManagedRenameSurvivesNativeRefreshAndRestart(t *testing.T) {
 	page, err = restored.Sessions(ctx, "")
 	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].Title != "My branch" {
 		t.Fatal(page, err)
+	}
+}
+
+func TestACPRuntimeStartupErrorDoesNotPanic(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	p := fixtureProvider(t, "acp", dir, true)
+	page, err := p.Sessions(ctx, "")
+	if err != nil || len(page.Sessions) != 1 {
+		t.Fatal(page, err)
+	}
+	id := page.Sessions[0].ID
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := p.ComposerControls(canceled, id, ""); err == nil {
+		t.Fatal("expected error for canceled ACP sessionRuntime startup")
+	}
+	if _, err := p.Create(canceled, provider.CreateOptions{CWD: t.TempDir()}); err == nil {
+		t.Fatal("expected error for canceled ACP create startup")
+	}
+	// After a canceled startup attempt, the session must recover cleanly.
+	controls, err := p.ComposerControls(ctx, id, "")
+	if err != nil || len(controls) == 0 {
+		t.Fatalf("expected recovery after canceled startup: %v %v", controls, err)
 	}
 }

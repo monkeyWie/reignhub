@@ -47,8 +47,14 @@ func TestBrowserSQLitePromptSearch(t *testing.T) {
 	if err := s.ApplyHistory(ctx, k, persistence.Diff("", nil, history)); err != nil {
 		t.Fatal(err)
 	}
+	if hits, err := s.SearchPrompts(ctx, persistence.PromptQuery{Sessions: []persistence.Session{k}, Text: "终端", Limit: 10}); err != nil || len(hits) != 0 {
+		t.Fatal(hits, err)
+	}
+	if err := s.IndexPrompts(ctx, k, []string{"a|one", "a|two"}); err != nil {
+		t.Fatal(err)
+	}
 	for query, want := range map[string]int{"端": 1, "终端": 1, "远程终端 cf worker": 1, "不要索引": 0} {
-		result, err := s.SearchPrompts(ctx, []persistence.Session{k}, query, 10)
+		result, err := s.SearchPrompts(ctx, persistence.PromptQuery{Sessions: []persistence.Session{k}, Text: query, Limit: 10})
 		if err != nil || len(result) != want {
 			t.Fatalf("%q: %d hits, %v", query, len(result), err)
 		}

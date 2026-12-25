@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/device"
 )
 
@@ -37,7 +38,7 @@ func browserDeviceName(ua string) string {
 	if strings.Contains(ua, "Safari/") {
 		return "Safari"
 	}
-	return "浏览器"
+	return locales.Current().BrowserClientName()
 }
 
 func browserPlatform(ua string) string {

@@ -1,0 +1,21 @@
+{
+  "name": "@qent/browser",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p ."
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "exports": {
+    "./packet": {
+      "types": "./dist/packet.d.ts",
+      "default": "./dist/packet.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
+}

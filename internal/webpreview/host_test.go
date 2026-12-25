@@ -35,6 +35,47 @@ func TestMappedResourceURLsAcrossReadBoundaries(t *testing.T) {
 	}
 }
 
+func TestMappingProbeUsesOnlyOriginAndReleasesStream(t *testing.T) {
+	u, err := Parse("http://localhost:5173/start?tab=1#part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, closed := 0, 0
+	m, err := Listen(t.Context(), u, "", "device", func(ctx context.Context, method string, r Request) (Response, error) {
+		switch method {
+		case "preview.request":
+			if r.Method != http.MethodHead || r.URL != "http://localhost:5173/" || len(r.Header) != 0 || len(r.Data) != 0 {
+				t.Fatal("probe included page data")
+			}
+			requests++
+			if ctx.Err() != nil {
+				return Response{}, ctx.Err()
+			}
+			return Response{ID: "probe", Status: http.StatusNotFound}, nil
+		case "preview.close":
+			if r.ID != "probe" {
+				t.Fatal("closed a different stream")
+			}
+			closed++
+		default:
+			t.Fatalf("unexpected probe operation %s", method)
+		}
+		return Response{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.Probe(t.Context()); err != nil || requests != 1 || closed != 1 {
+		t.Fatalf("probe error %v, requests %d, closed %d", err, requests, closed)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.Probe(ctx); err != context.Canceled || closed != 1 {
+		t.Fatalf("canceled probe error %v, closed %d", err, closed)
+	}
+}
+
 func TestScopedMappingAvoidsPortInUseOnIPv6(t *testing.T) {
 	other, err := net.Listen("tcp6", "[::1]:0")
 	if err != nil {

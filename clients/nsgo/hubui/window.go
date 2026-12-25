@@ -201,12 +201,13 @@ func linuxWindowControls(cx *core.Scope) []core.Node {
 			Children: []core.Node{core.Icon{SVG: icon(), Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}}},
 		}
 	}
+	l := locales.For(cx)
 	return []core.Node{
-		control("window-minimize", "最小化", lucide.Minus, func() { desktop.MinimizeWindow(cx) }),
+		control("window-minimize", l.WindowMinimize(), lucide.Minus, func() { desktop.MinimizeWindow(cx) }),
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			maximized := desktop.Maximized(cx)
-			return control("window-maximize", choose(maximized, "还原窗口", "最大化"), choose(maximized, lucide.Copy, lucide.Square), func() { desktop.ToggleMaximize(cx) })
+			return control("window-maximize", choose(maximized, l.WindowRestore(), l.WindowMaximize()), choose(maximized, lucide.Copy, lucide.Square), func() { desktop.ToggleMaximize(cx) })
 		}),
-		control("window-close", "关闭窗口", lucide.X, func() { desktop.CloseWindow(cx) }),
+		control("window-close", l.WindowClose(), lucide.X, func() { desktop.CloseWindow(cx) }),
 	}
 }

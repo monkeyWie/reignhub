@@ -30,7 +30,7 @@ func conversationFixture(t *testing.T, api API, width core.Points, transcript Ob
 			state.setTranscript(transcript)
 		}
 		return state.conversation(cx, true)
-	}, nsgotest.Size(width, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	}, nsgotest.Size(width, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
 	return app, state
 }
 
@@ -276,9 +276,9 @@ func TestSendFailureStopsLoadingAndKeepsMessage(t *testing.T) {
 		t.Fatal("submitted draft was not moved to the timeline")
 	}
 	app.Find("text:这条消息不能丢")
-	app.Find("id:error-banner")
-	app.Press("id:dismiss-error")
-	// Dismissing the operation error must retain the failed message status.
+	if app.Exists("id:error-banner") || app.Exists("id:notice") {
+		t.Fatal("delivery status duplicated by overlay")
+	}
 	app.Find("text:发送失败")
 }
 
@@ -389,7 +389,23 @@ func TestSendFirstFrameDoesNotSerializeHistoryOrRehashUploads(t *testing.T) {
 func TestUserBubblePreservesTypedLineBreaks(t *testing.T) {
 	const message = "生成链接\nhttps://example.com/first.zip\nhttps://example.com/second.xla"
 	app, _ := conversationFixture(t, newDemoAPI(), 720, outgoingTranscript(Object{"id": "prompt", "role": "user", "text": strings.ReplaceAll(message, "\n", "\r\n")}), true)
-	app.WaitFor("text:"+message, time.Second)
+	// On touch devices the paragraph lays out the links with the typed
+	// breaks. Desktop links have separate secondary-click targets.
+	lines := strings.Split(message, "\n")
+	app.WaitFor("text:"+lines[2], time.Second)
+	paragraph := app.Find("text:" + lines[0])
+	if strings.Contains(paragraph.Text, lines[1]) {
+		if paragraph.Text != message || paragraph.Bounds().Size.Height < 3*25-1 {
+			t.Fatalf("typed breaks missing in %q at %+v", paragraph.Text, paragraph.Bounds())
+		}
+	} else {
+		prompt := globalBounds(paragraph)
+		first := globalBounds(app.Find("text:" + lines[1]))
+		second := globalBounds(app.Find("text:" + lines[2]))
+		if first.Origin.Y <= prompt.Origin.Y || second.Origin.Y < first.Origin.Y+first.Size.Height-1 || first.Origin.X != second.Origin.X {
+			t.Fatalf("expected two links on separate lines below prompt: %+v, %+v, %+v", prompt, first, second)
+		}
+	}
 	app.Screenshot("user-message-line-breaks")
 }
 

@@ -139,9 +139,21 @@ func (s *Store) ApplyHistory(ctx context.Context, k persistence.Session, p persi
 func (s *Store) ForgetHistory(ctx context.Context, target string) error {
 	return appdb.OpenBrowser().ForgetHistory(ctx, target)
 }
-func (s *Store) SearchPrompts(ctx context.Context, sessions []persistence.Session, query string, limit int) ([]persistence.PromptHit, error) {
-	return appdb.OpenBrowser().SearchPrompts(ctx, sessions, query, limit)
+func (s *Store) IndexPrompts(ctx context.Context, k persistence.Session, ids []string) error {
+	return appdb.OpenBrowser().IndexPrompts(ctx, k, ids)
+}
+
+func (s *Store) SearchPrompts(ctx context.Context, q persistence.PromptQuery) ([]persistence.PromptHit, error) {
+	return appdb.OpenBrowser().SearchPrompts(ctx, q)
 }
 func (s *Store) Navigation(ctx context.Context, k persistence.Session) ([]persistence.Landmark, error) {
 	return appdb.OpenBrowser().Navigation(ctx, k)
+}
+
+func (a *API) GalleryShortcuts(ctx context.Context) (appdb.GalleryShortcut, error) {
+	return appdb.OpenBrowser().GalleryShortcuts(ctx)
+}
+
+func (a *API) RememberGalleryShortcut(ctx context.Context, key appdb.GalleryShortcut) error {
+	return appdb.OpenBrowser().RememberGalleryShortcut(ctx, key)
 }

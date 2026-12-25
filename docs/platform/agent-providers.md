@@ -25,6 +25,13 @@ native history refreshes and host restarts.
 
 The host dispatches project reads, creation, edits and cross-Agent synchronization through `provider.ProjectManager`. Codex uses its app-server project API, and starts the thread with the confirmed native project ID and workspace roots. Managed adapters persist their project definitions per Provider instance and apply the primary directory when starting a session. ZCode and ACP Agents advertising additional directory support receive the other roots on session creation and restore. Pi receives the additional paths in its appended system prompt. ACP Agents without directory negotiation and standalone ZCode receive the paths as context subject to their ordinary tool permissions. Existing execution processes keep their working directory. Edits apply to subsequent session creation and are reconciled with the destination when switching Agents.
 
+For remote delegation with several matched repositories, `provider.WorkspaceCreator`
+opens one session using the selected roots in order. The first is the working
+directory. Codex confirms the exact `runtimeWorkspaceRoots` without a native
+project ID. Managed adapters retain the roots on the session and use their
+normal additional-directory support. The session has no native project
+assignment and the host creates no project catalogue entry.
+
 ## Runtime boundary
 
 ```mermaid
@@ -114,9 +121,14 @@ is best effort: an older runtime without the method or an unknown provider
 table leaves personal models usable and only account models missing.
 
 The composer lists models reported for the selected workspace, addresses each
-by provider ID and model ID and changes it with `session/setModel`. Cold
-catalogue reads use a temporary deferred session and leave the conversation
-unopened.
+by provider ID and model ID and changes it with `session/setModel`. Each model
+offers its own ordered `reasoning.levels`. The active session's `thoughtLevel`
+governs its available choices and current effort. Cold reads use a temporary
+deferred session for the catalogue and take the selected model and effort from
+the original directory row without opening the conversation. An effort change
+uses `session/setThoughtLevel` and must confirm the session, model and level.
+When a settings reply lists just the current model, the host retains the other
+catalogue entries.
 
 ### Write access
 
@@ -137,13 +149,39 @@ clients. The interrupt action targets only the turn started by ReignHub.
 
 ### Turns and outcomes
 
-Sending text resumes the native conversation in a private executor, which
-subscribes to its event stream, submits exactly one `session/send` and closes
-after the terminal event. Tool calls appear as activity titled by an input a
-reader recognizes; outputs never do, and a nested sub-agent's calls stay behind
-the agent card that owns them. A stop is repeated every half second, at most ten
-times, until the turn ends. Text attachments and other file inputs are outside
-this adapter's advertised capabilities.
+Sending a prompt resumes the native conversation in a private executor, which
+subscribes to its event stream, submits the turn and closes after the terminal
+event. On ZCode runtimes that expose the v4 command gateway (verified at
+startup with a read-only `v4/commands/query` clock probe), the host prefers
+`v4/command` (`sendText` with `requestedDelivery: "startNow"` for initial
+turns, `requestedDelivery: "guide"` for mid-turn steering and `stop` for
+cancellation) and advertises `steer: true` alongside `queueInput: true`. When
+the runtime does not implement v4 (`-32601` Method not found or an older CLI),
+it falls back cleanly to v1 `session/send` and `session/stop` with
+`steer: false` and `queueInput: true`. Tool calls appear as activity titled by
+an input a reader recognizes; outputs never do, and a nested sub-agent's calls
+stay behind the agent card that owns them. A stop is repeated every half
+second, at most ten times, until the turn ends.
+
+ZCode accepts session-scoped images and files. The host resolves upload IDs
+to local files and passes v4 attachment references (`ref`, `fileName`, `mime`,
+`bytes`) to `v4/command` `sendText`, typed `attachments` to v1 `session/send`,
+or repeated `--attach` arguments inside the standalone process. Mid-turn steer
+does not accept attachments; users can still queue inputs with attachments for
+the next turn. A paperclip marks an
+attachment-only input for runtimes requiring text. Native history can omit
+attachment metadata. Restore only locally recorded references when the session,
+turn position and user text match, removing the marker for display.
+
+For managed Agents (`zcode`, `pi`, and `acp`) the host accepts up to 32 pending
+inputs per session (512 KiB of text total, 64 attachments per entry) during
+ReignHub-owned turns. It persists the ordered inputs in managed session
+metadata, publishes queue previews and rechecks write access and upload scope
+before each dispatch. The head leaves the queue in the history write that
+starts its turn, before the native submission. A successful turn advances
+the queue even with no connected controller. Interruption, failure, loss of
+the executor or host restart pauses remaining entries until explicit resume.
+A submission with an unknown outcome is never queued again.
 
 The outcome of a submission is never guessed. A refusal the runtime delivered
 maps to a failure code: `sessionBusy` for "already running", and the existing
@@ -156,6 +194,45 @@ code as the turn's feedback. A terminal result received before disconnect
 remains authoritative. A cancellation reported by ZCode ends the turn as
 interrupted. Native error text can carry request material and
 stays inside the adapter.
+
+Live credential refusals and failed assistant messages imported from ZCode
+history share the same error mapping, including replies with no visible text.
+An unreachable authorization service reports `agentAuthNetworkError`, a
+timeout reports `agentAuthTimeout`, HTTP 5xx reports `agentAuthUnavailable`
+and HTTP 429 reports `rateLimitExceeded`. None of these failures establishes
+login expiry or triggers another submission.
+
+### Service failures and quota recovery
+
+Adapters translate a definite refusal into a [shared code](../../internal/provider/failure.go)
+for the RPC response, failed turn and live events. Only the dedicated error
+fields are evidence. Keep prompts, tool output, credentials and native error
+bodies out of diagnostics. A transport failure with uncertain delivery retains
+its existing no-replay semantics.
+
+- [Codex](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/error.rs)
+  groups several billing failures under `usageLimitExceeded`. Fixed messages
+  distinguish an unsupported plan, depleted workspace credits, a spend cap
+  and an ambiguous billing problem. A session budget is separate.
+- [ZCode](https://docs.bigmodel.cn/cn/api/api-code) and
+  [Z.AI](https://docs.z.ai/api-reference/api-code) carry numeric business
+  codes, including nested provider attribution. Codes 1309 and 1314 identify
+  expired plans, 1113 indicates insufficient balance and 1311 identifies a
+  model outside the plan.
+- ACP uses structured request errors. Claude's rejected rate window can
+  supply the first account-bound Usage observation. Google adapters read
+  `ErrorInfo.reason` to distinguish quota, throttling and capacity. A bare
+  HTTP 429 cannot establish a reset time or plan expiry.
+- [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)
+  reports SDK failures in the assistant error field. Wait for `agent_settled`
+  to determine the final result across internal retries. Preserve recognized
+  causes in imported history. A failure code alone cannot enable Usage.
+
+On reopening an interrupted single-turn session after host restart, check its
+original ZCode session without resuming it. Only an explicit completed status
+and a single successful turn with a visible assistant reply can replace the
+interruption. Idle status, tool activity or partial text alone cannot prove
+completion.
 
 ### Requests from the runtime
 
@@ -255,19 +332,60 @@ and remote controllers consume the same `status`/`activeTurnId` fields.
 
 Managed Providers store session metadata and dirty turn and message rows in the application database. A transaction commits those rows and their stream checkpoint together. Directory restoration reads summaries, and transcript requests read bounded pages. A completed idle session releases its in-memory turns.
 
-ReignHub-owned sessions resume with the stored native session ID or Pi session file. ACP `session/load` replay becomes canonical history. ACP native discovery requires both listing and loading support. Pi discovers JSONL session headers across the native per-project directories or its configured flat session directory. The sidebar uses the saved name or first user text and the project recorded in the header. Opening an external Pi conversation replays a private temporary snapshot through Pi RPC because the runtime can append metadata during startup. An explicit send or configuration change resumes the original file. Detaching a session retains its native file. SDK/tool reasoning and raw tool output are not exposed as user-facing messages.
+ReignHub-owned sessions resume with the stored native session ID or Pi session file. ACP `session/load` replay becomes canonical history; for the verified prefix of unchanged user inputs (ignoring synthetic attachment/context markers and handling merged or dropped unreplied turns), ReignHub retains persisted turn IDs, user timestamps and non-completed terminal turn statuses (`failed` / `interrupted`), and when the replayed assistant text matches, also retains recorded turn durations, assistant reply timestamps and tool activity omitted by replay. Even after an earlier prefix drift, matching `(user, assistant)` pairs recover their recorded timestamps and durations without crossing turn ID boundaries, and an uncompleted final turn keeps its persisted `failed` / `interrupted` outcome. Managed Adapters record assistant reply timestamps and turn elapsed durations (`durationMs`) on live turns and publish them in completed turn events. ACP native discovery requires both listing and loading support. Pi discovers JSONL session headers across the native per-project directories or its configured flat session directory. The sidebar uses the saved name or first user text and the project recorded in the header. Opening an external Pi conversation replays a private temporary snapshot through Pi RPC because the runtime can append metadata during startup. An explicit send or configuration change resumes the original file. Detaching a session retains its native file. SDK/tool reasoning and raw tool output are not exposed as user-facing messages.
+
+## Composer resources
+
+The `$` picker reads [resource identities](../../internal/provider/resources.go)
+from the selected Agent. Listing them never opens or resumes a conversation.
+The host verifies each choice against the current inventory before submission.
+The inventory excludes tool schemas, server endpoints, credentials and native
+error messages.
+
+- [Codex](../../internal/codex/resources.go) requests enabled skills for the
+  working directory with `skills/list` and pages `mcpServerStatus/list` for
+  servers and tools. Threads loaded on the private reader provide their own
+  MCP scope. Drafts and externally owned threads use the reader's default MCP
+  inventory. Either list can remain usable while the other is unavailable.
+  Selected skills accompany send and steer as native `skill` inputs, including
+  when the App owns the thread. The managed ReignHub skill is added at most
+  once. Server and tool names remain visible in the prompt. Execution follows
+  normal Agent permissions.
+- [Pi](../../internal/agents/resources.go) exposes skills reported by
+  `get_commands` with source `skill`. An active session can include project
+  skills. The shared probe supplies only user-wide skills for drafts and
+  unloaded sessions. Pi receives references in the prompt.
+- ZCode reads enabled workspace skills from `skills/referenceCatalog`.
+  The read-only `mcp/list` status mode reports connected server names and
+  omits tool names. Opening the picker does not request connections or trust.
+  Selected names remain in the prompt.
+- ACP's generic commands have no standardized skill source. ACP instances
+  currently return an empty inventory.
 
 ## Composer settings
 
-Permission and reasoning choices belong to the selected session. Permission
-controls use `kind: "permission"`, an optional `selectedPermission` and
-per-choice `permissionMode`. The shared modes are `read-only`, `ask`,
-`accept-edits`, `auto` (automatic review) and `full`. Native choice and
-control IDs remain the write contract. Each session returns its available
-choices and can include native options with their own labels. Only controls
-that advertise `duringTurn` may be changed during execution. Older hosts
-retain their existing Codex live permission behavior.
- Codex offers
+Permission and reasoning choices belong to the selected session and pass through
+the shared canonical mapping layer (`internal/provider/composer.go`) in both
+directions (`agent -> intermediate layer -> agent`). Permission controls use
+`kind: "permission"`, an optional `selectedPermission` and per-choice
+`permissionMode`. The shared inheritable permission modes are `read-only`, `ask`,
+`accept-edits`, `auto` (automatic review) and `full`; non-inheritable workflow
+modes `plan` and `guarded` also map for consistent localization without
+participating in Agent Swarm permission inheritance. Reasoning controls use
+`kind: "effort"`, an optional `selectedEffort` and per-choice `effortLevel`
+across the shared canonical levels (`off`, `on`, `auto`, `adaptive`, `minimal`,
+`low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`). Codex exposes
+`ultra` for maximum reasoning with automatic task delegation and `persistent`
+for sustained work on long-running tasks. Keep them distinct from `max` and
+preserve the selected model's advertised order. Controllers localize canonical
+permission labels, descriptions and effort levels into the active UI language,
+falling back to native labels only for genuinely custom vendor choices. Native
+choice and control IDs remain the write contract, while `ResolveComposerChange`
+also translates canonical permission modes and effort levels back into each
+Provider's unique native choice ID. Only controls that advertise `duringTurn`
+may be changed during execution. Older hosts retain their existing Codex live
+permission behavior.
+Codex offers
 the built-in read-only, workspace approval, automatic review and full-access
 presets permitted by its permission profiles and managed policy. Reasoning
 choices come from the selected model. The selected effort comes from the owning session’s settings or the host’s saved model and effort for that thread. An unknown effort has no selected level. Writes follow the current IPC owner or
@@ -284,37 +402,31 @@ one of three tool policies. Built-in read, grep, find and ls proceed directly.
 Other tools are blocked in read-only mode, ask the user by default, or
 proceed in full-access mode. Independent Pi extension dialogs still ask the
 user. This policy covers Pi tool calls within the ReignHub executor.
-ZCode Protocol v1 uses its session mode and confirms writes with
-`session/setMode`. Build, edit and yolo map to ask, accept-edits and full.
+ZCode Protocol v1 reports live permissions in `settings.permission.mode` on
+create, resume and `session/setMode`, and in the permission patch on
+`state.updated`. A deferred session can inherit a workspace mode while the
+directory summary still says `build`. Confirm writes against the requested
+session ID and live permission. A missing permission or a conflicting
+`settings.mode.current` leaves the change unconfirmed.
+Build, edit and yolo map to ask, accept-edits and full.
 Guarded and plan retain their native meanings. For new Pi sessions, the host derives each model’s supported levels from its reasoning flag and thinking level map. Creation applies the chosen model before the controller configures effort for the first message.
 The controller reads choices again after a change and hides controls that the
-Agent or selected model does not offer. The controller confirms a switch to full
-access for the current session and device. ACP adapters mark recognized native
-permission-bypass choices in mode and permission selectors. ACP reasoning controls carry the semantic kind `effort` alongside their native write ID. The model catalogue marks image input only when the individual model advertises that modality.
+Agent or selected model does not offer. The permission picker confirms a switch to full
+access for the current session and device. [Agent Swarm](../engineering/architecture.md#agent-swarm-and-device-link)
+uses the originating session's verified mode or the closest supported
+lower mode before sending the first prompt. ACP adapters mark recognized native permission-bypass choices in mode and permission selectors. ACP permission selectors share semantic aliases across Agents while retaining native IDs for writes. Only map ambiguous workflow values with known Agent semantics. Antigravity exposes default (ask), accept-edits, auto (automatic review) and plan (localized as plan mode with no inheritance guarantee). The host reads both output streams of `agy acp --help`. A draft previews the standard modes without opening a session, and the host validates the choice against live controls before submission. When the standard `agy acp` CLI advertises `--dangerously-skip-permissions`, the ACP adapter bridges `full` (`reignhub:full-access`) into the session's permission control by respawning the session subprocess with or without that launch flag while preserving the session, model and effort. ACP sessions persist confirmed model, effort, permission and full-access flag state in session metadata and restore them when a fresh ACP process reopens the session through `session/load`. ACP reasoning controls carry the semantic kind `effort` and canonical `effortLevel` alongside their native write ID. The model catalogue marks image input only when the individual model advertises that modality.
 
 Completed ReignHub-owned Pi turns retain their persisted turn and item IDs when the executor reopens the native file. Managed history pages mark a split first turn with `partialTurn` so a reconnect can join the continuation at the correct item.
 
 ## Session removal
 
-The optional `provider.SessionRemover` implements `session.remove` for both
-in-process and remote callers. `capabilities.sessionRemoval` advertises the
-implemented outcome: `archive`, `detach` or `delete`; omission means unsupported.
-The controller uses one Remove session action and describes that outcome before
-submission. Providers reject running, waiting and restoring sessions. Removal
-must never silently cancel independent Agent execution.
+The optional `provider.SessionRemover` handles two explicit mutations on the execution device. `capabilities.sessionDetach` enables `session.detach`, which records a Provider-scoped exclusion in `removed_sessions` and keeps the original history in the Agent. Every confirmation starts in this mode. The additional `capabilities.sessionDelete` enables `session.delete` after explicit opt-in. The host checks both capabilities and rejects busy sessions. A failed native deletion must leave the entry available. Never retry a write whose outcome is uncertain.
 
-Codex uses `thread/read` metadata to reject active work, then the supported
-`thread/archive` request with the exact `threadId`. The installed Codex
-`app-server generate-json-schema` contract was checked for these parameters.
-No writer takeover or private history-file deletion is used. ACP v1 and Pi do not
-provide a portable native deletion operation: their shared Provider implements
-`detach`, persisting a per-instance exclusion in `removed_sessions`, retaining native
-history, and preventing native discovery from reimporting the removed entry.
-An idle ReignHub-owned runtime is closed after successful persistence.
+Codex filters detached IDs on each page of `thread/list` while preserving the native cursor. It checks identity and activity with `thread/read`. Only a deletion request may issue `thread/delete` with the exact `threadId`, respecting the writer lock. ReignHub never takes ownership to delete a thread or edits the original history files directly.
 
-Removal goes through normal mutation ordering and durable receipts. A lost Codex
-archive acknowledgement is `WRITE_OUTCOME_UNKNOWN`; neither the controller nor
-transport retries it. Controller-local cache fences survive restart until a
+ACP advertises deletion only when the initialized Agent supplies `sessionCapabilities.delete`. The host uses the saved native session ID for `session/delete`. After acknowledgment it excludes the managed entry and closes the idle runtime. Pi, ZCode and ACP Agents without deletion support offer directory removal only. Removing an unsent project draft is entirely controller-local.
+
+Removal uses normal mutation ordering and durable receipts. A lost deletion acknowledgment is `WRITE_OUTCOME_UNKNOWN`. Controller-local cache fences survive restart until a
 complete directory has observed the entry's absence. Successful removal updates
 all sidebar sections and clears its pin without changing another conversation
 or draft. After an uncertain result, a fresh complete directory confirming absence
@@ -349,7 +461,18 @@ These are encrypted endpoint payloads, not new public service APIs. Inspected
 opaque frames and need no changes. Both host Provider and controller must be
 updated to display newly normalized question metadata.
 
-Before the first message, controllers may request `models` with an empty session and `options.cwd` set to the selected host directory. Providers can return the default model and optional per-model `effort` control without starting a conversation. Missing defaults defer to the Agent. Existing sessions continue to report their current settings separately.
+## Model discovery before the first message
+
+Controllers may request `models` with an empty session and `options.cwd` set to the selected host directory. Providers can return the default model and optional per-model `effort` control without starting a conversation. Missing defaults defer to the Agent. Existing sessions continue to report their current settings separately.
+
+The [Antigravity preset](../../internal/agents/antigravity_models.go) checks that
+the standard CLI advertises `models` before invoking `agy models`. The ACP
+initialization handshake alone does not include model choices. When the CLI
+reports a matching effort suffix on both a variant ID and its label, expose
+the family and the available thinking levels. On creation, validate the chosen
+family against the live ACP options and apply it before any explicit effort.
+The native `thought_level` setting maps to the controller's `effort` control.
+Discovery never creates a temporary conversation or sends a prompt.
 
 ## Reviewing changes within a turn
 
@@ -369,3 +492,76 @@ state covers binary or oversized patches. Code received through ordinary
 chat text, command output, or other changes in the worktree cannot establish
 which files the Agent edited. The encrypted transcript and event stream carry
 the optional fields through both service deployments.
+
+## Subscription usage
+
+A ready, enabled Provider can advertise `capabilities.usage` and implement
+[`UsageReader`](../../internal/provider/usage.go). The encrypted, session-independent
+`usage` request returns the executor's optional plan, masked account label,
+opaque correlation key, observation time in Unix milliseconds and quota windows.
+Windows carry used percent, duration in minutes (zero if unknown), an optional
+bucket name and an optional reset instant in Unix seconds. Calendar months
+use `monthly: true` with zero minutes. Missing data implies
+neither an unused nor an unlimited plan. Keep credentials on the execution host.
+
+- [Codex](../../internal/codex/usage.go) reads the ChatGPT account without
+  forcing a token refresh, reads metered buckets from the app-server and
+  checks the account again. Partial rate-limit notifications update their own
+  windows. An account change invalidates the snapshot and pending reads.
+- [Claude Code](../../internal/agents/usage.go) observes the ACP adapter's
+  `_auth/status_update` and live `_claude/rateLimit` metadata. Refresh reads
+  this observation. A window disappears at reset until measured again.
+  ACP session token counts are independent of subscription usage.
+- [ZCode](../../internal/agents/zcode_usage.go) reads the active individual
+  Coding Plan through the host's existing Z.AI or BigModel authorization.
+  Identity discovery stays local. The selected executor obtains the same
+  request authorization as the model adapter and sends a single
+  `GET /api/monitor/usage/quota/limit` to the plan origin. It reads no
+  activity history. Token and credit windows report five-hour and weekly
+  usage. The monthly MCP meter is separate. Percentages are used amounts
+  and reset timestamps arrive in milliseconds. A login change invalidates
+  cached quota. Manual keys without a confirmed account stay separate.
+- [Antigravity](../../internal/agents/antigravity_usage.go) supports the
+  standard `agy acp` entry point. After checking the installed version, run
+  [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)
+  on CLI 1.5.22 or later. Display the reported five-hour and weekly fractions
+  per model group. On 1.5.28 or later, use `agy login --status` to obtain an
+  identity when available and recheck it after measuring. Older versions may
+  produce separate rows across devices. Never read credential stores or logs,
+  contact private quota endpoints, impersonate a client or send a prompt.
+  AGY may finish an ACP turn successfully with a five-hour or weekly
+  third-party quota notice at the end of the final assistant message.
+  The [adapter](../../internal/agents/antigravity_quota.go) recognizes the
+  complete warning and countdown at completion and on history reads,
+  retaining earlier output. The turn
+  and its terminal event carry `usageLimitExceeded` with `quotaGroup` set
+  to `thirdParty` for Claude/GPT or `gemini` for Gemini. Use the selected
+  model's group for scheduling. Derive the reset time from the account's
+  Usage windows. Relative countdowns in history become stale.
+
+The [controller](../../clients/nsgo/hubui/usage_read.go) reads on open, on
+manual refresh and when available sources or their `usageRevision` change
+while visible. For multiple executors of a Provider, `params.identify`
+requests a cached snapshot or an identity with `needsRead`. A completed turn
+can mark that identity `changed`. Prefer an applicable cached observation or
+a single online executor per known account. A paused or rate-limited account
+takes precedence across these sources. Keep uncertain identities separate.
+Closing cancels outstanding reads and discards the view. The panel never polls
+for quota. Go and Worker relays forward encrypted frames unchanged.
+
+The [in-memory host cache](../../internal/provider/usage_cache.go) coalesces
+concurrent reads and normally reuses observations for five minutes.
+`params.manual` and completed turns may refresh earlier, subject to a
+30-second minimum between active reads. `cooldown` indicates a manual refresh
+served from recent data. These intervals are ReignHub policy. The outer
+`fresh` flag only excludes offline controller storage.
+
+The `issue` field carries a bounded status. For `rateLimited`, honor the
+reported delay or use exponential backoff. `retryAt` is in Unix milliseconds.
+For `denied` or `unsupported`, pause automatic reads until manual retry or
+invalidation. Denied access clears meters. For an unsupported query the host
+can return a previous reading only for the same verified account. The controller
+retains its own last reading for this device and Agent unless access is denied
+or a different account is identified. Show a warning on cached readings and
+exclude unsupported results from quota decisions. Never expose raw command
+output in the UI or logs.

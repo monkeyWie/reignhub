@@ -60,6 +60,11 @@ func toolActivities(raw json.RawMessage) []provider.Activity {
 		}
 		return out
 	case "mcpToolCall":
+		if i.Tool == "js" && (i.Server == "cua_repl" || i.Server == "node_repl") {
+			if a, ok := integrationActivity(raw, i.Server); ok {
+				return []provider.Activity{a}
+			}
+		}
 		return activity("tool", "调用 "+strings.Trim(i.Server+"."+i.Tool, "."), "")
 	case "dynamicToolCall":
 		return activity("tool", "调用 "+strings.Trim(i.Namespace+"."+i.Tool, "."), "")
@@ -89,4 +94,66 @@ func toolActivities(raw json.RawMessage) []provider.Activity {
 	default:
 		return nil
 	}
+}
+
+// Read only the user-facing step title and the integration identity. The
+// script, tab history, screenshots and arbitrary app IDs stay on the host.
+func integrationActivity(raw json.RawMessage, server string) (provider.Activity, bool) {
+	var call struct {
+		Arguments struct{ Title string }
+		Result    struct {
+			Meta struct {
+				Surface struct {
+					Kind, BrowserFamily string
+					App                 struct{ AppID string }
+					History             struct{ Provider string }
+				} `json:"codex/toolSurface"`
+			} `json:"_meta"`
+		}
+	}
+	if json.Unmarshal(raw, &call) != nil {
+		return provider.Activity{}, false
+	}
+	surface := call.Result.Meta.Surface
+	a := provider.Activity{Kind: "integration"}
+	var family string
+	switch surface.Kind {
+	case "browserUse":
+		a.Kind = "browser"
+		family = strings.ToLower(surface.BrowserFamily)
+		if family == "" {
+			family = surface.History.Provider
+		}
+	case "computerUse":
+		family = surface.App.AppID
+	default:
+		// A pending CUA call has no result yet. Ordinary Node scripts
+		// without surface metadata must remain ordinary tool calls.
+		if server != "cua_repl" {
+			return provider.Activity{}, false
+		}
+	}
+	switch family {
+	case "com.apple.Safari", "safari":
+		a.Detail = "Safari"
+	case "com.google.Chrome", "chrome":
+		a.Detail = "Chrome"
+	case "com.microsoft.edgemac", "edge":
+		a.Detail = "Edge"
+	case "org.mozilla.firefox", "firefox":
+		a.Detail = "Firefox"
+	case "com.brave.Browser", "brave":
+		a.Detail = "Brave"
+	}
+	if a.Detail != "" {
+		a.Kind = "browser"
+	} else if surface.Kind == "computerUse" && family == "dev.agenthub.nsgo" {
+		a.Detail = "ReignHub"
+	}
+	title := []rune(strings.Join(strings.Fields(call.Arguments.Title), " "))
+	if len(title) > 80 {
+		title = append(title[:79], '…')
+	}
+	a.Title = string(title)
+	return a, true
 }

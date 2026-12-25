@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/nativepath"
+	"github.com/monkeyWie/qent/packet"
 	"github.com/monkeyWie/reignhub/pkg/access"
 )
 
@@ -32,9 +32,9 @@ type memberRequest struct {
 type rendezvous struct {
 	control    controlPool
 	revoked    map[string]bool
-	admitted   map[*nativepath.Link]Invitation
+	admitted   map[*packet.Link]Invitation
 	mu         sync.Mutex
-	hosts      map[string]*nativepath.Link
+	hosts      map[string]*packet.Link
 	registered chan struct{}
 	waiting    map[string]*meeting
 }
@@ -44,14 +44,14 @@ type meeting struct {
 	done       chan struct{}
 }
 
-func sendObject(ctx context.Context, l *nativepath.Link, value any) error {
+func sendObject(ctx context.Context, l *packet.Link, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
 	return l.Send(ctx, 0, data)
 }
-func (e *Enrollment) Open(ctx context.Context, l *nativepath.Link, op string, invite Invitation) error {
+func (e *Enrollment) Open(ctx context.Context, l *packet.Link, op string, invite Invitation) error {
 	proof, err := e.answerChallenge(ctx, l, op, invite)
 	if err != nil {
 		return err
@@ -59,7 +59,7 @@ func (e *Enrollment) Open(ctx context.Context, l *nativepath.Link, op string, in
 	return confirmAdmission(ctx, l, proof)
 }
 
-func (e *Enrollment) answerChallenge(ctx context.Context, l *nativepath.Link, op string, invite Invitation) ([]byte, error) {
+func (e *Enrollment) answerChallenge(ctx context.Context, l *packet.Link, op string, invite Invitation) ([]byte, error) {
 	req := memberRequest{Invitation: invite, Op: op, Namespace: e.Namespace, Issuer: e.Issuer, Grant: e.Grant}
 	if l.Network == "WSS" {
 		req.Challenge = ID()
@@ -90,7 +90,7 @@ func (e *Enrollment) answerChallenge(ctx context.Context, l *nativepath.Link, op
 	return signingMAC(key, "join", op, invite.Host, invite.Device, invite.Peer, string(nonce)), nil
 }
 
-func confirmAdmission(ctx context.Context, l *nativepath.Link, proof []byte) error {
+func confirmAdmission(ctx context.Context, l *packet.Link, proof []byte) error {
 	if err := l.Send(ctx, 0, proof); err != nil {
 		return err
 	}
@@ -104,9 +104,9 @@ func confirmAdmission(ctx context.Context, l *nativepath.Link, proof []byte) err
 	return nil
 }
 func nodeChallenge(req memberRequest, nonce []byte) []byte {
-	return bytes.Join([][]byte{[]byte("reign-node-v3"), []byte(req.Namespace), []byte(req.Op), []byte(req.Peer), []byte(req.Challenge), nonce}, []byte{0})
+	return bytes.Join([][]byte{[]byte("reign-node-v1"), []byte(req.Namespace), []byte(req.Op), []byte(req.Peer), []byte(req.Challenge), nonce}, []byte{0})
 }
-func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secret []byte, signer ed25519.PrivateKey, req memberRequest) {
+func (r *rendezvous) serve(ctx, setup context.Context, l *packet.Link, secret []byte, signer ed25519.PrivateKey, req memberRequest) {
 	i := req.Invitation
 	if !namespacePattern.MatchString(req.Namespace) || !idPattern.MatchString(i.Host) || !idPattern.MatchString(i.Device) || !idPattern.MatchString(i.Peer) {
 		return
@@ -144,7 +144,7 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secre
 		return
 	}
 	if r.admitted == nil {
-		r.admitted = make(map[*nativepath.Link]Invitation)
+		r.admitted = make(map[*packet.Link]Invitation)
 	}
 	r.admitted[l] = i
 	r.mu.Unlock()
@@ -178,7 +178,7 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secre
 		}
 		r.mu.Lock()
 		if r.hosts == nil {
-			r.hosts = make(map[string]*nativepath.Link)
+			r.hosts = make(map[string]*packet.Link)
 		}
 		old := r.hosts[hostKey]
 		r.hosts[hostKey] = l
@@ -246,8 +246,10 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secre
 		if l.Send(setup, 0, []byte("ready")) != nil {
 			return
 		}
+		var pair meetingDERP
+		defer pair.Close()
 		var wg sync.WaitGroup
-		forward := func(src admittedLeg, dst *nativepath.Link) {
+		forward := func(src admittedLeg, dst *packet.Link) {
 			defer dst.Close()
 			src.receive(func(lane byte, b []byte) error {
 				if len(b) == 1 && b[0] == 4 && src.link == leg.link {
@@ -260,6 +262,12 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secre
 					if err := usage.admit(ctx, b); err != nil {
 						return err
 					}
+				}
+				if len(b) > 0 && b[0] == 5 {
+					if lane != 0 || src.link.Network == "WSS" || dst.Network == "WSS" {
+						return errors.New("invalid DERP transport")
+					}
+					return pair.Handle(ctx, src.link, b)
 				}
 				return dst.Send(ctx, lane, b)
 			})
@@ -292,7 +300,7 @@ func (r *rendezvous) serve(ctx, setup context.Context, l *nativepath.Link, secre
 }
 
 // ReceiveInvitations runs on a link already admitted for registration.
-func (e *Enrollment) ReceiveInvitations(ctx context.Context, l *nativepath.Link, notify func(Invitation), creds *RouteCredentials) error {
+func (e *Enrollment) ReceiveInvitations(ctx context.Context, l *packet.Link, notify func(Invitation), creds *RouteCredentials) error {
 	creds.Renew(ctx, l, e)
 	life, end := context.WithCancel(ctx)
 	defer end()
@@ -339,13 +347,13 @@ func (e *Enrollment) ReceiveInvitations(ctx context.Context, l *nativepath.Link,
 // Each admitted leg checks its own operator lease before forwarding. Private
 // memberships have no lease. A TLS peer cannot delegate its lease to another role.
 type admittedLeg struct {
-	link  *nativepath.Link
+	link  *packet.Link
 	lease *nodeLease
 }
 
 func (a admittedLeg) receive(forward func(byte, []byte) error) {
 	a.link.Receive(func(lane byte, b []byte) error {
-		if lane != nativepath.GrantLane {
+		if lane != packet.GrantLane {
 			return forward(lane, b)
 		}
 		if a.lease == nil {
@@ -408,7 +416,7 @@ func (s *Server) SetRevokedDevices(ids []string) {
 	r := &s.meet
 	r.mu.Lock()
 	r.revoked = blocked
-	var closeLinks []*nativepath.Link
+	var closeLinks []*packet.Link
 	for link, invite := range r.admitted {
 		if blocked[invite.Host] || blocked[invite.Device] {
 			closeLinks = append(closeLinks, link)

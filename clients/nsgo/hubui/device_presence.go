@@ -2,8 +2,9 @@ package hubui
 
 import (
 	"context"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"time"
+
+	"github.com/monkeyWie/reignhub/internal/connectivity"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -181,9 +182,10 @@ func (s *State) applyDevicePresence(statuses []Object) {
 		h := s.connection(id)
 		if s.deviceOffline(id) {
 			if h.reconnecting && h.attempt != nil && h.attempt.active {
-				s.cancelDeviceAttempt(id, "设备离线，结束本轮连接")
+				l := s.messages()
+				s.cancelDeviceAttempt(id, l.ConnStepPresenceOfflineCancel())
 				h.waitingOnline = true
-				s.logConnection(id, "presence", "设备离线，等待上线", "检测到上线后恢复连接", "info")
+				s.logConnection(id, "presence", l.ConnStepPresenceOfflineWait(), l.ConnStepPresenceOfflineHint(), "info")
 			}
 		} else if online, known := s.presenceFor(status)["online"].(bool); known && online && wasOffline {
 			delete(s.retrying, id)
@@ -195,10 +197,11 @@ func (s *State) applyDevicePresence(statuses []Object) {
 func (s *State) deviceListStatus(d Object) string {
 	s.read()
 	if online, known := s.deviceOnline(d); known {
+		l := s.messages()
 		if online {
-			return "在线"
+			return l.NetworkOnline()
 		}
-		return "离线"
+		return l.NetworkOffline()
 	}
 	// Keep an unknown presence neutral instead of inventing an offline state.
 	return ""

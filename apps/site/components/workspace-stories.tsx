@@ -10,7 +10,7 @@ export function WorkspaceStories({ locale }: { locale: Locale }) {
     {
       title: t("一个项目，多个 Agent。"),
       body: t(
-        "按项目聚合 Codex、Claude Code 和 Pi 的会话。在最近列表里找回上次的工作，绿点会标出刚完成的回复。",
+        "通过 Agent 协同，让本机的 Codex 请另一台电脑上的 Claude Code 审查改动。结果会回到原会话，拿起手机就能接着聊。",
       ),
       href: "/docs/guides/sessions",
       label: t("查看会话指南"),
@@ -68,7 +68,9 @@ export function WorkspaceStories({ locale }: { locale: Locale }) {
     },
     {
       title: t("远程终端"),
-      body: t("在项目目录打开 Shell。换一台设备，也能接着看命令输出。"),
+      body: t(
+        "在项目目录打开终端，随时查看命令输出。通过设备互联，让 Agent 把安装包传到已配对的电脑上并执行安装命令。",
+      ),
       href: "/docs/guides/terminal",
       label: t("打开终端指南"),
       visual: (

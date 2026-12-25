@@ -39,11 +39,6 @@ host_sources = sorted((root/'native/android').rglob('*.java'))
 for target in android:
     with tempfile.TemporaryDirectory(prefix='reignhub-native-android-') as tmp:
         tmp = pathlib.Path(tmp)
-        classes = tmp/'classes'; classes.mkdir()
-        subprocess.run(['javac','-nowarn','--release','17','-classpath',jar,'-d',str(classes),
-                        *map(str,runtime_sources),*map(str,host_sources)],check=True)
-        subprocess.run([tools/'d8','--lib',jar,'--min-api','28','--output',str(tmp),
-                        *map(str,classes.rglob('*.class'))],check=True)
         matches = list(out.glob(f'{name}-{version or "*"}-{target}/{name}.apk'))
         if len(matches) != 1:
             raise SystemExit(f'Expected one {target} APK in {out}, found {len(matches)}')
@@ -61,7 +56,15 @@ for target in android:
         resources = tmp/'resources.zip'
         subprocess.run([str(tools/'aapt2'),'compile','--dir',str(res),'-o',str(resources)],check=True)
         linked = tmp/'manifest.apk'
-        subprocess.run([str(tools/'aapt2'),'link','-I',jar,'--manifest',str(manifest),str(resources),'-o',str(linked)],check=True)
+        # Compile the host against the resource IDs from this exact APK.
+        generated = tmp/'generated'
+        subprocess.run([str(tools/'aapt2'),'link','-I',jar,'--manifest',str(manifest),str(resources),
+                        '--java',str(generated),'--custom-package','dev.agenthub.ras','-o',str(linked)],check=True)
+        classes = tmp/'classes'; classes.mkdir()
+        subprocess.run(['javac','-nowarn','--release','17','-classpath',jar,'-d',str(classes),
+                        generated/'dev/agenthub/ras/R.java',*map(str,runtime_sources),*map(str,host_sources)],check=True)
+        subprocess.run([tools/'d8','--lib',jar,'--min-api','28','--output',str(tmp),
+                        *map(str,classes.rglob('*.class'))],check=True)
         unsigned = tmp/'unsigned.apk'
         with zipfile.ZipFile(apk) as old, zipfile.ZipFile(linked) as native, zipfile.ZipFile(unsigned,'w') as dest:
             for entry in old.infolist():

@@ -6,7 +6,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
@@ -21,13 +20,15 @@ type projectForm struct {
 	roots []string
 }
 type projectEditor struct {
-	p          *projectPicker
-	cx         *core.Scope
-	stage      *core.Signal[string]
-	revision   *core.Signal[int]
-	forms      map[string]*projectForm
-	owner, id  string
-	readCancel context.CancelFunc
+	p        *projectPicker
+	cx       *core.Scope
+	stage    *core.Signal[string]
+	revision *core.Signal[int]
+	forms    map[string]*projectForm
+	ref      projectEditRef
+	lookup   struct{ agent, key string }
+	matches  []projectEditMatch
+	close    func()
 }
 
 func newProjectEditor(cx *core.Scope, p *projectPicker) *projectEditor {
@@ -48,8 +49,8 @@ func projectOwnerID(pr Object) string {
 	return str(pr, "id")
 }
 func (e *projectEditor) agent(target string) string {
-	if e.owner != "" {
-		return e.owner
+	if e.ref.id != "" {
+		return e.ref.owner
 	}
 	for _, a := range e.p.s.workspace(target).providers {
 		id := str(a, "id")
@@ -59,57 +60,17 @@ func (e *projectEditor) agent(target string) string {
 	}
 	return ""
 }
-func (p *projectPicker) choiceWithEdit(cx *core.Scope, c projectChoice) core.Node {
-	entry := p.projectRow(cx, c)
-	if c.definition == nil {
-		return entry
-	}
-	return row(core.View{Style: core.Style{FlexGrow: 1, Width: core.Pt(0), MinWidth: core.Pt(0)}, Children: []core.Node{entry}}, sidebarIconButton(cx, "edit-"+c.ID, locales.For(cx).EditProject(), lucide.Pencil, func() { p.editor.start(&c) }))
-}
-func (e *projectEditor) start(c *projectChoice) {
-	if e.readCancel != nil {
-		e.readCancel()
-	}
-	e.owner, e.id = "", ""
+func (e *projectEditor) start() {
 	e.forms = map[string]*projectForm{}
 	e.p.feedback.Set("")
 	e.p.target.Set("")
 	e.stage.Set("devices")
-	if c != nil {
-		e.owner, e.id = c.owner, projectOwnerID(c.definition)
-		e.p.target.Set(c.Target)
-		e.stage.Set("reading")
-		read, cancel := context.WithCancel(e.p.ctx)
-		e.readCancel = cancel
-		target, owner, id := c.Target, e.owner, e.id
-		go func() {
-			ctx, stop := context.WithTimeout(read, 10*time.Second)
-			defer stop()
-			project, err := syncProject(ctx, e.p.s.api, target, owner, owner, id)
-			e.cx.Post(func() {
-				if read.Err() != nil {
-					return
-				}
-				cancel()
-				if err != nil {
-					e.p.feedback.Set(err.Error())
-					e.p.manual.Set(false)
-					return
-				}
-				e.forms[target] = &projectForm{name: str(project, "name"), roots: slices.Clone(projectRoots(Object{"project": project}))}
-				e.stage.Set("form")
-			})
-		}()
-
-	}
-	if c == nil {
-		for _, device := range e.p.s.devices {
-			id := str(device, "id")
-			if e.agent(id) != "" {
-				e.p.target.Set(id)
-				e.stage.Set("form")
-				break
-			}
+	for _, device := range e.p.s.devices {
+		id := str(device, "id")
+		if e.agent(id) != "" {
+			e.p.target.Set(id)
+			e.stage.Set("form")
+			break
 		}
 	}
 	e.p.manual.Set(true)
@@ -119,17 +80,14 @@ func (e *projectEditor) title() string {
 	if e.stage.Get() == "folders" {
 		return l.ChooseOtherFolder()
 	}
-	if e.id != "" {
-		return l.EditProject()
+	if e.stage.Get() == "matches" {
+		return l.HomeChooseProject()
 	}
-	return l.NewProject()
+	return choose(e.ref.owner != "", l.EditProject(), l.NewProject())
 }
 func (e *projectEditor) back() {
 	if e.p.s.actionPending("save-project") {
 		return
-	}
-	if e.readCancel != nil {
-		e.readCancel()
 	}
 	e.p.feedback.Set("")
 	switch e.stage.GetUntracked() {
@@ -142,6 +100,10 @@ func (e *projectEditor) back() {
 		}
 		fallthrough
 	default:
+		if e.close != nil {
+			e.close()
+			return
+		}
 		e.p.manual.Set(false)
 	}
 }
@@ -206,8 +168,8 @@ func (e *projectEditor) deviceField(cx *core.Scope, target string, field core.St
 	field = field.Merge(core.Style{Direction: core.Row, Gap: 9, AlignItems: core.AlignCenter, BorderWidth: 1})
 	colors := ui.ColorsOf(cx)
 	surface := func() core.Style { return core.Style{Background: colors.Field(), BorderColor: colors.FieldBorder()} }
-	if e.id != "" {
-		return core.View{TestID: "project-change-device", Role: core.RoleButton, LabelFunc: name, Disabled: func() bool { return true }, Style: field, StyleFunc: surface, Children: nodes}
+	if e.ref.id != "" {
+		return core.View{TestID: "project-fixed-device", Style: field, StyleFunc: surface, Children: nodes}
 	}
 	open := core.NewSignal(cx, false)
 	width := core.NewSignal(cx, core.Points(0))
@@ -319,15 +281,18 @@ func (e *projectEditor) footer(cx *core.Scope) core.Node {
 	l := locales.For(cx)
 	cancel := button(cx, "project-cancel", l.CancelRemoval(), nil, "outline", e.back).(core.View)
 	cancel.Disabled = e.saving
-	title := l.NewProject()
-	if e.id != "" {
-		title = l.SaveProject()
-	}
-	save := busyButton(cx, "create-session-confirm", title, nil, "primary", e.saving, func() { e.save(e.p.target.GetUntracked()) }).(core.View)
+	editing := e.ref.id != ""
+	save := busyButton(cx, choose(editing, "project-save", "create-session-confirm"), choose(editing, l.DialogSave(), l.NewProject()), nil, "primary", e.saving, func() { e.save(e.p.target.GetUntracked()) }).(core.View)
 	save.Disabled = func() bool {
 		target := e.p.target.Get()
 		e.revision.Get()
-		return e.saving() || len(e.formData(target).roots) == 0 || !e.p.s.canCreateAt(target, e.agent(target))
+		if e.saving() || len(e.formData(target).roots) == 0 {
+			return true
+		}
+		if editing {
+			return !e.ref.available(e.p.s)
+		}
+		return !e.p.s.canCreateAt(target, e.agent(target))
 	}
 	height := core.Pt(choose(ui.Touch(cx), core.Points(44), 36))
 	cancel.Style.MinHeight, save.Style.MinHeight = height, height
@@ -339,11 +304,21 @@ func (e *projectEditor) save(target string) {
 	p := e.p
 	f := e.formData(target)
 	agent := e.agent(target)
-	id := e.id
-	params := Object{"id": id, "name": f.name, "roots": slices.Clone(f.roots)}
+	params := Object{"name": f.name, "roots": slices.Clone(f.roots)}
+	if e.ref.id != "" {
+		if !e.ref.available(p.s) || e.ref.target != target {
+			return
+		}
+		params["id"] = e.ref.id
+	}
+	p.feedback.Set("")
 	p.s.runActionResult(p.s.ctx, "save-project", false, func(ctx context.Context) (any, error) {
 		return rpc(ctx, p.s.api, target, agent, "", "project.save", Object{"params": params})
 	}, func(v any, err error) {
+		if e.ref.id != "" {
+			e.finishEdit(object(v), err)
+			return
+		}
 		if p.ctx.Err() != nil {
 			return
 		}
@@ -365,18 +340,6 @@ func (e *projectEditor) save(target string) {
 		roots := projectRoots(Object{"project": project, "cwd": path})
 		p.saved(target, agent, project)
 		p.feedback.Set("")
-		if id != "" {
-			for _, d := range p.s.projectDrafts {
-				if d.Target == target && d.ProjectAgent == agent && d.ProjectID == pid {
-					d.Path, d.ProjectName, d.ProjectRoots = path, str(project, "name"), slices.Clone(roots)
-				}
-			}
-			p.s.saveProjectDrafts()
-			p.s.publishWorkspaces()
-			p.s.pollCatalogues()
-			p.manual.Set(false)
-			return
-		}
 		p.create(projectLocation{Target: target, Provider: agent, Path: path, Title: str(project, "name"), NativeProjects: map[string]string{agent: pid}, Owner: agent, OwnerID: pid}, roots...)
 	})
 }

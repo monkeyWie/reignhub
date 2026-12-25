@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 func TestApplicationHeartbeatKeepsSignalAndRelayAliveWithoutControlPongs(t *testing.T) {
@@ -122,11 +122,11 @@ func TestApplicationHeartbeatReportsSilentSocketBeforeClosing(t *testing.T) {
 	heartbeat := newSocketHeartbeat()
 	reading := make(chan error, 1)
 	go func() { reading <- drainRelay(ctx, ws, heartbeat) }()
-	warning := make(chan connectivity.Progress, 1)
+	warning := make(chan qroute.Progress, 1)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		heartbeat.runWithPolicy(ctx, ws, true, func(p connectivity.Progress) { warning <- p }, 20*time.Millisecond, 120*time.Millisecond, time.Second)
+		heartbeat.runWithPolicy(ctx, ws, true, func(p qroute.Progress) { warning <- p }, 20*time.Millisecond, 120*time.Millisecond, time.Second)
 	}()
 	select {
 	case p := <-warning:

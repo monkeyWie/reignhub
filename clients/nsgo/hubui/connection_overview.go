@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/nsgo-dev/nsgo/core"
@@ -307,18 +308,20 @@ func (s *State) connectionOverview(cx *core.Scope, id string, a *connectAttempt)
 			return dynamicText(cx, func() string { return item().detail }, 11, true)
 		}}
 		body := core.View{Style: fill, Children: []core.Node{title, detail}}
-		latency := dynamicText(cx, func() string {
-			if ms := item().latencyMs; ms > 0 {
-				return fmt.Sprintf("%d ms", ms)
-			}
-			return ""
-		}, 12, true)
+		latency := dynamicText(cx, func() string { return item().latencyText() }, 12, true)
 		style := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(3, 0), MinHeight: core.Pt(34), Gap: 9}
 		if r.key == "server" {
 			style.Margin.Top = 8
 		}
 		return core.View{Style: style, Children: []core.Node{glyph(cx, icon, 15), body, latency, state}}
 	})}}
+}
+
+func (r networkRow) latencyText() string {
+	if r.latencyMs > 0 {
+		return fmt.Sprintf("%d ms", r.latencyMs)
+	}
+	return ""
 }
 
 func (n networkOverview) transportRows(m locales.Messages, host bool) ([]networkRow, int) {
@@ -336,7 +339,7 @@ func (n networkOverview) transportRows(m locales.Messages, host bool) ([]network
 			continue
 		}
 		kind, protocol, _ := strings.Cut(connectivity.PathLabel(path), " · ")
-		via, endpoint := str(d, "via"), connectivity.NodeAddress(str(d, "endpoint"))
+		via, endpoint := str(d, "via"), qroute.NodeAddress(str(d, "endpoint"))
 		title := m.NetworkDirect()
 		r := networkRow{key: connectivity.PathLabel(path), state: str(d, "state"), latencyMs: number(d, "latencyMs")}
 		if kind == "Relay" {
@@ -364,7 +367,7 @@ func (n networkOverview) transportRows(m locales.Messages, host bool) ([]network
 		for _, transport := range []string{"QUIC", "TCP", "WSS"} {
 			path := "Relay · " + transport
 			_, protocol, _ := strings.Cut(connectivity.PathLabel(path), " · ")
-			address := connectivity.NodeAddress(str(node, strings.ToLower(protocol)))
+			address := qroute.NodeAddress(str(node, strings.ToLower(protocol)))
 			if address == "" || observedRelays[protocol+"|"+strings.ToLower(address)] {
 				continue
 			}
@@ -384,7 +387,7 @@ func (n networkOverview) stunRows(m locales.Messages) []networkRow {
 	// Multiple devices and IP families may report the same service and protocol.
 	states := []string{"info", "warning", "running", "success", "selected"}
 	record := func(address, protocol, state string) {
-		address = strings.ToLower(connectivity.NodeAddress(address))
+		address = strings.ToLower(qroute.NodeAddress(address))
 		if address == "" || (protocol != "UDP" && protocol != "TCP") || !slices.Contains(states, state) {
 			return
 		}
@@ -409,7 +412,7 @@ func (n networkOverview) stunRows(m locales.Messages) []networkRow {
 		}
 		var protocol string
 		switch str(route, "path") {
-		case "P2P · QUIC", "P2P · UDP", "P2P · WebRTC":
+		case "P2P · QUIC", "P2P · UDP", "P2P · Tailcat", "P2P · WebRTC":
 			protocol = "UDP"
 		case "P2P · TCP":
 			protocol = "TCP"
@@ -497,7 +500,22 @@ func (s *State) connectionHeader(cx *core.Scope, id string, a *connectAttempt, p
 		iconTarget = "local"
 	}
 	icon := core.View{Style: core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Width: core.Pt(36), Height: core.Pt(36), CornerRadius: 10, FlexShrink: core.Shrink(0)}, StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} }, Children: []core.Node{s.hostGlyph(cx, iconTarget, 19)}}
-	actions := []core.Node{icon, identity, s.copyButton(cx, "copy-connection-log", m.NetworkCopy(), "ghost", func() string { return s.connectionLog(id, a) })}
+	// Live metrics change between frames. Acknowledge the copy operation
+	// independently of the next diagnostic snapshot.
+	var copied uint64
+	copyLog := devicePanelAction(cx, "copy-connection-log", m.NetworkCopy(), lucide.Copy, func() {
+		s.copy(s.connectionLog(id, a))
+		copied = s.copyVersion
+		s.changed()
+	})
+	done := core.NewMemo(cx, func() bool { s.read(); return copied == s.copyVersion && s.copiedValue != "" && copied != 0 })
+	copyLog.Label = ""
+	copyLog.LabelFunc = func() string { return choose(done.Get(), m.NetworkCopied(), m.NetworkCopy()) }
+	copyLog.Tooltip = tooltipCard(cx, dynamicText(cx, copyLog.LabelFunc, 12, false))
+	copyLog.Children = []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+		return glyph(cx, choose(done.Get(), lucide.Check, lucide.Copy), 16)
+	})}
+	actions := []core.Node{icon, identity, copyLog}
 	if !ui.Touch(cx) {
 		actions = append(actions, dialogCloseButton(cx, panelID+"-close", close))
 	}

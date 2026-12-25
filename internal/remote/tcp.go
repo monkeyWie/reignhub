@@ -13,7 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/qent/punch"
+	qroute "github.com/monkeyWie/qent/route"
+	qtcp "github.com/monkeyWie/qent/transport/tcp"
 )
 
 const (
@@ -23,12 +25,13 @@ const (
 )
 
 type tcpPath struct {
-	candidate connectivity.TCPCandidate
+	candidate punch.TCPCandidate
 	w         *wire
 	conn      net.Conn
 	mu        sync.Mutex
 	once      sync.Once
 	done      chan struct{}
+	pongCh    chan struct{}
 }
 
 func (w *wire) tcpSnapshot() *tcpPath {
@@ -57,12 +60,12 @@ func (w *wire) startTCP() {
 		return
 	}
 	w.tcpStarted = true
-	a, err := connectivity.NewTCPAgent(w.ctx, func(c connectivity.TCPCandidate) {
-		w.addresses.Observe(connectivity.CandidateAddress{Side: "local", Protocol: "TCP", Address: c.Address, Kind: c.Kind, Server: c.MappingServer}, w.opts.Progress)
+	a, err := punch.NewTCPAgent(w.ctx, func(c punch.TCPCandidate) {
+		w.addresses.Observe(qroute.CandidateAddress{Side: "local", Protocol: "TCP", Address: c.Address, Kind: c.Kind, Server: c.MappingServer}, w.opts.Progress)
 		w.progress("tcp-candidate:"+c.Address, "tcp", "发现 TCP 直连候选", c.Kind+" · "+c.Address, "info")
 		raw, _ := json.Marshal(struct {
-			Type      string                    `json:"type"`
-			Candidate connectivity.TCPCandidate `json:"tcpCandidate"`
+			Type      string             `json:"type"`
+			Candidate punch.TCPCandidate `json:"tcpCandidate"`
 		}{"tcp-candidate", c})
 		_ = w.relaySend("signal", raw)
 	}, w.onTCPConn)
@@ -73,23 +76,34 @@ func (w *wire) startTCP() {
 	}
 	w.tcpAgent = a
 	a.Trace = w.opts.TCPTrace
-	a.Progress = w.opts.Progress
+	a.Probe = func(network, server, mapped string, err error) {
+		key := "tcp-stun:" + network + server
+		if err != nil {
+			w.progress(key, "tcp", "TCP 探测节点未响应", server+" · "+network+" · "+err.Error(), "warning")
+			return
+		}
+		if mapped != "" {
+			w.progress(key, "tcp", "已获得 TCP 公网映射", server+" → "+mapped, "success")
+			return
+		}
+		w.progress(key, "tcp", "探测 TCP 公网映射", server+" · "+network, "running")
+	}
 	w.tcpMu.Unlock()
 	_ = w.relaySend("signal", []byte(`{"type":"tcp-init"}`))
 	w.progress("tcp", "tcp", "正在尝试 TCP 直连", "与 UDP 探测并行", "running")
 	if len(w.opts.TCPSTUN) == 0 {
 		w.progress("tcp-config", "tcp", "未配置 TCP 公网探测节点", "仍尝试局域网与 IPv6 TCP 直连", "info")
 	}
-	a.Start(w.opts.TCPSTUN)
+	qtcp.Provider{STUN: w.opts.TCPSTUN}.Start(a)
 }
 func (w *wire) tcpSignal(raw []byte) {
 	if w.opts.RelayOnly || w.opts.DisableTCP {
 		return
 	}
 	var s struct {
-		Type      string                    `json:"type"`
-		Candidate connectivity.TCPCandidate `json:"tcpCandidate"`
-		Selected  string                    `json:"selectedAddress"`
+		Type      string             `json:"type"`
+		Candidate punch.TCPCandidate `json:"tcpCandidate"`
+		Selected  string             `json:"selectedAddress"`
 	}
 	if json.Unmarshal(raw, &s) != nil {
 		return
@@ -107,8 +121,8 @@ func (w *wire) tcpSignal(raw []byte) {
 	a := w.tcpAgent
 	w.tcpMu.Unlock()
 	if a != nil && s.Type == "tcp-candidate" {
-		if connectivity.ValidTCPCandidate(s.Candidate) {
-			w.addresses.Observe(connectivity.CandidateAddress{Side: "peer", Protocol: "TCP", Address: s.Candidate.Address, Kind: s.Candidate.Kind, Server: s.Candidate.MappingServer}, w.opts.Progress)
+		if punch.ValidTCPCandidate(s.Candidate) {
+			w.addresses.Observe(qroute.CandidateAddress{Side: "peer", Protocol: "TCP", Address: s.Candidate.Address, Kind: s.Candidate.Kind, Server: s.Candidate.MappingServer}, w.opts.Progress)
 		}
 		a.AddRemote(s.Candidate)
 	}
@@ -221,11 +235,11 @@ func (w *wire) onTCPConn(c net.Conn) {
 		}
 	}
 	_ = c.SetDeadline(time.Time{})
-	p := &tcpPath{w: w, conn: c, done: make(chan struct{})}
+	p := &tcpPath{w: w, conn: c, done: make(chan struct{}), pongCh: make(chan struct{}, 1)}
 	w.tcpMu.Lock()
 	w.tcp = p
 	a := w.tcpAgent
-	if dialed, ok := c.(*connectivity.DialedTCPConn); ok {
+	if dialed, ok := c.(*punch.DialedTCPConn); ok {
 		p.candidate = dialed.Candidate
 	}
 	w.tcpMu.Unlock()
@@ -316,11 +330,14 @@ func (p *tcpPath) read() {
 			if crypto == nil {
 				return
 			}
-			if _, err := crypto.open(p.w.aad(tcpControlKind(packet[0]), false), packet[1:]); err != nil {
+			if _, err := crypto.Open(p.w.aad(tcpControlKind(packet[0]), false), packet[1:]); err != nil {
 				return
 			}
-			if packet[0] == tcpPing && p.control(tcpPong) != nil {
-				return
+			if packet[0] == tcpPing {
+				select {
+				case p.pongCh <- struct{}{}:
+				default:
+				}
 			}
 		default:
 			return
@@ -338,7 +355,7 @@ func (p *tcpPath) control(kind byte) error {
 	if crypto == nil {
 		return errors.New("handshake not ready")
 	}
-	packet, err := crypto.seal(p.w.aad(tcpControlKind(kind), true), nil)
+	packet, err := crypto.Seal(p.w.aad(tcpControlKind(kind), true), nil)
 	if err != nil {
 		return err
 	}
@@ -354,6 +371,11 @@ func (p *tcpPath) heartbeat() {
 			return
 		case <-p.done:
 			return
+		case <-p.pongCh:
+			if p.control(tcpPong) != nil {
+				p.close()
+				return
+			}
 		case <-tick.C:
 			if p.control(tcpPing) != nil {
 				p.close()

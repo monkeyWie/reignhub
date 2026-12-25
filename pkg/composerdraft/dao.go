@@ -3,6 +3,7 @@ package composerdraft
 import (
 	"context"
 	"fmt"
+
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 )
 
@@ -32,6 +33,9 @@ func Dispatch(ctx context.Context, dao DAO, method, target string, p map[string]
 	}
 	if len(d.Files) > 16 || len(d.Text) > 4<<20 {
 		return nil, fmt.Errorf("draft exceeds storage limit")
+	}
+	if err := d.NormalizeReferences(); err != nil {
+		return nil, err
 	}
 	total := 0
 	for _, f := range d.Files {

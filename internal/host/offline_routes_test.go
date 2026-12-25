@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"github.com/monkeyWie/reignhub/pkg/appdb"
 	"net"
 	"net/http/httptest"
 	"path/filepath"
@@ -156,7 +157,9 @@ func TestPairedRestartWithoutControl(t *testing.T) {
 					t.Fatal(err)
 				}
 				stale.Direct = nil
-				stale.Networks = nil
+				if _, err := h.DB.Exec("DELETE FROM qent_state WHERE scope=?", appdb.DirectScope(saved.ID)); err != nil {
+					t.Fatal(err)
+				}
 				if err := h.DB.SaveEnvironment(saved.ID, stale); err != nil {
 					t.Fatal(err)
 				}

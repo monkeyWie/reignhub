@@ -70,6 +70,9 @@ func testSessionMenu(t *testing.T, phone bool) {
 		app.WaitFor("id:session-pin-action", time.Second)
 	}
 	menu(row)
+	if app.Exists("id:session-edit-project") {
+		t.Fatal("Agent without project management offered directory lookup")
+	}
 	ids := []string{"session-pin-action", "session-rename-action", "session-fork-action", "session-remove-action", "session-open-folder", "session-copy-path", "session-copy-git"}
 	lastY := core.Points(-1)
 	for _, id := range ids {

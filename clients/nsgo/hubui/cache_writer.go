@@ -2,6 +2,7 @@ package hubui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"reflect"
@@ -30,11 +31,13 @@ type snapshotWriter struct {
 	pending map[persistence.Session]snapshotWrite
 	wake    chan struct{}
 	storage historyStorage
+	prompts *promptIndex
 }
 
 func newSnapshotWriter(ctx context.Context, api API, notify ...func(snapshotWrite, Object, error)) *snapshotWriter {
 	w := &snapshotWriter{pending: map[persistence.Session]snapshotWrite{}, wake: make(chan struct{}, 1)}
 	w.storage, _ = api.(historyStorage)
+	w.prompts = newPromptIndex(ctx, api)
 	go func() {
 		var previous Object
 		var previousKey persistence.Session
@@ -99,12 +102,24 @@ func (w *snapshotWriter) save(ctx context.Context, key persistence.Session, prev
 			head := persistence.HistoryHead(current)
 			patch = persistence.HistoryPatch{Base: str(current, "_historyRevision"), Revision: persistence.Revision(), Head: head}
 			patch.Overlay = delta.DeliveryChanges(previous, current)
+			pending := value["localMessages"]
 			value = copyObject(current)
-			value["localMessages"] = item.transcript["localMessages"]
+			value["localMessages"] = pending
 			refresh = refresh || behind
 		}
 		err := w.storage.ApplyHistory(ctx, key, patch)
 		if err == nil {
+			// A live row can reach the UI before its anchor exists. Retry only
+			// user rows committed by this controller's snapshot.
+			if w.prompts != nil {
+				var ids []string
+				for _, r := range patch.Messages {
+					if str(r.Value, "role") == "user" {
+						ids = append(ids, strings.TrimPrefix(r.Turn, "id:")+"|"+str(r.Value, "id"))
+					}
+				}
+				w.prompts.enqueue(key, ids)
+			}
 			return committedTail(value, patch, refresh), nil
 		}
 		if !errors.Is(err, persistence.ErrConflict) || attempt == 3 {
@@ -175,6 +190,18 @@ func snapshotPatch(previous, value Object, removed map[string]bool) (persistence
 	delta.Overlay = slices.DeleteFunc(delta.Overlay, func(row persistence.OverlayRow) bool {
 		return row.Table != persistence.Queued && unseen[row.ID]
 	})
+	// The writer reuses value as its next comparison base. If history
+	// arrived before delivery restoration, keep the same records here as
+	// on disk so a later confirmation can still produce a deletion.
+	if len(unseen) > 0 {
+		pending := slices.Clone(deliveryObjects(value["localMessages"]))
+		for _, row := range deliveryObjects(previous["localMessages"]) {
+			if unseen["id:"+str(row, "id")] {
+				pending = append(pending, row)
+			}
+		}
+		value["localMessages"] = pending
+	}
 	patch := delta
 	if flag(value, "_baseline") && flag(previous, "_localOlder") && !flag(value, "_localOlder") {
 		patch = persistence.Diff(revision, nil, value)
@@ -183,6 +210,16 @@ func snapshotPatch(previous, value Object, removed map[string]bool) (persistence
 		patch.Overlay = append(patch.Overlay, delta.DeliveryChanges(previous, previous)...)
 	}
 	return delta, patch
+}
+
+func deliveryObjects(v any) []Object {
+	if messages, ok := v.([]*outgoingMessage); ok {
+		raw, _ := json.Marshal(messages)
+		var rows []Object
+		_ = json.Unmarshal(raw, &rows)
+		return rows
+	}
+	return objects(v)
 }
 
 func committedTail(value Object, patch persistence.HistoryPatch, refresh bool) Object {
@@ -275,7 +312,7 @@ func (s *State) historySaved(w snapshotWrite, tail Object, err error) {
 		}
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
-				s.showNotice("此会话的本地记录未能保存")
+				s.showNotice(s.messages().SaveHistoryFailed())
 				if errors.Is(err, persistence.ErrConflict) && s.stream != nil && s.stream.current() && !s.stream.snapshotInFlight {
 					s.stream.refreshSnapshot()
 				}

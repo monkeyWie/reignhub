@@ -82,6 +82,8 @@ func (d *demoAPI) Call(ctx context.Context, method string, p Object, target stri
 		return nil, nil
 	case "client.assetCache.get":
 		return nil, nil
+	case "client.assetCache.stats":
+		return Object{"totalBytes": int64(0), "totalFiles": 0}, nil
 	case "client.assetCache.put", "client.assetCache.clear":
 		return nil, nil
 	case "client.call":
@@ -98,7 +100,7 @@ func (d *demoAPI) Call(ctx context.Context, method string, p Object, target stri
 			return Object{"sessions": out}, nil
 		case "transcript":
 			return d.transcript, nil
-		case "session.remove":
+		case "session.detach", "session.delete":
 			kept := []Object{}
 			for _, ss := range d.sessions {
 				if str(ss, "id") != str(r, "session") || str(ss, "providerId") != str(r, "provider") {
@@ -126,5 +128,5 @@ func (d *demoAPI) Call(ctx context.Context, method string, p Object, target stri
 	return nil, fmt.Errorf("演示环境不提供 %s / %s", method, str(r, "method"))
 }
 func demoProviders() []Object {
-	return []Object{{"id": "codex-app", "name": "Codex", "installed": true, "state": "ready", "detail": "已就绪", "capabilities": Object{"sessionRemoval": "archive", "desktop": true, "history": true, "create": true, "imageInput": true, "fileInput": true}}, {"id": "pi", "name": "Pi", "installed": true, "state": "ready", "detail": "已就绪", "capabilities": Object{"sessionRemoval": "archive", "history": true, "create": true}}, {"id": "claude-code", "name": "Claude Code", "installed": true, "state": "ready", "detail": "已就绪", "capabilities": Object{"sessionRemoval": "archive", "history": true}}}
+	return []Object{{"id": "codex-app", "name": "Codex", "installed": true, "state": "ready", "detail": "已就绪", "capabilities": Object{"sessionDetach": true, "sessionDelete": true, "desktop": true, "history": true, "create": true, "imageInput": true, "fileInput": true}}, {"id": "pi", "name": "Pi", "installed": true, "state": "ready", "detail": "已就绪", "capabilities": Object{"sessionDetach": true, "history": true, "create": true}}, {"id": "claude-code", "name": "Claude Code", "installed": true, "state": "ready", "detail": "已就绪", "capabilities": Object{"sessionDetach": true, "history": true}}}
 }

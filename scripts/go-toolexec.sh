@@ -11,6 +11,12 @@ case "$nsgo_tool" in
     if [ -n "${AGENTHUB_SERVER_URL:-}" ]; then
       set -- "-X=github.com/monkeyWie/reignhub/clients/nsgo/hubui.DefaultService=$AGENTHUB_SERVER_URL" "$@"
     fi
+    if [ -n "${REIGNHUB_BUILD_VERSION:-}" ]; then
+      set -- "-X=github.com/monkeyWie/reignhub/clients/nsgo/hubui.AppVersion=$REIGNHUB_BUILD_VERSION" "$@"
+    fi
+    if [ -n "${REIGNHUB_BUILD_NUMBER:-}" ]; then
+      set -- "-X=github.com/monkeyWie/reignhub/clients/nsgo/hubui.BuildNumber=$REIGNHUB_BUILD_NUMBER" "$@"
+    fi
     exec "$nsgo_tool" "$@"
     ;;
   *) exec "$nsgo_tool" "$@" ;;

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,8 +14,8 @@ import (
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/webpreview"
+	"github.com/monkeyWie/reignhub/pkg/filelink"
 	"github.com/nsgo-dev/nsgo/base"
-	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -63,7 +64,7 @@ func (s *State) forgetPreviews(device string) {
 		s.cx.RequestAnimationFrame(func(time.Time) {
 			s.cx.DeleteWebsiteDataStore(profile, func(err error) {
 				if err != nil {
-					s.showNotice(locales.For(s.cx).PreviewClearFailed())
+					s.showNotice(s.messages().PreviewClearFailed())
 				}
 			})
 		})
@@ -73,8 +74,16 @@ func (s *State) forgetPreviews(device string) {
 type servicePreview struct {
 	device  string
 	visual  *visualizationPreview
+	setup   *mobilePreviewSetup
 	source  *url.URL
 	mapping *webpreview.Mapping
+}
+
+func previewTitle(u *url.URL) string {
+	if u.Scheme == "file" {
+		return path.Base(u.Path)
+	}
+	return u.Host
 }
 
 func (p servicePreview) owner() string {
@@ -112,7 +121,7 @@ func devicePreviewStore(cx *core.Scope, device string) string {
 func (s *State) openPreviewBrowser(address string) {
 	s.cx.OpenURL(address, func(ok bool) {
 		if !ok {
-			s.showNotice(locales.For(s.cx).OpenRemoteDesktopFailed())
+			s.showNotice(s.messages().OpenRemoteDesktopFailed())
 		}
 	})
 }
@@ -121,7 +130,7 @@ func (p servicePreview) samePage(other servicePreview) bool {
 	if p.visual != nil || other.visual != nil {
 		return p.visual == other.visual
 	}
-	return p.device == other.device && p.mapping == other.mapping && p.source.String() == other.source.String()
+	return p.setup == other.setup && p.device == other.device && p.mapping == other.mapping && p.source.String() == other.source.String()
 }
 
 func (s *State) displayPreview(p servicePreview) {
@@ -141,11 +150,11 @@ func (s *State) displayPreview(p servicePreview) {
 				return
 			}
 		}
-		title := locales.For(s.cx).WebPreview()
+		title := s.messages().WebPreview()
 		if p.visual != nil {
 			title = p.visual.title
 		} else {
-			title = p.source.Host
+			title = previewTitle(p.source)
 		}
 		win := desktop.OpenWindow(s.cx, desktop.WindowOptions{Title: title, Width: 1024, Height: 740}, func(cx *core.Scope) core.Node {
 			window := desktop.CurrentWindow(cx)
@@ -166,25 +175,45 @@ func (s *State) displayPreview(p servicePreview) {
 }
 
 func (s *State) openService(target string, u *url.URL, localPort, source string) {
+	s.startPortForward(target, u, localPort, source, true, nil)
+}
+
+func (s *State) forwardService(target string, u *url.URL, localPort, source string, done func(error)) {
+	s.startPortForward(target, u, localPort, source, false, done)
+}
+
+func (s *State) startPortForward(target string, u *url.URL, localPort, source string, openPreview bool, done func(error)) {
+	fail := func(message string) {
+		if done != nil {
+			done(errors.New(message))
+		} else {
+			s.showNotice(message)
+		}
+	}
 	if target == control.LocalTarget {
-		s.displayPreview(servicePreview{device: target, source: u})
+		if openPreview {
+			s.displayPreview(servicePreview{device: target, source: u})
+		}
+		if done != nil {
+			done(nil)
+		}
 		return
 	}
 	if isWeb() {
-		s.showNotice(locales.For(s.cx).PreviewNativeOnly())
+		fail(s.messages().PreviewNativeOnly())
 		return
 	}
 	if target == "" {
-		s.showNotice(locales.For(s.cx).SelectServiceDevice())
+		fail(s.messages().SelectServiceDevice())
 		return
 	}
 	if d := s.device(); str(d, "id") == target {
 		if !flag(d, "connected") {
-			s.showNotice(locales.For(s.cx).ConnectServiceDevice())
+			fail(s.messages().ConnectServiceDevice())
 			return
 		}
 		if !flag(d, "webPreview") {
-			s.showNotice(locales.For(s.cx).UpdatePreviewHost())
+			fail(s.messages().UpdatePreviewHost())
 			return
 		}
 	}
@@ -196,28 +225,40 @@ func (s *State) openService(target string, u *url.URL, localPort, source string)
 	for _, m := range s.portMappings {
 		if m.device == target && m.origin == origin {
 			if localPort != "" && m.mapping.Port() != localPort {
-				s.showNotice(locales.For(s.cx).StopBeforePortChange())
+				fail(s.messages().StopBeforePortChange())
 				return
 			}
-			open(m.mapping)
+			if openPreview {
+				open(m.mapping)
+			}
+			if done != nil {
+				done(nil)
+			}
 			return
 		}
 	}
 	key := "port:" + target + "/" + origin
 	if s.actionPending(key) {
+		if done != nil {
+			done(nil)
+		}
 		return
 	}
 	if len(s.portMappings)+len(s.pendingPorts) >= 32 {
-		s.showNotice(locales.For(s.cx).StopIdlePorts())
+		fail(s.messages().StopIdlePorts())
 		return
 	}
-	s.showNotice(locales.For(s.cx).ConnectingWebService())
+	setup, cancel := context.WithCancel(s.ctx)
+	var preview *mobilePreviewSetup
+	if openPreview && isMobile(s.cx) {
+		preview = &mobilePreviewSetup{cancel: cancel, failed: core.NewSignal(s.cx, false), retry: func() { s.openService(target, u, localPort, source) }}
+		s.displayPreview(servicePreview{device: target, source: u, setup: preview})
+	}
 	storageScope := ""
 	if s.cx.Env().OS() == core.OSAndroid {
 		storageScope = target
 	}
 	pending := &portMapping{device: target, origin: origin, source: source}
-	setup, cancel := context.WithCancel(s.ctx)
 	if s.pendingPorts == nil {
 		s.pendingPorts = map[*portMapping]context.CancelFunc{}
 	}
@@ -241,24 +282,43 @@ func (s *State) openService(target string, u *url.URL, localPort, source string)
 	}, func(v any, err error) {
 		delete(s.pendingPorts, pending)
 		defer cancel()
-		if setup.Err() != nil {
-			if m, ok := v.(*webpreview.Mapping); ok {
+		current := s.mobilePreview.GetUntracked()
+		if setup.Err() != nil || preview != nil && (current == nil || current.setup != preview) {
+			if m, ok := v.(*webpreview.Mapping); ok && m != nil {
 				m.Close()
+			}
+			if done != nil {
+				done(setup.Err())
 			}
 			return
 		}
 		visible := s.target == target && s.sessionGeneration == generation
+		if preview != nil && !visible {
+			s.mobilePreview.Set(nil)
+			s.previewFraction.Set(0)
+		}
 		if err != nil {
-			if visible {
-				s.showNotice(locales.For(s.cx).ForwardingFailed() + err.Error())
+			if done != nil {
+				done(errors.New(s.messages().ForwardingFailed() + err.Error()))
+			} else if visible && preview != nil {
+				preview.failed.Set(true)
+			} else if visible {
+				s.showNotice(s.messages().ForwardingFailed() + err.Error())
 			}
 			return
 		}
 		pending.mapping = v.(*webpreview.Mapping)
 		s.portMappings = append(s.portMappings, *pending)
-		if visible {
-			s.showNotice("")
-			open(pending.mapping)
+		if openPreview {
+			if visible && preview != nil {
+				// Keep the divider position, including a preview hidden during setup.
+				s.mobilePreview.Set(&servicePreview{device: target, source: u, mapping: pending.mapping})
+			} else if visible {
+				open(pending.mapping)
+			}
+		}
+		if done != nil {
+			done(nil)
 		}
 	})
 }
@@ -286,14 +346,9 @@ func (s *State) previewDialog(cx *core.Scope) core.Node {
 	}
 }
 
-// Independent windows use their platform close control. Embedded previews
-// supply close and, on mobile, hide actions of their own.
-func previewToolbar(cx *core.Scope, heading core.Node, closePreview, hide func(), actions ...core.Node) core.Node {
+// Independent windows use their platform close control.
+func previewToolbar(cx *core.Scope, heading core.Node, closePreview func(), actions ...core.Node) core.Node {
 	msg := locales.For(cx)
-	var leading core.Node
-	if hide != nil {
-		leading = visualAction(cx, "hide-web-preview", msg.HideWebPreview(), lucide.ChevronDown, hide)
-	}
 	if closePreview != nil {
 		actions = append(actions, visualAction(cx, "close-web-preview", msg.CloseWebPreview(), lucide.X, closePreview))
 	}
@@ -304,13 +359,25 @@ func previewToolbar(cx *core.Scope, heading core.Node, closePreview, hide func()
 		return windowTitleBar(cx, "web-preview-toolbar", center, controls)
 	}
 	return core.View{TestID: "web-preview-toolbar", Style: core.Style{Height: core.Pt(48), FlexShrink: core.Shrink(0), Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 4}},
-		Children: []core.Node{leading, center, controls}}
+		Children: []core.Node{center, controls}}
+}
+
+func previewFailure(cx *core.Scope, message string, retry func()) core.Node {
+	title := label(cx, message, 14, true)
+	title.TestID, title.Role = "web-preview-error", core.RoleStatus
+	title.Style.TextAlign, title.Style.MaxWidth = core.TextAlignCenter, core.Pct(100)
+	action := button(cx, "web-preview-retry", locales.For(cx).PreviewRetry(), lucide.RotateCcw, "outline", retry).(core.View)
+	if ui.Touch(cx) {
+		action.Style.MinHeight = core.Pt(44)
+	}
+	return core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 12, Padding: core.Symmetric(4, 16)}),
+		Children: []core.Node{title, action}}
 }
 
 func (s *State) previewContent(cx *core.Scope, p servicePreview, closePreview, hide func()) []core.Node {
 	msg := locales.For(cx)
 	if v := p.visual; v != nil {
-		browser := visualAction(cx, "web-preview-browser", msg.OpenPreviewInBrowser(), lucide.ExternalLink, func() {
+		browser := visualAction(cx, "web-preview-browser", msg.OpenPreviewInBrowser(), lucide.Globe, func() {
 			address, err := webpreview.OpenDocument(s.ctx, v.browserDocument())
 			if err != nil {
 				s.showNotice(msg.WebLoadFailed() + err.Error())
@@ -319,65 +386,144 @@ func (s *State) previewContent(cx *core.Scope, p servicePreview, closePreview, h
 			s.openPreviewBrowser(address)
 		})
 		ref := &core.Ref{}
-		bar := previewToolbar(cx, singleLine(cx, func() string { return v.title }, 14, false), closePreview, hide, v.layoutControl(cx, "switch-expanded-visualization-layout"), s.previewSnapshotButton(cx, "web-preview-snapshot", ref, true, nil), browser)
-		return []core.Node{bar, v.webView(cx, ref, true, func(err error) { s.showNotice(msg.WebLoadFailed() + err.Error()) })}
+		title := func() string { return v.title }
+		loading, failed := core.NewSignal(cx, true), core.NewSignal(cx, false)
+		reload := func() {
+			if loading.GetUntracked() {
+				return
+			}
+			failed.Set(false)
+			loading.Set(true)
+			ref.Load(core.WebHTML(v.page, ""))
+		}
+		view := v.webView(cx, ref, true, func() { loading.Set(false) }, func(error) { loading.Set(false); failed.Set(true) })
+		snapshot := s.previewSnapshotButton(cx, "web-preview-snapshot", ref, true, func() bool { return loading.Get() || failed.Get() })
+		failure := core.Dynamic(func(cx *core.Scope) core.Node {
+			if !failed.Get() {
+				return nil
+			}
+			return previewFailure(cx, msg.VisualizationUnavailable(), reload)
+		})
+		page := core.View{Style: fill, StyleFunc: func() core.Style {
+			return core.Style{Display: choose(failed.Get(), core.DisplayNone, core.DisplayFlex)}
+		}, Children: []core.Node{view}}
+		if hide != nil {
+			bar := mobilePreviewToolbar(cx, title, closePreview, hide, reload, loading.Get, browser, snapshot)
+			return []core.Node{mobilePreviewViewport(cx, page, loading.Get, failure), bar}
+		}
+		bar := previewToolbar(cx, singleLine(cx, title, 14, false), closePreview, v.layoutControl(cx, "switch-expanded-visualization-layout"), snapshot, browser)
+		return []core.Node{bar, page, failure}
 	}
 	current := p.source
 	if p.mapping != nil {
 		current = p.mapping.URL(current)
 	}
-	title := core.NewSignal(cx, current.Host)
+	title := core.NewSignal(cx, previewTitle(choose(hide != nil, p.source, current)))
 	loading := core.NewSignal(cx, true)
 	loadError := core.NewSignal(cx, "")
 	var ref core.Ref
-	browserButton := visualAction(cx, "web-preview-browser", msg.OpenPreviewInBrowser(), lucide.ExternalLink, func() {
+	browserButton := visualAction(cx, "web-preview-browser", msg.OpenPreviewInBrowser(), lucide.Globe, func() {
+		if current.Scheme == "file" {
+			file := filelink.Resolve("file://"+current.EscapedPath(), "")
+			if !localHTMLFile(file) {
+				s.showNotice(msg.OpenRemoteDesktopFailed())
+				return
+			}
+			cx.OpenFile(core.SharedFile{Path: file}, func(ok bool, err error) {
+				if !ok || err != nil {
+					s.showNotice(msg.OpenRemoteDesktopFailed())
+				}
+			})
+			return
+		}
 		s.openPreviewBrowser(current.String())
 	})
+	retry := func() {
+		if loading.GetUntracked() {
+			return
+		}
+		loading.Set(true)
+		if loadError.GetUntracked() != "" {
+			loadError.Set("")
+			ref.Load(core.WebSrc(current.String()))
+		} else {
+			ref.Reload()
+		}
+	}
 	heading := core.Group{core.Dynamic(func(cx *core.Scope) core.Node {
 		if !loading.Get() {
 			return nil
 		}
-		return actionSpinner(cx, "web-preview-loading", msg.PreviewLoading(), false, 14)
+		return actionSpinner(cx, "web-preview-loading", msg.ConnectingWebService(), false, 14)
 	}), singleLine(cx, title.Get, 14, false)}
 	snapshot := s.previewSnapshotButton(cx, "web-preview-snapshot", &ref, false, func() bool { return loading.Get() || loadError.Get() != "" })
-	bar := previewToolbar(cx, heading, closePreview, hide, snapshot, browserButton)
 	failure := core.Dynamic(func(cx *core.Scope) core.Node {
 		if loadError.Get() == "" {
 			return nil
 		}
-		return row(dynamicText(cx, loadError.Get, 13, true), button(cx, "web-preview-retry", msg.PreviewRetry(), lucide.RotateCcw, "ghost", func() {
-			ref.Load(core.WebSrc(current.String()))
-		}))
+		return previewFailure(cx, loadError.Get(), retry)
 	})
 	store := devicePreviewStore(cx, p.device)
+	localFile := p.source.Scheme == "file"
+	if localFile {
+		store = ""
+	}
 	view := core.WebView{TestID: "service-webview", Label: msg.WebPreview(), Style: fill, Ref: &ref,
+		// Keep the same native page and profile for retry, but give its
+		// entire viewport to the error state while the load has failed.
+		StyleFunc: func() core.Style {
+			return core.Style{Display: choose(loadError.Get() != "", core.DisplayNone, core.DisplayFlex)}
+		},
 		Source: core.WebSrc(current.String()), PinchZoom: true, DataStore: store, Incognito: store == "" && cx.Env().OS() != core.OSAndroid,
 		OnLoadStart: func(core.WebNavigation) { loadError.Set(""); loading.Set(true) },
 		OnLoad:      func(core.WebNavigation) { loading.Set(false) },
 		OnNavigationStateChange: func(nav core.WebNavigation) {
 			u, err := url.Parse(nav.URL)
-			if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			if err != nil || u.User != nil {
+				return
+			}
+			web := u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+			file := localFile && u.Scheme == "file" && u.Host == "" && filelink.IsHTML(u.Path)
+			if !web && !file {
 				return
 			}
 			current = u
-			if nav.Title != "" {
+			if hide != nil && p.mapping != nil && u.Host == p.mapping.URL(p.source).Host {
+				title.Set(previewTitle(p.source))
+			} else if hide == nil && nav.Title != "" {
 				title.Set(nav.Title)
 			} else {
-				title.Set(p.source.Host)
+				title.Set(previewTitle(current))
 			}
 		},
-		OnError: func(err error) {
+		OnError: func(error) {
 			loading.Set(false)
-			loadError.Set(msg.WebLoadFailed() + err.Error())
+			switch {
+			case current.Scheme == "file":
+				loadError.Set(msg.WebFileUnavailable())
+			case p.mapping != nil && current.Host == p.mapping.URL(p.source).Host:
+				loadError.Set(msg.WebServiceUnavailable())
+			default:
+				if _, err := webpreview.Parse(current.String()); err == nil {
+					loadError.Set(msg.LocalWebServiceUnavailable())
+				} else {
+					loadError.Set(msg.WebPageUnavailable())
+				}
+			}
 		},
 	}
+	if hide != nil {
+		bar := mobilePreviewToolbar(cx, title.Get, closePreview, hide, retry, loading.Get, browserButton, snapshot)
+		return []core.Node{mobilePreviewViewport(cx, view, loading.Get, failure), bar}
+	}
+	bar := previewToolbar(cx, heading, closePreview, snapshot, browserButton)
 	return []core.Node{bar, failure, view}
 }
 
 func portInput(raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, errors.New("请输入服务端口或地址")
+		return nil, errors.New(locales.Current().EnterServicePortOrURL())
 	}
 	if _, err := strconv.Atoi(raw); err == nil {
 		raw = "localhost:" + raw
@@ -399,153 +545,7 @@ func (s *State) portsButton(cx *core.Scope) core.Node {
 	if isWeb() {
 		return nil
 	}
-	v := contextualIconButton(cx, "ports", locales.For(s.cx).Ports(), lucide.Cable, func() { s.dialog.Set("ports") })
+	v := contextualIconButton(cx, "ports", s.messages().Ports(), lucide.Cable, func() { s.dialog.Set("ports") })
 	v.Desktop.WindowDrag = core.WindowDragOff
 	return v
-}
-func (s *State) portsDialog(cx *core.Scope) core.Node {
-	target := s.target
-	local := target == control.LocalTarget
-	shared := core.NewSignalFunc[[]string](cx, nil, nil)
-	// Capture the selected history once when opening the panel. Rendering a
-	// streaming message never starts a network request or allocates a mapping.
-	var detected []string
-	for _, m := range s.messageRows {
-		for _, span := range serviceInlines(m.Text) {
-			if link, ok := span.(textview.Link); ok {
-				u, err := webpreview.Parse(link.URL)
-				if err == nil && !slices.Contains(detected, webpreview.Origin(u)) {
-					detected = append(detected, webpreview.Origin(u))
-				}
-			}
-			if len(detected) == 32 {
-				break
-			}
-		}
-		if len(detected) == 32 {
-			break
-		}
-	}
-	loadError := core.NewSignal(cx, "")
-	panelCtx, dispose := context.WithCancel(s.ctx)
-	cx.Cleanup(dispose)
-	refresh := func() {
-		go func() {
-			if target == "" {
-				return
-			}
-			ctx, cancel := context.WithTimeout(panelCtx, 8*time.Second)
-			defer cancel()
-			v, err := rpc(ctx, s.api, target, "", "", "preview.list", nil)
-			s.cx.Post(func() {
-				if panelCtx.Err() != nil {
-					return
-				}
-				if err != nil {
-					loadError.Set(locales.For(s.cx).PortListFailed())
-					return
-				}
-				loadError.Set("")
-				var origins []string
-				if entries, ok := v.([]any); ok {
-					for _, entry := range entries {
-						if raw, ok := entry.(string); ok {
-							origins = append(origins, raw)
-						}
-					}
-				}
-				shared.Set(origins)
-			})
-		}()
-	}
-	refresh()
-	port, localPort := core.NewSignal(cx, ""), core.NewSignal(cx, "")
-	add := func() {
-		u, err := portInput(port.Get())
-		if err != nil {
-			s.showNotice(err.Error())
-			return
-		}
-		if local {
-			s.call("share-port", "host.preview.share", Object{"url": u.String()}, func(any) { port.Set(""); refresh() })
-			return
-		}
-		s.openService(target, u, strings.TrimSpace(localPort.Get()), locales.For(s.cx).ManualPort())
-	}
-	entry := func(id, title string, val *core.Signal[string]) core.Node {
-		return formInput{TestID: id, Label: title, Placeholder: title, Value: val.Get, OnChange: val.Set, OnSubmit: func(string) { add() }, Style: core.Style{Height: core.Pt(36)}}
-	}
-	fields := []core.Node{entry("service-port", locales.For(s.cx).PortOfService(), port)}
-	if !local {
-		fields = append(fields, entry("local-port", locales.For(s.cx).PortOnController(), localPort))
-	}
-	submit := button(cx, "add-port", choose(local, locales.For(s.cx).SharePort(), locales.For(s.cx).ForwardAndOpen()), lucide.Plus, "outline", add)
-	list := core.Dynamic(func(cx *core.Scope) core.Node {
-		s.read()
-		children := []core.Node{}
-		shown := map[string]bool{}
-		for _, m := range s.portMappings {
-			if m.device != target {
-				continue
-			}
-			shown[m.origin] = true
-			u, _ := webpreview.Parse(m.origin)
-			stop := func() {
-				s.releasePreviewMapping(m.mapping)
-				m.mapping.Close()
-				s.portMappings = slices.DeleteFunc(s.portMappings, func(it portMapping) bool { return it.mapping == m.mapping })
-				s.changed()
-			}
-			children = append(children, row(core.View{Style: fill, Children: []core.Node{label(cx, m.origin, 13, false), label(cx, m.source+" · "+m.mapping.Origin, 12, true)}},
-				contextualIconButton(cx, "copy-port", locales.For(s.cx).CopyPreviewOrigin(), lucide.Copy, func() { s.copy(m.mapping.Origin) }),
-				contextualIconButton(cx, "open-port", locales.For(s.cx).OpenWebService(), lucide.ExternalLink, func() { s.openService(target, u, "", m.source) }),
-				contextualIconButton(cx, "stop-port", locales.For(s.cx).StopForwarding(), lucide.X, stop)))
-		}
-		for _, origin := range shared.Get() {
-			if shown[origin] {
-				continue
-			}
-			shown[origin] = true
-			u, err := webpreview.Parse(origin)
-			if err != nil {
-				continue
-			}
-			line := []core.Node{label(cx, origin, 13, false), spacer(), contextualIconButton(cx, "open-shared-port", locales.For(s.cx).OpenWebService(), lucide.ExternalLink, func() { s.openService(target, u, "", locales.For(s.cx).PortFromDevice()) })}
-			if local {
-				line = append(line, contextualIconButton(cx, "unshare-port", locales.For(s.cx).UnsharePort(), lucide.X, func() { s.call("unshare-port", "host.preview.unshare", Object{"url": origin}, func(any) { refresh() }) }))
-			}
-			children = append(children, row(line...))
-		}
-		for _, origin := range detected {
-			if !shown[origin] {
-				u, _ := webpreview.Parse(origin)
-				children = append(children, row(label(cx, origin, 13, false), spacer(), contextualIconButton(cx, "open-detected-port", locales.For(s.cx).OpenMessageService(), lucide.ExternalLink, func() { s.openService(target, u, "", locales.For(s.cx).PortFromMessage()) })))
-			}
-		}
-		if warning := loadError.Get(); warning != "" {
-			children = append(children, label(cx, warning, 13, true))
-		} else if len(children) == 0 {
-			children = append(children, label(cx, choose(target == "", locales.For(s.cx).SelectServiceDevice(), locales.For(s.cx).NoPorts()), 13, true))
-		}
-		return core.View{Style: core.Style{Gap: 6}, Children: children}
-	})
-	title := locales.For(cx).PortsLabel() + " · " + choose(local, locales.For(cx).LocalDevice(), deviceName(s.device()))
-	if ui.Touch(cx) {
-		return modalDialog(cx, ui.Dialog{TestID: "ports-panel", Title: title, Open: func() bool { return true },
-			OnOpenChange: func(open bool, _ base.Reason) {
-				if !open {
-					s.closeDialog()
-				}
-			}, Children: append([]core.Node{list}, fields...), Footer: []core.Node{submit}}, s.closeDialog)
-	}
-	portList := core.Scroll{Style: core.Style{MaxHeight: core.Pt(240)}, Children: []core.Node{list}}
-	fields = append(fields, submit)
-	return base.Dialog{TestID: "ports-panel", Label: locales.For(s.cx).Ports(), Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
-		if !open {
-			s.closeDialog()
-		}
-	},
-		PopupStyle:     core.Style{Width: core.Pt(390), MaxWidth: core.Pct(96), MaxHeight: core.Pct(90), Padding: core.All(14), Gap: 8, CornerRadius: 12},
-		PopupStyleFunc: func() core.Style { return core.Style{Background: palette(cx).elevated} },
-		Children:       append([]core.Node{row(label(cx, title, 14, false), spacer(), contextualIconButton(cx, "close-ports", locales.For(s.cx).ClosePorts(), lucide.X, s.closeDialog)), portList}, fields...)}
 }

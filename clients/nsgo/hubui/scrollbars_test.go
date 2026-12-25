@@ -11,7 +11,7 @@ import (
 func TestAndroidTranscriptScrollbarLeavesMessagesExposed(t *testing.T) {
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		return RootWithAPI(cx, newDemoAPI(), true)
-	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone}))
+	}, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
 	openDemoChat(t, app)
 	list := app.Find("id:chat-message-list")
 	// Android long-press selection walks the frontmost native child even
@@ -33,7 +33,7 @@ func TestScrollbarsOnlyAppearWhileScrolling(t *testing.T) {
 		cx.SetTheme(core.DefaultTheme())
 		installScrollbars(cx)
 		return core.Scroll{TestID: "scrollbar-fixture", Style: fill.Merge(core.Style{Background: core.RGB(0xffffff)}), Children: []core.Node{core.View{Style: core.Style{Height: core.Pt(3000)}}}}
-	}, nsgotest.Size(390, 600))
+	}, nsgotest.Size(390, 600), nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	bar := func() *nsgotest.View { return app.FindMounted("label:垂直滚动条") }
 	if bar().Props.PointerEvents != core.PointerEventsNone {
 		t.Fatal("idle scroll bar was visible at startup")

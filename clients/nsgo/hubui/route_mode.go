@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -40,6 +41,29 @@ func (s *State) reconcileRouteMode(id string, a *connectAttempt, d Object) {
 		return
 	}
 	s.connectDevice(id, false, false)
+}
+
+func confirmRouteMode(cx *core.Scope, current func() bool, apply func(bool)) func(bool) {
+	l := locales.For(cx)
+	pending := false
+	return func(on bool) {
+		if pending || current() == on {
+			return
+		}
+		pending = true
+		action := choose(on, l.NetworkEnableRelay(), l.NetworkRestoreAuto())
+		base.ShowAlertDialog(cx, base.AlertDialog{
+			Title:         choose(on, l.NetworkConfirmRelay(), l.NetworkConfirmAuto()),
+			Description:   choose(on, l.NetworkRelayHint(), l.NetworkAutoHint()),
+			Actions:       []core.AlertAction{{Label: l.CancelRemoval(), Role: core.AlertCancel}, {Label: action}},
+			CloseOnEscape: core.ToggleOn, CloseOnBackdropPress: core.ToggleOn,
+		}, func(answer string) {
+			pending = false
+			if answer == action && current() != on {
+				apply(on)
+			}
+		})
+	}
 }
 
 func (s *State) routeModeSwitch(cx *core.Scope, id string, a *connectAttempt) ui.Switch {
@@ -80,5 +104,5 @@ func (s *State) routeModeSwitch(cx *core.Scope, id string, a *connectAttempt) ui
 			s.changed()
 		}
 	}
-	return ui.Switch{TestID: "connection-relay-only", Label: title, Checked: check, OnChange: onChange}
+	return ui.Switch{TestID: "connection-relay-only", Label: title, Checked: check, OnChange: confirmRouteMode(cx, check, onChange)}
 }

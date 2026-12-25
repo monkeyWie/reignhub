@@ -3,6 +3,7 @@ package appdb
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -20,96 +21,115 @@ func promptTokens(text string) string {
 	return string(tokens)
 }
 
-// Bootstrap only the row references, never a second copy of the transcripts.
-// New references are queued by the anchor writer. Each completed batch is
-// durable even when typing cancels a long initial search.
-func (h *Handle) indexPrompts(ctx context.Context) error {
-	var last int64
-	for {
-		rows, err := h.QueryContext(ctx, `SELECT d.id, json_extract(CAST(m.value AS TEXT),'$.text')
-			FROM prompt_docs d JOIN messages m USING(env,provider,session,turn,item)
-			WHERE d.pending=1 AND d.id>? ORDER BY d.id LIMIT 64`, last)
-		if err != nil {
-			return err
-		}
-		type doc struct {
-			id           int64
-			text, tokens string
-		}
-		var batch []doc
-		size := 0
-		for rows.Next() {
-			var text sql.NullString
-			if err = rows.Scan(&last, &text); err != nil {
-				rows.Close()
-				return err
-			}
-			batch = append(batch, doc{last, text.String, promptTokens(text.String)})
-			size += len(text.String)
-			if size >= 256<<10 {
-				break
-			}
-		}
-		rows.Close()
-		if err = rows.Err(); err != nil || len(batch) == 0 {
-			return err
-		}
-		tx, err := h.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		for _, d := range batch {
-			// A concurrent edit or deletion between the snapshot and this
-			// transaction must not publish an index for the wrong message.
-			var result sql.Result
-			result, err = tx.ExecContext(ctx, `UPDATE prompt_docs SET pending=0 WHERE id=? AND pending=1 AND
-				(SELECT coalesce(json_extract(CAST(m.value AS TEXT),'$.text'),'') FROM messages m
-				WHERE (m.env,m.provider,m.session,m.turn,m.item)=(prompt_docs.env,prompt_docs.provider,prompt_docs.session,prompt_docs.turn,prompt_docs.item))=?`, d.id, d.text)
-			if err != nil {
-				break
-			}
-			var count int64
-			if count, err = result.RowsAffected(); err != nil {
-				break
-			}
-			if count == 0 {
-				continue
-			}
-			if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO prompt_fts(rowid,tokens) VALUES(?,?)", d.id, d.tokens); err != nil {
-				break
-			}
-		}
-		if err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err = tx.Commit(); err != nil {
-			return err
-		}
+// IndexPrompts receives only the message IDs loaded by the controller. Resolve
+// those IDs against durable user anchors so pending sends and unseen history
+// cannot enter the index. Tokenization runs outside the SQLite write lock.
+func (h *Handle) IndexPrompts(ctx context.Context, k persistence.Session, ids []string) error {
+	if !k.Valid() || k.Env == "@managed" {
+		return nil
 	}
+	for len(ids) > 0 {
+		n := min(len(ids), 48)
+		if err := h.indexLoaded(ctx, k, ids[:n]); err != nil {
+			return err
+		}
+		ids = ids[n:]
+	}
+	return nil
 }
 
-func (h *Handle) SearchPrompts(ctx context.Context, sessions []persistence.Session, query string, limit int) ([]persistence.PromptHit, error) {
-	query = strings.ToLower(persistence.PromptText(query))
-	if query == "" || len(sessions) == 0 || limit < 1 {
+func (h *Handle) indexLoaded(ctx context.Context, k persistence.Session, ids []string) error {
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := h.QueryContext(ctx, `WITH scope AS (SELECT CASE WHEN ?='local' AND EXISTS(SELECT 1 FROM history_heads WHERE env='@managed' AND provider=? AND session=?) THEN '@managed' ELSE ? END AS env)
+ SELECT a.env,a.turn,a.item,json_extract(CAST(m.value AS TEXT),'$.text')
+ FROM message_anchors a JOIN scope USING(env) JOIN messages m USING(env,provider,session,turn,item)
+ LEFT JOIN loaded_prompt_docs d USING(env,provider,session,turn,item)
+ WHERE a.provider=? AND a.session=? AND a.row_id IN (SELECT value FROM json_each(?)) AND d.id IS NULL
+ ORDER BY a.position`, k.Env, k.Provider, k.ID, k.Env, k.Provider, k.ID, string(raw))
+	if err != nil {
+		return err
+	}
+	type doc struct{ env, turn, item, body, tokens string }
+	var batch []doc
+	for rows.Next() {
+		var d doc
+		var body sql.NullString
+		if err = rows.Scan(&d.env, &d.turn, &d.item, &body); err != nil {
+			rows.Close()
+			return err
+		}
+		if strings.TrimSpace(body.String) == "" {
+			continue
+		}
+		d.body = body.String
+		d.tokens = promptTokens(d.body)
+		batch = append(batch, d)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil || len(batch) == 0 {
+		return err
+	}
+	tx, err := h.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, d := range batch {
+		// Verify the snapshot again in the write transaction. A deleted or edited
+		// row, or an overlapping page already indexed elsewhere, is a no-op.
+		result, err := tx.ExecContext(ctx, `INSERT INTO loaded_prompt_docs(env,provider,session,turn,item)
+   SELECT env,provider,session,turn,item FROM messages JOIN message_anchors USING(env,provider,session,turn,item)
+   WHERE env=? AND provider=? AND session=? AND turn=? AND item=? AND json_extract(CAST(value AS TEXT),'$.text')=?
+   ON CONFLICT DO NOTHING`, d.env, k.Provider, k.ID, d.turn, d.item, d.body)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO loaded_prompt_fts(rowid,tokens) VALUES(last_insert_rowid(),?)`, d.tokens); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (h *Handle) SearchPrompts(ctx context.Context, q persistence.PromptQuery) ([]persistence.PromptHit, error) {
+	query := strings.ToLower(persistence.PromptText(q.Text))
+	if query == "" || len(q.Sessions) == 0 || q.Limit < 1 {
 		return nil, nil
 	}
-	if err := h.indexPrompts(ctx); err != nil {
+	// Rank only identities and positions. In particular, loading an older page
+	// gives it newer database IDs but does not make its prompts more recent.
+	scope, err := json.Marshal(q.Sessions)
+	if err != nil {
 		return nil, err
 	}
-	allowed := make(map[persistence.Session]bool, len(sessions))
-	for _, k := range sessions {
-		allowed[k] = true
-	}
-	rows, err := h.QueryContext(ctx, `SELECT d.env,d.provider,d.session,a.row_id,t.position,a.position,
-		json_extract(CAST(m.value AS TEXT),'$.text')
-		FROM prompt_fts JOIN prompt_docs d ON d.id=prompt_fts.rowid
-		JOIN message_anchors a USING(env,provider,session,turn,item)
-		JOIN turns t USING(env,provider,session,turn)
-		JOIN messages m USING(env,provider,session,turn,item)
-		WHERE prompt_fts MATCH ? AND d.pending=0 AND (d.env!='local' OR NOT EXISTS
-		 (SELECT 1 FROM history_heads h WHERE h.env='@managed' AND h.provider=d.provider AND h.session=d.session))
-		ORDER BY prompt_fts.rowid DESC`, `"`+promptTokens(query)+`"`)
+	rows, err := h.QueryContext(ctx, `WITH scope AS MATERIALIZED (
+ SELECT DISTINCT json_extract(value,'$.Env') env,json_extract(value,'$.Provider') provider,json_extract(value,'$.ID') session FROM json_each(?)
+ ), candidates AS (
+ SELECT d.id,d.env,d.provider,d.session,t.position tp,a.position ip,a.row_id
+ FROM loaded_prompt_fts JOIN loaded_prompt_docs d ON d.id=loaded_prompt_fts.rowid
+ JOIN message_anchors a USING(env,provider,session,turn,item)
+ JOIN turns t USING(env,provider,session,turn)
+ JOIN scope s ON s.env=CASE WHEN d.env='@managed' THEN 'local' ELSE d.env END AND s.provider=d.provider AND s.session=d.session
+ WHERE loaded_prompt_fts MATCH ? AND (d.env!='local' OR NOT EXISTS
+ (SELECT 1 FROM history_heads h WHERE h.env='@managed' AND h.provider=d.provider AND h.session=d.session))
+ ), ranked AS (
+ SELECT *,row_number() OVER (g ORDER BY tp DESC,ip DESC,id DESC) rn,
+ count(*) OVER g n,max(id) OVER g recent FROM candidates WINDOW g AS (PARTITION BY env,provider,session)
+ ), page AS MATERIALIZED (
+ SELECT * FROM ranked WHERE rn=1 OR ?=0 ORDER BY recent DESC,rn LIMIT ?
+ )
+ SELECT p.env,p.provider,p.session,p.row_id,p.tp,p.ip,p.n,json_extract(CAST(m.value AS TEXT),'$.text')
+ FROM page p JOIN loaded_prompt_docs d ON d.id=p.id
+ JOIN messages m ON (m.env,m.provider,m.session,m.turn,m.item)=(d.env,d.provider,d.session,d.turn,d.item)
+ ORDER BY p.recent DESC,p.rn`, string(scope), `"`+promptTokens(query)+`"`, q.Group, q.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -118,21 +138,15 @@ func (h *Handle) SearchPrompts(ctx context.Context, sessions []persistence.Sessi
 	for rows.Next() {
 		var hit persistence.PromptHit
 		var text string
-		if err := rows.Scan(&hit.Env, &hit.Provider, &hit.Session.ID, &hit.Landmark.ID, &hit.Position.Turn, &hit.Position.Item, &text); err != nil {
+		if err := rows.Scan(&hit.Env, &hit.Provider, &hit.Session.ID, &hit.Landmark.ID, &hit.Position.Turn, &hit.Position.Item, &hit.Matches, &text); err != nil {
 			return nil, err
 		}
 		if hit.Env == "@managed" {
 			hit.Env = "local"
 		}
-		if !allowed[hit.Session] {
-			continue
-		}
 		hit.Preview = persistence.PromptExcerpt(text, query)
 		if hit.Preview != "" {
 			hits = append(hits, hit)
-		}
-		if len(hits) == limit {
-			break
 		}
 	}
 	return hits, rows.Err()

@@ -14,12 +14,16 @@ func permissionIcon(id string, full bool) func() *core.SVG {
 		return lucide.ShieldAlert
 	case id == "read-only":
 		return lucide.Eye
+	case id == "plan":
+		return lucide.ClipboardList
 	case id == "ask":
 		return lucide.Hand
 	case id == "accept-edits":
 		return lucide.Pencil
 	case id == "auto":
 		return lucide.ShieldCheck
+	case id == "guarded":
+		return lucide.Shield
 	default:
 		return lucide.Shield
 	}

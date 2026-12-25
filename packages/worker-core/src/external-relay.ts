@@ -66,7 +66,7 @@ export function externalRelays(env: CoreEnv) {
         url.port === "0"
       )
         throw error();
-      wss = url.origin + "/p2p/v3/node";
+      wss = url.origin + "/p2p/v1/node";
       return false;
     });
     const { udp, tcp } = transportEndpoints(native, error);
@@ -205,7 +205,7 @@ export async function enrollNodes(
         "HMAC",
         key,
         new TextEncoder().encode(
-          ["reign-member-v2", namespace, issuer, host, device, role].join("."),
+          ["reign-member-v1", namespace, issuer, host, device, role].join("."),
         ),
       );
       return {

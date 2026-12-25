@@ -7,26 +7,34 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func (s *State) modelAgentRail(cx *core.Scope, target string, selectedAgent func() string, chooseAgent func(string)) core.Node {
+func (s *State) modelAgentRail(cx *core.Scope, target string, selectedAgent func() string, chooseAgent func(string)) (core.Node, func() core.Points) {
 	d := s.projectDraft(s.selected)
 	bound := str(s.selected, "providerId")
-	return core.Scroll{TestID: "project-agents", Style: core.Style{Width: core.Pt(48), MaxHeight: core.Pt(260), FlexShrink: core.Shrink(0), Padding: core.All(5), Gap: 3}, Children: []core.Node{
-		core.Each(func() []Object {
-			s.read()
-			var rows []Object
-			foundBound := false
-			for _, agent := range s.workspace(target).providers {
-				current := str(agent, "id") == bound && d == nil
-				foundBound = foundBound || current
-				if agent["enabled"] != false || current {
-					rows = append(rows, agent)
-				}
+	const inset, gap, rowHeight = 5, 3, 36
+	agents := core.NewMemoFunc(cx, func() []Object {
+		s.read()
+		var rows []Object
+		foundBound := false
+		for _, agent := range s.workspace(target).providers {
+			current := str(agent, "id") == bound && d == nil
+			foundBound = foundBound || current
+			if agent["enabled"] != false || current {
+				rows = append(rows, agent)
 			}
-			if d == nil && bound != "" && !foundBound {
-				rows = append(rows, Object{"id": bound})
-			}
-			return availableAgentsFirst(rows, func(agent Object) bool { return agentAvailable(agent) && flag(object(agent["capabilities"]), "create") })
-		}, func(agent Object) string { return str(agent, "id") }, func(cx *core.Scope, get func() Object, _ func() int) core.Node {
+		}
+		if d == nil && bound != "" && !foundBound {
+			rows = append(rows, Object{"id": bound})
+		}
+		return availableAgentsFirst(rows, func(agent Object) bool { return agentAvailable(agent) && flag(object(agent["capabilities"]), "create") })
+	}, nil)
+	desktopHeight := func() core.Points {
+		// Reserve room for three model rows and cap the rail at eight full icons.
+		const minRows, maxRows = 6, 8
+		rows := min(maxRows, max(minRows, len(agents.Get())))
+		return core.Points(2*inset + rows*rowHeight + (rows-1)*gap)
+	}
+	return core.Scroll{TestID: "project-agents", Style: core.Style{Width: core.Pt(48), MinHeight: core.Pt(0), FlexShrink: core.Shrink(0), Padding: core.All(inset), Gap: gap}, Children: []core.Node{
+		core.Each(agents.Get, func(agent Object) string { return str(agent, "id") }, func(cx *core.Scope, get func() Object, _ func() int) core.Node {
 			id := str(get(), "id")
 			name := func() string { s.read(); return s.providerName(target, id) }
 			reason := func() string {
@@ -50,8 +58,18 @@ func (s *State) modelAgentRail(cx *core.Scope, target string, selectedAgent func
 				}
 				return name()
 			}
-			selected := func() bool { s.read(); return selectedAgent() == id }
-			return core.View{Tooltip: tooltipCard(cx, dynamicText(cx, hint, 12, false)), Children: []core.Node{
+			selected := core.NewMemo(cx, func() bool { return selectedAgent() == id }).Get
+			ref := &core.Ref{}
+			cx.Effect(func() {
+				if selected() {
+					cx.Post(func() {
+						if selected() {
+							ref.Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest, Margin: core.Symmetric(inset, 0)})
+						}
+					})
+				}
+			})
+			return core.View{Ref: ref, Tooltip: tooltipCard(cx, dynamicText(cx, hint, 12, false)), Children: []core.Node{
 				core.View{TestID: "project-agent-" + id, Role: core.RoleButton, LabelFunc: hint, Selected: selected,
 					Disabled: func() bool {
 						s.read()
@@ -61,7 +79,7 @@ func (s *State) modelAgentRail(cx *core.Scope, target string, selectedAgent func
 							chooseAgent(id)
 						}
 					},
-					Style: core.Style{MinHeight: core.Pt(36), CornerRadius: 7, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+					Style: core.Style{MinHeight: core.Pt(rowHeight), CornerRadius: 7, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 					StyleFunc: func() core.Style {
 						st := pressStyle(cx)
 						if selected() {
@@ -73,5 +91,5 @@ func (s *State) modelAgentRail(cx *core.Scope, target string, selectedAgent func
 					Children: []core.Node{agentGlyph(cx, id, 18)}},
 			}}
 		}),
-	}}
+	}}, desktopHeight
 }

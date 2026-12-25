@@ -9,6 +9,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/monkeyWie/qent/packet/secure"
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 )
 
 type delayedPeer struct {
@@ -56,7 +59,7 @@ func TestBusinessReadContinuesWhileItsOwnFragmentsProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		crypto, _ := newCryptor(strings.Repeat("ab", 32))
+		crypto, _ := secure.Session(strings.Repeat("ab", 32), "test", "client", "host", false)
 		c := &Client{ctx: ctx, cancel: cancel, crypto: crypto, pending: map[string]*pendingCall{}, cache: map[string]cached{}, chunks: map[string]*assembly{}}
 		c.pc = &delayedPeer{client: c, progress: true}
 		defer c.Close()
@@ -71,13 +74,13 @@ func TestSilentBusinessReadTimesOutWithoutClosingConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		crypto, _ := newCryptor(strings.Repeat("ab", 32))
+		crypto, _ := secure.Session(strings.Repeat("ab", 32), "test", "client", "host", false)
 		c := &Client{ctx: ctx, cancel: cancel, crypto: crypto, pending: map[string]*pendingCall{}, cache: map[string]cached{}, chunks: map[string]*assembly{}}
 		c.pc = &delayedPeer{client: c}
 		defer c.Close()
 		started := time.Now()
 		_, err := c.Call(ctx, Object{"method": "transcript"})
-		if err == nil || !strings.Contains(err.Error(), "30 秒") || time.Since(started) != 30*time.Second {
+		if err == nil || err.Error() != locales.Current().BcReadStalled() || time.Since(started) != 30*time.Second {
 			t.Fatal("silent read was not bounded", err, time.Since(started))
 		}
 		if c.ctx.Err() != nil {

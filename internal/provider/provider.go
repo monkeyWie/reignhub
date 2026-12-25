@@ -15,27 +15,28 @@ import (
 var ErrUnavailable = errors.New("provider unavailable")
 
 type Capabilities struct {
-	RuntimeRestart   bool `json:"runtimeRestart,omitempty"`
-	ProjectManage    bool `json:"projectManage,omitempty"`
-	ProjectCreate    bool `json:"projectCreate,omitempty"`
-	ProjectList      bool `json:"projectList,omitempty"`
-	ComposerSettings bool `json:"composerSettings,omitempty"`
-	// SessionRemoval describes the implemented outcome: archive, detach or delete.
-	// Empty means the Provider does not support removing a session.
-	SessionRemoval     string `json:"sessionRemoval,omitempty"`
-	MaxAttachmentBytes int64  `json:"maxAttachmentBytes,omitempty"`
-	Streaming          bool   `json:"streaming,omitempty"`
-	History            bool   `json:"history"`
-	Create             bool   `json:"create"`
-	SessionRename      bool   `json:"sessionRename,omitempty"`
-	SessionFork        bool   `json:"sessionFork,omitempty"`
-	Send               bool   `json:"send"`
-	Steer              bool   `json:"steer"`
-	Interrupt          bool   `json:"interrupt"`
-	Approvals          bool   `json:"approvals"`
-	Desktop            bool   `json:"desktop"`
-	ImageInput         bool   `json:"imageInput"`
-	FileInput          bool   `json:"fileInput"`
+	Usage              bool  `json:"usage,omitempty"`
+	RuntimeRestart     bool  `json:"runtimeRestart,omitempty"`
+	ProjectManage      bool  `json:"projectManage,omitempty"`
+	ProjectCreate      bool  `json:"projectCreate,omitempty"`
+	ProjectList        bool  `json:"projectList,omitempty"`
+	ComposerSettings   bool  `json:"composerSettings,omitempty"`
+	SessionDetach      bool  `json:"sessionDetach,omitempty"`
+	SessionDelete      bool  `json:"sessionDelete,omitempty"`
+	MaxAttachmentBytes int64 `json:"maxAttachmentBytes,omitempty"`
+	Streaming          bool  `json:"streaming,omitempty"`
+	History            bool  `json:"history"`
+	Create             bool  `json:"create"`
+	SessionRename      bool  `json:"sessionRename,omitempty"`
+	SessionFork        bool  `json:"sessionFork,omitempty"`
+	Send               bool  `json:"send"`
+	QueueInput         bool  `json:"queueInput,omitempty"`
+	Steer              bool  `json:"steer"`
+	Interrupt          bool  `json:"interrupt"`
+	Approvals          bool  `json:"approvals"`
+	Desktop            bool  `json:"desktop"`
+	ImageInput         bool  `json:"imageInput"`
+	FileInput          bool  `json:"fileInput"`
 }
 
 type Instance struct {
@@ -45,6 +46,7 @@ type Instance struct {
 }
 
 type Status struct {
+	UsageRevision      uint64       `json:"usageRevision,omitempty"`
 	ID                 string       `json:"id"`
 	Name               string       `json:"name"`
 	State              string       `json:"state"`
@@ -82,6 +84,18 @@ type ReadyWaiter interface {
 // ProjectLister returns the registered projects of one Agent instance.
 type ProjectLister interface {
 	Projects(context.Context) ([]Project, error)
+}
+
+// LiveProjectLister lets caching Providers bypass stale snapshots when
+// resolving a unique destination for a write.
+type LiveProjectLister interface {
+	LiveProjects(context.Context) ([]Project, error)
+}
+
+// WorkspaceCreator opens a session with just the matched directories, primary
+// first. It must not create a persistent project or infer native membership.
+type WorkspaceCreator interface {
+	CreateWorkspace(context.Context, []string) (Session, error)
 }
 
 // ProjectManager persists definitions in the owning Agent adapter. Roots are ordered primary first.
@@ -136,11 +150,14 @@ var ErrSessionReadOnly = errors.New("此会话当前只读，请在原应用中�
 var ErrTurnChanged = errors.New("回复状态已变化，请确认后重新发送")
 
 type Session struct {
-	ID         string `json:"id"`
-	ProviderID string `json:"providerId"`
-	Title      string `json:"title"`
-	Preview    string `json:"preview"`
-	CWD        string `json:"cwd"`
+	// Host directory metadata, independent of the Provider's native turn.
+	Delegated         bool   `json:"delegated,omitempty"`
+	DelegationRunning bool   `json:"delegationRunning,omitempty"`
+	ID                string `json:"id"`
+	ProviderID        string `json:"providerId"`
+	Title             string `json:"title"`
+	Preview           string `json:"preview"`
+	CWD               string `json:"cwd"`
 	// ProjectAssigned distinguishes explicit membership from older directory-inferred metadata.
 	ProjectAssigned bool     `json:"projectAssigned,omitempty"`
 	Project         *Project `json:"project,omitempty"`
@@ -173,6 +190,7 @@ type SessionPage struct {
 }
 
 type Item struct {
+	PromptSpans PromptSpans     `json:"promptSpans,omitempty"`
 	FileChanges []codediff.File `json:"fileChanges,omitempty"`
 	ID          string          `json:"id"`
 	Type        string          `json:"type"`
@@ -228,6 +246,13 @@ type AttachmentSender interface {
 	SteerAttachments(context.Context, string, string, string, []string) error
 }
 
+// InputQueue accepts follow-ups for later turns on the execution host.
+type InputQueue interface {
+	Enqueue(ctx context.Context, session, turn, text string, attachments []string) error
+	RemoveQueued(ctx context.Context, session, message string) error
+	ResumeQueue(ctx context.Context, session, head string) error
+}
+
 // Activity is presentation metadata, not a tool's raw output or model reasoning.
 // Providers map their native tool actions into this common vocabulary.
 type Activity struct {
@@ -238,6 +263,7 @@ type Activity struct {
 
 type Turn struct {
 	FailureCode string `json:"failureCode,omitempty"`
+	QuotaGroup  string `json:"quotaGroup,omitempty"`
 	RecencyAt   int64  `json:"recencyAt,omitempty"`
 	ID          string `json:"id"`
 	Status      string `json:"status"`
@@ -265,6 +291,7 @@ type MessageQueue struct {
 }
 
 type QueuedMessage struct {
+	ReadOnly    bool               `json:"readOnly,omitempty"`
 	ID          string             `json:"id"`
 	Text        string             `json:"text"`
 	Status      string             `json:"status"` // queued, preparing, paused, uncertain
@@ -408,10 +435,14 @@ type SessionForker interface {
 	ForkSession(context.Context, string) (Session, error)
 }
 
-// SessionRemover owns the Agent-specific removal semantics. It must reject busy
-// sessions and never silently interrupt work or remove another session's data.
+type RemovalOptions struct {
+	DeleteOriginal bool
+}
+
+// SessionRemover detaches a session from this host's directory. Only an
+// explicit DeleteOriginal may also delete the Agent's own session.
 type SessionRemover interface {
-	RemoveSession(context.Context, string) error
+	RemoveSession(context.Context, string, RemovalOptions) error
 }
 
 // SessionBusy is conservative for removal: waiting work still belongs to a turn.

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
@@ -20,6 +19,10 @@ import (
 const projectDraftProvider = "reignhub-draft"
 
 type projectDraft struct {
+	modelsLoading, modelsFailed                      bool
+	PermissionControl                                string `json:",omitempty"`
+	Permission                                       string `json:",omitempty"`
+	permissionOptions                                Object
 	Title                                            string         `json:",omitempty"`
 	History                                          *switchHistory `json:",omitempty"`
 	ID, Target, Agent, Path, Model, Effort           string
@@ -83,7 +86,7 @@ func (d *projectDraft) nativeProjectID() string {
 }
 
 func (s *State) draftSummary(d *projectDraft) Object {
-	row := Object{"deviceId": d.Target, "providerId": projectDraftProvider, "id": d.ID, "title": cmp.Or(d.Title, locales.For(s.cx).NewSession()), "cwd": d.Path, "createdAt": d.CreatedAt, "projectKey": d.ProjectKey, "project": Object{"name": d.ProjectName}}
+	row := Object{"deviceId": d.Target, "providerId": projectDraftProvider, "id": d.ID, "title": cmp.Or(d.Title, s.messages().NewSession()), "cwd": d.Path, "createdAt": d.CreatedAt, "projectKey": d.ProjectKey, "project": Object{"name": d.ProjectName}}
 	if d.ProjectID != "" && d.ProjectAgent != "" {
 		row["projectAssigned"], row["draftAgent"] = true, d.ProjectAgent
 		row["project"] = Object{"id": d.ProjectID, "name": d.ProjectName, "root": d.Path, "roots": d.ProjectRoots, "origin": Object{"provider": d.ProjectAgent, "id": d.ProjectID}}
@@ -138,8 +141,8 @@ func (s *State) selectProjectAgent(d *projectDraft, agent string) {
 		return
 	}
 	d.Agent, d.Model, d.Effort = agent, "", ""
+	d.PermissionControl, d.Permission, d.permissionOptions = "", "", nil
 	s.model, s.modelBase, s.models, s.composerControls = "", "", nil, nil
-	s.composerControlsResolved = false
 	s.saveProjectDrafts()
 	if d.ProjectID != "" || len(d.NativeProjects) > 0 {
 		s.selected = s.draftSummary(d)
@@ -159,38 +162,72 @@ func (s *State) warnUnsupportedDraftAttachment() {
 		}
 	}
 }
-func (s *State) loadProjectModels(d *projectDraft) {
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+
+// Discovery is bounded by the API. This context only ends with the draft.
+func (s *State) loadProjectModels(d *projectDraft, refresh bool) {
+	key := composerDestination{d.Target, d.Agent, d.Path}
+	if !refresh {
+		// A cached list is usable at once; a stale one refreshes on its own.
+		if models, ok := s.draftModels.lookup(s.api, key); ok {
+			s.applyProjectModels(d, models, nil)
+			s.changed()
+			return
+		}
+	}
+	d.modelsLoading, d.modelsFailed = true, false
+	s.changed()
+	ctx, cancel := context.WithCancel(s.ctx)
 	s.watchCancel = cancel
-	target, agent, path := d.Target, d.Agent, d.Path
+	agent, path := key.agent, key.path
 	go func() {
-		v, err := rpc(ctx, s.api, target, agent, "", "models", Object{"fresh": true, "options": Object{"cwd": path}})
+		v, err := s.draftModels.read(ctx, s.api, key, refresh)
 		s.cx.Post(func() {
 			defer cancel()
-			if ctx.Err() == context.Canceled || s.projectDraft(s.selected) != d || d.Agent != agent {
+			if ctx.Err() == context.Canceled || s.projectDraft(s.selected) != d || d.Agent != agent || d.Path != path {
 				return
 			}
-			if err == nil {
-				s.models = objects(v)
-				s.model = d.Model
-				if s.model == "" {
-					for _, m := range s.models {
-						if flag(m, "default") {
-							s.model = str(m, "id")
-							break
-						}
-					}
-				}
-				s.updateProjectEffort(d)
-			}
+			s.applyProjectModels(d, v, err)
 			s.changed()
 		})
 	}()
 }
-func (s *State) updateProjectEffort(d *projectDraft) {
-	s.composerControls = nil
-	s.composerControlsResolved = true
-	s.composerControlsModel = s.model
+
+// applyProjectModels shows a draft's list. A failed discovery keeps the
+// previous list and only records the failure.
+func (s *State) applyProjectModels(d *projectDraft, models []Object, err error) {
+	d.modelsLoading, d.modelsFailed = false, err != nil
+	if err != nil {
+		return
+	}
+	s.models = models
+	s.model = d.Model
+	if s.model == "" {
+		for _, m := range s.models {
+			if flag(m, "default") {
+				s.model = str(m, "id")
+				break
+			}
+		}
+	}
+	s.updateProjectEffort(d)
+}
+func (s *State) projectComposerControls(d *projectDraft) []Object {
+	var controls []Object
+	if c := d.permissionOptions; c != nil {
+		c = copyObject(c)
+		if d.Permission != "" && d.PermissionControl == str(c, "id") {
+			c["selected"], c["selectedLabel"], c["selectedPermission"] = d.Permission, "", ""
+			for _, choice := range objects(c["choices"]) {
+				if str(choice, "id") == d.Permission {
+					c["selectedPermission"] = str(choice, "permissionMode")
+					break
+				}
+			}
+		} else if str(c, "selected") == "" && str(c, "selectedLabel") == "" {
+			c["selectedLabel"] = s.messages().AgentDefault()
+		}
+		controls = append(controls, c)
+	}
 	for _, m := range s.models {
 		if str(m, "id") != s.model {
 			continue
@@ -200,10 +237,16 @@ func (s *State) updateProjectEffort(d *projectDraft) {
 			if d.Effort != "" {
 				c["selected"] = d.Effort
 			}
-			s.composerControls = []Object{c}
+			controls = append(controls, c)
 		}
 		break
 	}
+	return controls
+}
+
+func (s *State) updateProjectEffort(d *projectDraft) {
+	s.composerControls = s.projectComposerControls(d)
+	s.composerControlsModel = s.model
 	s.composerContentRevision++
 }
 
@@ -220,7 +263,7 @@ func (s *State) bindProjectDraft(d *projectDraft) {
 		s.pendingSends = map[string]string{}
 	}
 	s.pendingSends[d.key()] = "prepare"
-	first := draftState{Text: s.draft.GetUntracked(), Model: s.model, Uploads: slices.Clone(s.uploads)}
+	first := draftState{References: s.references(false), Text: s.draft.GetUntracked(), Model: s.model, Uploads: slices.Clone(s.uploads)}
 	target, agent := d.Target, d.Agent
 	owner, projectID := d.ProjectAgent, d.ProjectID
 	options := Object{"cwd": d.Path, "model": d.Model}
@@ -248,11 +291,13 @@ func (s *State) bindProjectDraft(d *projectDraft) {
 			d.Creating = unknown
 			s.saveProjectDrafts()
 			if unknown {
-				err = errors.New(locales.For(s.cx).CreationUnconfirmed())
 				s.pollCatalogues()
+				return
 			}
-			s.failure = &sessionOperationError{cause: err, target: target, provider: projectDraftProvider, session: d.ID, method: "create"}
-			s.error = err.Error()
+			if s.key() == d.key() {
+				s.failure = &sessionOperationError{cause: err, target: target, provider: projectDraftProvider, session: d.ID, method: "create"}
+				s.error = err.Error()
+			}
 			return
 		}
 		session["deviceId"] = target
@@ -281,6 +326,18 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 		s.writeDraft(target, agent, id, first)
 	}
 	s.pendingSends[key] = "prepare"
+	if d.Effort != "" || d.Permission != "" {
+		// Hold the draft's selected controls in memory and defer composer.settings
+		// polling until first-settings confirms them on the new native session.
+		pending := s.projectComposerControls(d)
+		if visible && len(s.composerControls) > 0 {
+			pending = slices.Clone(s.composerControls)
+		}
+		if s.pendingFirstSettings == nil {
+			s.pendingFirstSettings = map[string][]Object{}
+		}
+		s.pendingFirstSettings[key] = pending
+	}
 	if agent == "codex-app" {
 		if s.firstCodexTurns == nil {
 			s.firstCodexTurns = make(map[string]time.Time)
@@ -292,17 +349,7 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 		s.firstCodexTurns[key] = time.Time{}
 	}
 	draft := s.draftSummary(d)
-	for i, route := range s.navigation.routes {
-		if sameDestination(route.session, draft) {
-			s.navigation.routes[i].session = session
-		}
-	}
-	oldIdentity := sessionIdentity(draft)
-	if rank := s.pinned[oldIdentity]; rank != 0 {
-		delete(s.pinned, oldIdentity)
-		s.pinned[sessionIdentity(session)] = rank
-		s.saveSidebarPreferences()
-	}
+	s.replaceDraftRoute(draft, session)
 	s.cancelTargetCatalogue(target)
 	s.applyEnvironmentPage(target, agent, []Object{session}, false)
 	if visible {
@@ -321,7 +368,10 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 		delete(s.pendingSends, key)
 		if err != nil {
 			s.releaseFirstCodexHistory(key)
-			s.error = err.Error()
+			if s.key() == key {
+				s.failure = &sessionOperationError{cause: err, target: target, provider: agent, session: id, method: "prepare"}
+				s.error = err.Error()
+			}
 			s.changed()
 			return
 		}
@@ -350,23 +400,68 @@ func (s *State) startFirstMessage(d *projectDraft, session Object, first draftSt
 			s.upload(u)
 		}
 	}
-	if d.Effort == "" {
+	if d.Effort == "" && d.Permission == "" {
 		upload()
 		return
 	}
-	params := Object{"control": "effort", "value": d.Effort, "model": first.Model}
-	s.runActionResult(s.ctx, "first-effort:"+key, false, func(ctx context.Context) (any, error) {
-		return rpc(ctx, s.api, target, agent, id, "composer.configure", Object{"params": params})
-	}, func(_ any, err error) {
+	unconfirmed := s.messages().PermissionUnconfirmed()
+	effort, permissionID, permission := d.Effort, d.PermissionControl, d.Permission
+	s.runActionResult(s.ctx, "first-settings:"+key, false, func(ctx context.Context) (any, error) {
+		configure := func(control, value string) error {
+			params := Object{"control": control, "value": value, "model": first.Model}
+			_, err := rpc(ctx, s.api, target, agent, id, "composer.configure", Object{"params": params})
+			return err
+		}
+		if effort != "" {
+			if err := configure("effort", effort); err != nil {
+				return nil, err
+			}
+		}
+		if permission != "" {
+			if err := configure(permissionID, permission); err != nil {
+				return nil, err
+			}
+			v, err := rpc(ctx, s.api, target, agent, id, "composer.settings", Object{"model": first.Model, "fresh": true})
+			if err != nil {
+				return nil, err
+			}
+			for _, c := range objects(v) {
+				if str(c, "id") == permissionID && str(c, "selected") == permission {
+					return v, nil
+				}
+			}
+			return nil, errors.New(unconfirmed)
+		}
+		return nil, nil
+	}, func(v any, err error) {
+		delete(s.pendingFirstSettings, key)
 		if s.pendingSends[key] != "prepare" {
+			if s.key() == key {
+				s.composerControlsRevision++
+			}
 			return
 		}
 		if err != nil {
+			if s.key() == key {
+				s.composerControls = s.loadSessionPermissions(target, agent, id)
+				s.composerControlsModel = ""
+				s.composerContentRevision++
+				s.composerControlsRevision++
+			}
 			finish(err)
 			for _, u := range first.Uploads {
 				s.upload(u)
 			}
 			return
+		}
+		if controls := objects(v); len(controls) > 0 {
+			s.saveSessionPermissions(target, agent, id, controls)
+			if s.key() == key && s.model == first.Model {
+				s.composerControls = controls
+				s.composerControlsModel = first.Model
+				s.composerContentRevision++
+				s.rememberModelCaption(true)
+			}
 		}
 		if s.key() == key {
 			s.composerControlsRevision++
@@ -389,20 +484,22 @@ func (s *State) releaseFirstCodexHistory(key string) {
 func (s *State) sendFirstMessage(session Object, first draftState, title string) {
 	target, agent, id := str(session, "deviceId"), str(session, "providerId"), str(session, "id")
 	key := target + "|" + agent + "|" + id
-	body := first.History.prompt(strings.TrimSpace(first.Text))
+	body := first.submission()
 	ids := make([]string, 0, len(first.Uploads))
 	for _, u := range first.Uploads {
 		ids = append(ids, u.ID)
 	}
-	extra := Object{"text": body, "attachments": ids}
+	extra := Object{"text": body.text, "attachments": ids}
 	if first.Model != "" {
 		extra["model"] = first.Model
 	}
 	var m *outgoingMessage
 	if s.key() == key {
-		m = s.queueOutgoing(body, first.Uploads, title)
+		m = s.queueOutgoingFor(body, first.Uploads, title, "send")
 	} else {
 		m = newOutgoingMessage(body, first.Model, first.Uploads)
+		m.Anchors = []string{}
+
 		m.PendingTitle = title
 		if s.outgoing == nil {
 			s.outgoing = map[string][]*outgoingMessage{}
@@ -430,7 +527,73 @@ func syncProject(ctx context.Context, api API, target, agent, owner, id string) 
 	}
 	pr := object(v)
 	if str(pr, "id") == "" || str(pr, "root") == "" {
-		return nil, errors.New("Agent 未确认项目目录")
+		return nil, errors.New(locales.Current().AgentProjectDirUnconfirmed())
 	}
 	return pr, nil
+}
+
+// A destination change keeps the unsent input local. Project IDs, extra
+// roots and permission grants are scoped to the previous workspace.
+func (s *State) retargetDraft(d *projectDraft, dest composerDestination) bool {
+	if d == nil || s.projectDraft(s.selected) != d || s.destinationBusy(false) || dest.path == "" || !s.canCreateAt(dest.host, dest.agent) {
+		return false
+	}
+	if d.Path == dest.path && d.Target == dest.host {
+		return true
+	}
+	prev := s.draftSummary(d)
+	next := &projectDraft{ID: d.ID, CreatedAt: d.CreatedAt, Title: d.Title, History: d.History, Target: dest.host, Agent: dest.agent, Path: dest.path}
+	if d.Target == dest.host && d.Agent == dest.agent {
+		next.Model, next.Effort = d.Model, d.Effort
+	}
+	for _, row := range s.workspace(dest.host).sessions {
+		if str(row, "projectKey") != "" && projectDirectory(row).Key == projectPath(dest.path) {
+			next.ProjectKey = str(row, "projectKey")
+			break
+		}
+	}
+	s.projectDrafts[d.ID] = next
+	if !s.saveProjectDrafts() {
+		s.projectDrafts[d.ID] = d
+		return false
+	}
+	row := s.draftSummary(next)
+	s.replaceDraftRoute(prev, row)
+	if d.Target != dest.host {
+		first := draftState{References: s.references(false), Text: s.draft.GetUntracked(), History: s.drafts[d.key()].History}
+		for _, u := range s.uploads {
+			first.Uploads = append(first.Uploads, &Upload{Name: u.Name, MIME: u.MIME, Data: u.Data, Status: "ready", Target: dest.host, Provider: projectDraftProvider, Session: d.ID})
+		}
+		s.drafts[next.key()] = first
+		if s.draftWriter != nil {
+			s.draftLoads[next.key()] = "ready"
+			s.writeDraft(dest.host, projectDraftProvider, d.ID, first)
+		}
+		s.openSession(row, dest.host, nil)
+		s.discardSessionDraft(d.Target, projectDraftProvider, d.ID)
+	} else {
+		s.selected = row
+		s.model, s.modelBase, s.models, s.composerControls = next.Model, "", nil, nil
+		s.composerContentRevision++
+		s.startSessionWatch()
+		s.persistDraft()
+	}
+	s.publishWorkspaces()
+	s.warnUnsupportedDraftAttachment()
+	s.changed()
+	return true
+}
+
+func (s *State) replaceDraftRoute(draft, session Object) {
+	for i, route := range s.navigation.routes {
+		if sameDestination(route.session, draft) {
+			s.navigation.routes[i].session = session
+		}
+	}
+	oldIdentity := sessionIdentity(draft)
+	if rank := s.pinned[oldIdentity]; rank != 0 {
+		delete(s.pinned, oldIdentity)
+		s.pinned[sessionIdentity(session)] = rank
+		s.saveSidebarPreferences()
+	}
 }

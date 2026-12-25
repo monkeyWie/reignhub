@@ -1,0 +1,27 @@
+---
+title: OpenCode
+description: 安装 opencode 命令，连接一个可用的模型服务。
+---
+
+## 安装 OpenCode
+
+在运行 Agent 的电脑上安装 [Node.js](https://nodejs.org/)，然后使用 [OpenCode 官方指南](https://opencode.ai/docs/) 中的 npm 安装方式。
+
+```sh
+npm install -g @opencode/cli
+opencode --version
+```
+
+## 连接模型服务
+
+在终端运行 `opencode`，输入 `/connect`，选择服务商并完成登录或填写该服务的 API 密钥。输入 `/models`，确认能选择模型。
+
+## 在 ReignHub 中启用
+
+1. 在安装 OpenCode 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **OpenCode**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **OpenCode**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+如果只装了桌面应用，先检查终端能否运行 `opencode acp --help`。ReignHub 自动启动 [`opencode acp`](https://opencode.ai/docs/acp/)。Windows 若只找到 `.cmd`，在 **配置 OpenCode** 中选择 `opencode.exe` 的完整路径，保留 `acp` 参数。

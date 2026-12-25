@@ -9,11 +9,26 @@ import (
 type PromptHit struct {
 	Session
 	Landmark
+	Matches int
 }
 
-// Sessions are the visible, filtered catalogue in display order.
+// PromptIndexer is a controller-local projection. IDs are the same row identities
+// used for navigation within a loaded conversation.
+type PromptIndexer interface {
+	IndexPrompts(context.Context, Session, []string) error
+}
+
+// Grouped searches count sessions toward the limit. A detail read is scoped
+// to the selected session and returns its messages in transcript order, newest first.
+type PromptQuery struct {
+	Sessions []Session
+	Text     string
+	Limit    int
+	Group    bool
+}
+
 type PromptSearcher interface {
-	SearchPrompts(context.Context, []Session, string, int) ([]PromptHit, error)
+	SearchPrompts(context.Context, PromptQuery) ([]PromptHit, error)
 }
 
 func PromptText(text string) string {

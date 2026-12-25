@@ -3,6 +3,7 @@ package hubui
 import (
 	"strings"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
@@ -83,6 +84,9 @@ func identityGlyph(cx *core.Scope, key string, size core.Points) core.Node {
 	return glyph(cx, lucide.Monitor, size)
 }
 func controllerIdentifier(info Object) string {
+	return controllerIdentifierFor(locales.Current(), info)
+}
+func controllerIdentifierFor(l locales.Messages, info Object) string {
 	if str(info, "kind") != "native" {
 		return ""
 	}
@@ -90,7 +94,7 @@ func controllerIdentifier(info Object) string {
 	case "darwin", "windows", "linux":
 		fingerprint := str(info, "fingerprint")
 		if len(fingerprint) >= 8 {
-			return "设备标识 · " + fingerprint[:4] + "-" + fingerprint[4:8]
+			return l.DeviceIDBadge(fingerprint[:4] + "-" + fingerprint[4:8])
 		}
 	}
 	return ""
@@ -101,8 +105,8 @@ func controllerIdentity(cx *core.Scope, get func() Object, details ...core.Node)
 		return identityGlyph(cx, icon.Get(), 22)
 	}), core.View{Style: fill, Children: append([]core.Node{
 		singleLine(cx, func() string { return str(get(), "name") }, 13, false),
-		core.Show{When: func() bool { return controllerIdentifier(get()) != "" }, Then: func(cx *core.Scope) core.Node {
-			return dynamicText(cx, func() string { return controllerIdentifier(get()) }, 11, true)
+		core.Show{When: func() bool { return controllerIdentifierFor(locales.For(cx), get()) != "" }, Then: func(cx *core.Scope) core.Node {
+			return dynamicText(cx, func() string { return controllerIdentifierFor(locales.For(cx), get()) }, 11, true)
 		}},
 	}, details...)})
 }

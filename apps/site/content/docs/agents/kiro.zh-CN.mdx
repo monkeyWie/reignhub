@@ -1,0 +1,28 @@
+---
+title: Kiro
+description: 安装 Kiro CLI 并登录你要在 ReignHub 使用的账号。
+---
+
+## 安装 Kiro CLI
+
+在 [Kiro 安装页](https://kiro.dev/docs/getting-started/installation/) 选择 **CLI** 和对应的操作系统。macOS 也可以在终端运行安装脚本。
+
+```sh
+curl -fsSL https://cli.kiro.dev/install | bash
+```
+
+打开新终端，运行 `kiro-cli --version`。如果只安装了 Kiro 编辑器，仍需要确认这条命令可用。
+
+## 登录
+
+运行 `kiro-cli login`，按提示选择个人账号或组织提供的登录方式，在浏览器中完成授权。组织账号请参阅 [Kiro 登录指南](https://kiro.dev/docs/getting-started/authentication/)。
+
+## 在 ReignHub 中启用
+
+1. 在安装 Kiro 的电脑上完全退出 ReignHub，再重新打开。
+2. 进入 **设置 → Agent 管理**，找到 **Kiro**。默认已开启，之前关闭过就打开开关。
+3. 新建会话，选中这台电脑和工作目录，点击输入框里的模型选择器，选择 **Kiro**。发送“只回复 OK”，收到回复就能用了。
+
+## 遇到问题
+
+运行 `kiro-cli acp --help` 检查 [ACP 支持](https://kiro.dev/docs/cli/acp/)。ReignHub 使用 `kiro-cli acp --agent-engine=v3 --auth-method=cli`。如果版本不认识这些参数，先更新 CLI。Windows 上仅装在 WSL 里的 CLI 无法供 Windows 版 ReignHub 直接使用。

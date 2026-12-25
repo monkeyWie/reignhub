@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http/httptrace"
 	"time"
+
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 // net.Dialer's Happy Eyeballs chooses a winner after TCP. A route can accept
@@ -37,7 +39,7 @@ func dialTLSWithFallback(ctx context.Context, network, address string, config *t
 }
 
 func dialTLSFamily(ctx context.Context, network, address string, config *tls.Config) (net.Conn, error) {
-	raw, err := (&net.Dialer{Timeout: StageTimeout, KeepAlive: 30 * time.Second}).DialContext(ctx, network, address)
+	raw, err := (&net.Dialer{Timeout: qroute.StageTimeout, KeepAlive: 30 * time.Second}).DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err
 	}

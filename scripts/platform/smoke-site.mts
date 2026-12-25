@@ -4,11 +4,51 @@ import { publicLocalePath } from "../../apps/site/lib/language-routing";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
+type WasmModule = { wasmGzip: string; wasmSize: number };
+
+export async function smokeConsole(origin: string, html: string) {
+  const base = origin + "/assets/chat/";
+  const manifest = await fetch(base + "nsgo.json");
+  assert.equal(manifest.status, 200);
+  const config = (await manifest.json()) as WasmModule & {
+    loader: string;
+    wasmChunks: {
+      boot: WasmModule[];
+      data: { gzip: string; size: number }[];
+      lazy?: Record<string, WasmModule>;
+    };
+  };
+  assert.deepEqual(
+    JSON.parse(html.match(/const config = (\{[^;]+\});/)![1]),
+    config,
+  );
+  assert.ok(html.includes("/assets/chat/" + config.loader));
+  const { boot, data, lazy } = config.wasmChunks;
+  assert.ok(boot.length && data.length);
+  const check = async (file: string, size: number, magic: string) => {
+    const response = await fetch(base + file);
+    assert.equal(response.status, 200, file);
+    assert.match(
+      response.headers.get("Cache-Control") || "",
+      /immutable/,
+      file,
+    );
+    const compressed = Buffer.from(await response.arrayBuffer());
+    assert.ok(compressed.length <= 25 * 1024 * 1024, file);
+    const decoded = gunzipSync(compressed);
+    assert.equal(decoded.length, size, file);
+    assert.equal(decoded.toString("latin1", 0, 4), magic, file);
+  };
+  for (const m of [config, ...boot, ...Object.values(lazy ?? {})])
+    await check(m.wasmGzip, m.wasmSize, "\0asm");
+  for (const d of data) await check(d.gzip, d.size, "NSGD");
+}
+
 export async function smokeSite(origin: string) {
   const pending = new Set(
     ["en", "zh-CN"].flatMap((lang) =>
-      ["", "/technology", "/pricing", "/download", "/docs"].map(
-        (path) => publicLocalePath(path || "/", lang as "en" | "zh-CN"),
+      ["", "/technology", "/pricing", "/download", "/docs"].map((path) =>
+        publicLocalePath(path || "/", lang as "en" | "zh-CN"),
       ),
     ),
   );
@@ -28,7 +68,7 @@ export async function smokeSite(origin: string) {
     assert.match(html, /<h1[\s>]/, path);
     assert.doesNotMatch(
       html,
-      /https?:\/\/[^"<>\s]+\/en(?:\/|["<])/,
+      /<(?:link|meta)\b[^>]*(?:href|content)="https?:\/\/[^/"<>\s]+\/en(?:\/|")/i,
       `English-prefixed SEO URL: ${path}`,
     );
     assert.doesNotMatch(
@@ -70,14 +110,15 @@ export async function smokeSite(origin: string) {
         path,
       );
     }
-    if (path === "/") {
-      assert.match(html, /Agents on your Mac or PC/);
-      assert.ok(
-        !html.includes("Agent 在电脑上"),
-        "English homepage must have translated content",
-      );
-    }
     if (path === "/" || path === "/zh-CN") {
+      assert.ok(
+        html.includes(
+          lang === "en"
+            ? "<p>One prompt. Multiple agents. Across devices.</p>"
+            : "<p>一句指令，调度多台设备上的 AI。</p>",
+        ),
+        `Missing localized homepage introduction: ${path}`,
+      );
       for (const text of [
         "/docs/self-hosting/go",
         "/docs/self-hosting/cloudflare",
@@ -216,29 +257,8 @@ export async function smokeSite(origin: string) {
   const consoleResponse = await fetch(origin + "/web");
   const consoleHTML = await consoleResponse.text();
   assert.doesNotMatch(consoleHTML, /_next\/|__next_f/);
-  assert.match(consoleHTML, /DecompressionStream/);
   assert.match(consoleResponse.headers.get("Cache-Control") || "", /no-cache/);
-  const config = JSON.parse(
-    consoleHTML.match(/const config = (\{[^;]+\});/)![1],
-  );
-  const moduleResponse = await fetch(origin + "/assets/chat/" + config.wasm);
-  assert.equal(moduleResponse.status, 200);
-  assert.match(moduleResponse.headers.get("Cache-Control") || "", /immutable/);
-  const compressed = Buffer.from(await moduleResponse.arrayBuffer());
-  assert.ok(config.wasmParts?.length > 1);
-  const parts = await Promise.all(
-    config.wasmParts.map(async (part: { file: string; size: number }) => {
-      const response = await fetch(origin + "/assets/chat/" + part.file);
-      assert.equal(response.status, 200);
-      assert.match(response.headers.get("Cache-Control") || "", /immutable/);
-      const bytes = Buffer.from(await response.arrayBuffer());
-      assert.equal(bytes.length, part.size);
-      return bytes;
-    }),
-  );
-  assert.deepEqual(Buffer.concat(parts), compressed);
-  const moduleBytes = gunzipSync(compressed);
-  assert.equal(moduleBytes.subarray(0, 4).toString("hex"), "0061736d");
+  await smokeConsole(origin, consoleHTML);
   const robots = await (await fetch(origin + "/robots.txt")).text();
   for (const path of ["/web", "/chat", "/account", "/admin", "/api/", "/p2p/"])
     assert.ok(robots.includes(`Disallow: ${path}`));

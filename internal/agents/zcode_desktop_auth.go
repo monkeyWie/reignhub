@@ -128,13 +128,8 @@ func zcodeAuthFailure(err error) error {
 		// Every vault failure means the same to the user: allow access on the host.
 		return errZCodeCredentialLocked
 	case errors.As(err, &token):
-		switch token.code {
-		case "project_token_login_expired":
-			return errZCodeLoginExpired
-		case "project_token_login_required", "project_token_scope_invalidated", "project_token_http_401", "project_token_http_403":
-			return errZCodeLoginRequired
-		case "project_token_key_missing", "project_token_disabled", "project_token_project_unavailable", "project_token_plan_unsupported":
-			return errZCodePlanUnavailable
+		if cause := zcodeRefusal(token.code); cause != nil {
+			return cause
 		}
 	}
 	return errZCodeTurnFailed

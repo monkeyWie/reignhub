@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/relay"
 )
@@ -16,6 +16,19 @@ type HostStatus struct {
 	state, relay, detail string
 	peers                map[string]*wire
 	registrations        map[*relay.Enrollment]bool
+	admission            *hostAdmission
+}
+
+func (s *HostStatus) admissionPool() *hostAdmission {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.admission == nil {
+		s.admission = &hostAdmission{}
+	}
+	return s.admission
 }
 
 func (s *HostStatus) setRegistered(n *relay.Enrollment, connected bool) {
@@ -105,7 +118,7 @@ func (s *HostStatus) snapshot(local bool) (control.NetworkStatus, []map[string]a
 			row := map[string]any{"path": path, "state": "active", "peer": id}
 			if w.independent == nil {
 				row["via"] = "service"
-				row["endpoint"] = connectivity.NodeAddress(out.Relay)
+				row["endpoint"] = qroute.NodeAddress(out.Relay)
 			} else {
 				row["via"] = w.independent.via
 				row["endpoint"] = w.independent.endpoint

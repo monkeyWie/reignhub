@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	qroute "github.com/monkeyWie/qent/route"
 )
 
 const diagnosticLimit = 300
@@ -38,7 +38,7 @@ func safeDiagnostic(value string) string {
 	}
 	return value
 }
-func appendDiagnostic(events []connectionStep, p connectivity.Progress) []connectionStep {
+func appendDiagnostic(events []connectionStep, p qroute.Progress) []connectionStep {
 	p.Message, p.Detail = safeDiagnostic(p.Message), safeDiagnostic(p.Detail)
 	if len(events) > 0 && events[len(events)-1].Progress == p {
 		return events
@@ -54,7 +54,7 @@ func (s *State) logConnection(id, stage, message, detail, state string) {
 		return
 	}
 	h := s.connection(id)
-	h.diagnostics = appendDiagnostic(h.diagnostics, connectivity.Progress{Stage: stage, Message: message, Detail: detail, State: state})
+	h.diagnostics = appendDiagnostic(h.diagnostics, qroute.Progress{Stage: stage, Message: message, Detail: detail, State: state})
 }
 func (s *State) observeTransports() {
 	for _, d := range s.devices {
@@ -62,12 +62,16 @@ func (s *State) observeTransports() {
 		h := s.connection(id)
 		state := fmt.Sprintf("connected=%t path=%s", flag(d, "connected"), str(d, "path"))
 		if !h.observed || h.lastTransport != state {
-			message, level := "传输连接已就绪", "success"
+			l := s.messages()
+			message, level := l.ConnStepTransportReady(), "success"
 			if !flag(d, "connected") {
-				message, level = "传输连接已断开", "warning"
+				message, level = l.ConnStepTransportLost(), "warning"
 			}
 			s.logConnection(id, "transport", message, state, level)
 			h.observed, h.lastTransport = true, state
+			if flag(d, "connected") {
+				s.resumeTransfers(id, "")
+			}
 		}
 	}
 }

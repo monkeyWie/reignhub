@@ -5,7 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/connectivity"
+	"github.com/monkeyWie/qent/punch"
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/pion/ice/v4"
 	"github.com/pion/stun/v3"
 )
@@ -15,7 +16,7 @@ import (
 func TestSelectedSTUNSource(t *testing.T) {
 	var urls []*stun.URI
 	for range 2 {
-		server, err := connectivity.ListenSTUN("127.0.0.1:0")
+		server, err := punch.ListenSTUN("127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,8 +56,8 @@ func TestSelectedSTUNSource(t *testing.T) {
 	}
 	a, n, local := start(urls[0])
 	b, peerNet, remote := start(urls[1])
-	localSource, remoteSource := quicMapping(n, local), quicMapping(peerNet, remote)
-	if localSource != connectivity.NodeAddress(urls[0].String()) || remoteSource != connectivity.NodeAddress(urls[1].String()) {
+	localSource, remoteSource := iceSource(n, local), iceSource(peerNet, remote)
+	if localSource != qroute.NodeAddress(urls[0].String()) || remoteSource != qroute.NodeAddress(urls[1].String()) {
 		t.Fatalf("mapping services %q and %q", localSource, remoteSource)
 	}
 	if err := a.AddRemoteCandidate(remote); err != nil {
@@ -77,10 +78,14 @@ func TestSelectedSTUNSource(t *testing.T) {
 	if err := <-accepted; err != nil {
 		t.Fatal(err)
 	}
-	w := &wire{}
-	w.native.agent, w.native.mappingNet = a, n
-	w.native.remoteMappings.Remember(remote.Address(), remote.Port(), remoteSource)
-	if m := w.mapping("P2P · QUIC"); m.Local != localSource || m.Remote != remoteSource || m.HostPair {
-		t.Fatalf("selected pair %+v", m)
+	pair, err := a.GetSelectedCandidatePair()
+	if err != nil || pair == nil || iceSource(n, pair.Local) != localSource {
+		t.Fatal("incorrect selected STUN mapping", err)
 	}
+}
+func iceSource(n *iceMappingNet, candidate ice.Candidate) string {
+	if candidate.Type() != ice.CandidateTypeServerReflexive || candidate.RelatedAddress() == nil {
+		return ""
+	}
+	return n.source(candidate.Address(), candidate.Port(), candidate.RelatedAddress().Port)
 }

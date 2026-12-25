@@ -85,11 +85,6 @@ func fileHandler(root fs.FS) http.Handler {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
-		// WASM gzip/part files are downloaded as bytes and decompressed by the loader.
-		// Do not set Content-Encoding, which would cause automatic browser decompression.
-		if strings.HasSuffix(r.URL.Path, ".bin") {
-			w.Header().Set("Content-Type", "application/octet-stream")
-		}
 		if strings.Contains(r.URL.Path, "..") {
 			http.NotFound(w, r)
 			return
@@ -98,6 +93,10 @@ func fileHandler(root fs.FS) http.Handler {
 		if r.URL.Path != "/" && (err != nil || info.IsDir()) {
 			http.NotFound(w, r)
 			return
+		}
+		// NSGo decodes these assets in the browser.
+		if strings.HasSuffix(r.URL.Path, ".gzip") {
+			w.Header().Set("Content-Type", "application/gzip")
 		}
 		files.ServeHTTP(w, r)
 	})

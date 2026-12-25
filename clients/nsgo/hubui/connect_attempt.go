@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	qroute "github.com/monkeyWie/qent/route"
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/connectivity"
 	"github.com/nsgo-dev/nsgo/base"
@@ -14,15 +15,15 @@ import (
 )
 
 type connectionStep struct {
-	connectivity.Progress
+	qroute.Progress
 	at time.Time
 }
 
 type connectAttempt struct {
 	mode                            *connectivity.RouteMode
-	probes                          connectivity.ProbeNodes
-	addresses                       connectivity.CandidateAddresses
-	candidates                      map[string]connectivity.Progress
+	probes                          qroute.ProbeNodes
+	addresses                       qroute.CandidateAddresses
+	candidates                      map[string]qroute.Progress
 	directory, availability         connectionStep
 	signalObserved, signalAttempted bool
 	events                          []connectionStep
@@ -31,7 +32,7 @@ type connectAttempt struct {
 	savedPairing                    bool
 	params                          Object
 	cancel                          context.CancelFunc
-	step                            connectivity.Progress
+	step                            qroute.Progress
 	started, finished               time.Time
 	active                          bool
 	err                             string
@@ -39,23 +40,24 @@ type connectAttempt struct {
 
 func (s *State) connect(p Object) {
 	if a := s.connectAttempt; a != nil && a.active {
-		s.dialog.Set("connecting")
+		s.replaceDialog("connecting")
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	ctx, mode := connectivity.WithRouteMode(ctx, flag(p, "relayOnly"))
-	a := &connectAttempt{mode: mode, params: copyObject(p), cancel: cancel, active: true, started: time.Now(), step: connectivity.Progress{Stage: "service", Message: "正在连接服务并验证本机身份", Timeout: connectivity.StageTimeout}}
+	l := s.messages()
+	a := &connectAttempt{mode: mode, params: copyObject(p), cancel: cancel, active: true, started: time.Now(), step: qroute.Progress{Stage: "service", Message: l.ConnStepService(), Timeout: qroute.StageTimeout}}
 	a.inherit(s.connectAttempt)
 	if s.connectAttempt != nil {
-		a.record(connectivity.Progress{ID: "retry", Stage: "retry", Message: "手动重试连接", State: "info"})
+		a.record(qroute.Progress{ID: "retry", Stage: "retry", Message: l.ConnStepManualRetry(), State: "info"})
 	}
 	a.record(a.step)
 	s.connectAttempt = a
 	s.error = ""
-	s.showNotice("")
-	s.dialog.Set("connecting")
+
+	s.replaceDialog("connecting")
 	s.changed()
-	ctx = connectivity.WithProgress(ctx, func(p connectivity.Progress) {
+	ctx = qroute.WithProgress(ctx, func(p qroute.Progress) {
 		s.cx.Post(func() {
 			if s.ctx.Err() == nil && a.complete && a.target != "" && s.connection(a.target).attempt != a {
 				s.logConnection(a.target, p.Stage, p.Message, p.Detail, p.State)
@@ -110,7 +112,7 @@ func (s *State) connect(p Object) {
 func (s *State) closeConnectAttempt() {
 	if a := s.connectAttempt; a != nil {
 		if a.active {
-			a.stop("用户取消连接")
+			a.stop(s.messages().ConnStepCancelled())
 		}
 	}
 	s.connectAttempt = nil
@@ -118,35 +120,35 @@ func (s *State) closeConnectAttempt() {
 	s.changed()
 }
 
-func connectionFailure(a *connectAttempt) (string, string) {
+func connectionFailure(l locales.Messages, a *connectAttempt) (string, string) {
 	raw := strings.ToLower(a.err)
 	switch {
 	case strings.Contains(raw, "登录并绑定") || strings.Contains(raw, "account_required"):
-		return "此服务要求登录", "请先在被控电脑上的 ReignHub 中登录并绑定账号，或改用允许免登录的自建服务。"
-	case strings.Contains(raw, "离线") || strings.Contains(raw, "host_offline"):
-		return "被控电脑不在线", "请打开电脑上的 ReignHub，确认电脑联网，且两端使用同一个服务地址。"
+		return l.ConnErrAccountRequiredTitle(), l.ConnErrAccountRequiredDesc()
+	case strings.Contains(raw, "离线") || strings.Contains(raw, "host_offline") || strings.Contains(raw, "offline"):
+		return l.ConnErrHostOfflineTitle(), l.ConnErrHostOfflineDesc()
 	case strings.Contains(raw, "找不到") || strings.Contains(raw, "device_not_found"):
-		return "找不到这台设备", "请检查设备 ID，并确认手机与电脑使用相同的服务地址。"
-	case strings.Contains(raw, "主机拒绝") || strings.Contains(raw, "授权被拒绝") || strings.Contains(raw, "密码错误"):
-		return "连接未获授权", "请检查访问密码，或在电脑上的 ReignHub 中允许连接。"
+		return l.ConnErrDeviceNotFoundTitle(), l.ConnErrDeviceNotFoundDesc()
+	case strings.Contains(raw, "主机拒绝") || strings.Contains(raw, "授权被拒绝") || strings.Contains(raw, "密码错误") || strings.Contains(raw, "denied") || strings.Contains(raw, "wrong password"):
+		return l.ConnErrUnauthorizedTitle(), l.ConnErrUnauthorizedDesc()
 	case a.mode != nil && a.mode.RelayOnly() && len(a.candidates) > 0:
-		return "中继连接未建立", "请检查中继节点和中继权限，或关闭强制中继再试。"
-	case strings.Contains(raw, "中继权限") || strings.Contains(raw, "不包含中继"):
-		return "直连未能建立", "当前网络未能建立直连，且此服务未授予中继权限。可换用同一局域网，或使用支持中继的服务后重试。"
+		return l.ConnErrRelayFailedTitle(), l.ConnErrRelayFailedDesc()
+	case strings.Contains(raw, "中继权限") || strings.Contains(raw, "不包含中继") || strings.Contains(raw, "relay access"):
+		return l.ConnErrNoRelayPermTitle(), l.ConnErrNoRelayPermDesc()
 	case a.step.Stage == "approval":
-		return "等待授权未完成", "请检查电脑上的 ReignHub 是否收到了连接申请，并点击允许；也可以使用电脑设置的访问密码。"
+		return l.ConnErrApprovalTimeoutTitle(), l.ConnErrApprovalTimeoutDesc()
 	case a.directory.Detail == "unreachable":
-		return "无法访问中控服务器", "请检查当前网络和两端使用的服务地址。"
+		return l.ConnErrServiceUnreachableTitle(), l.ConnErrServiceUnreachableDesc()
 	case a.directory.Detail == "denied":
-		return "中控服务器拒绝访问", "请检查当前设备在此服务上的授权。"
+		return l.ConnErrServiceDeniedTitle(), l.ConnErrServiceDeniedDesc()
 	case a.directory.Detail == "error":
-		return "中控服务响应异常", "可复制日志查看服务返回的错误。"
+		return l.ConnErrServiceErrorTitle(), l.ConnErrServiceErrorDesc()
 	case a.signalAttempted && !a.signalObserved:
-		return "信令连接未建立", "请检查服务地址，以及网络是否允许 WebSocket 连接。"
+		return l.ConnErrSignalFailedTitle(), l.ConnErrSignalFailedDesc()
 	case a.step.Stage == "direct":
-		return "连接验证未完成", "请检查电脑是否仍在线，或切换网络后重试。"
+		return l.ConnErrVerifyFailedTitle(), l.ConnErrVerifyFailedDesc()
 	default:
-		return "设备连接未完成", "请确认电脑上的 ReignHub 保持运行，再重新连接。"
+		return l.ConnErrGenericTitle(), l.ConnErrGenericDesc()
 	}
 }
 
@@ -157,11 +159,11 @@ func (a *connectAttempt) inherit(previous *connectAttempt) {
 	}
 	a.events = append(a.events, previous.events...)
 	if previous.err != "" {
-		a.record(connectivity.Progress{Stage: "retry", Message: "上一轮连接失败", Detail: previous.err, State: "warning"})
+		a.record(qroute.Progress{Stage: "retry", Message: locales.Current().ConnStepPrevFailed(), Detail: previous.err, State: "warning"})
 	}
 }
 
-func (a *connectAttempt) record(p connectivity.Progress) {
+func (a *connectAttempt) record(p qroute.Progress) {
 	if p.Stage == "address" {
 		a.addresses.Observe(p.Address, nil)
 		return
@@ -174,7 +176,7 @@ func (a *connectAttempt) record(p connectivity.Progress) {
 	switch p.Stage {
 	case "candidate":
 		if a.candidates == nil {
-			a.candidates = map[string]connectivity.Progress{}
+			a.candidates = map[string]qroute.Progress{}
 		}
 		a.candidates[p.ID] = p
 	case "directory":
@@ -224,12 +226,12 @@ func (s *State) connectionPanel(cx *core.Scope, id string, a *connectAttempt, in
 			return nil
 		}))
 	} else if a != nil && a.err != "" && a.err != context.Canceled.Error() {
-		summary, hint := connectionFailure(a)
+		summary, hint := connectionFailure(msgs, a)
 		d.Children = append(d.Children, core.View{Style: core.Style{Gap: 3}, Children: []core.Node{label(cx, summary, 13, false), label(cx, hint, 12, true)}})
 	}
 	var actions []core.Node
 	if initial && a != nil && !a.active && !a.complete {
-		actions = append(actions, button(cx, "connect-edit", msgs.NetworkEdit(), nil, "outline", func() { s.scanned = a.retryParams(); s.connectAttempt = nil; s.dialog.Set("connect") }))
+		actions = append(actions, button(cx, "connect-edit", msgs.NetworkEdit(), nil, "outline", func() { s.scanned = a.retryParams(); s.connectAttempt = nil; s.replaceDialog("connect") }))
 	}
 	actions = append(actions, spacer())
 	if a != nil || id != "" && id != "local" {
@@ -240,10 +242,10 @@ func (s *State) connectionPanel(cx *core.Scope, id string, a *connectAttempt, in
 	case a != nil && a.active:
 		actions = append(actions, button(cx, "connect-cancel", msgs.CancelRemoval(), nil, "outline", func() {
 			if id != "" {
-				s.cancelDeviceAttempt(id, "用户取消连接")
+				s.cancelDeviceAttempt(id, msgs.ConnStepCancelled())
 				s.connection(id).established = false
 			} else {
-				a.stop("用户取消连接")
+				a.stop(msgs.ConnStepCancelled())
 			}
 			close()
 			s.changed()
@@ -278,7 +280,7 @@ func (a *connectAttempt) finish(at time.Time, err error) {
 
 func (a *connectAttempt) stop(reason string) {
 	a.finish(time.Now(), context.Canceled)
-	a.record(connectivity.Progress{ID: "cancel", Stage: "cancel", Message: reason, State: "info"})
+	a.record(qroute.Progress{ID: "cancel", Stage: "cancel", Message: reason, State: "info"})
 	if a.cancel != nil {
 		a.cancel()
 	}

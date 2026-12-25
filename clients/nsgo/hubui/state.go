@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/monkeyWie/reignhub/pkg/appdb"
 	"github.com/monkeyWie/reignhub/pkg/persistence"
 	"slices"
 	"strings"
@@ -15,17 +16,36 @@ import (
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/monkeyWie/reignhub/internal/device"
+	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type draftState struct {
+	References             composerReferences
 	History                *switchHistory
 	Text, Model, ModelBase string
 	Uploads                []*Upload
 }
 
 type State struct {
+	usageSnapshots           map[usageRoute]provider.Usage
+	usageRevisions           map[usageRoute]int64
+	quotaPrompt              *quotaSubmission
+	quotaList                quotaListState
+	profileSettingsState     *profileSettingsState
+	profileCreation          *profileCreation
+	recentReferences         composerReferences
+	homeReferences           composerReferences
+	delegationLinks          []Object
+	delegationParents        map[string]bool
+	workflowOpen             map[string]bool
+	operationHistory         []Object
+	activitySources          map[string]*activitySource
+	deviceCards              map[activityTurn][]deviceLinkCard
+	deviceCardOpen           map[deviceCardKey]bool
+	gallery                  galleryPreferences
+	shortcuts                *core.Signal[shortcutMap]
+	searchDirectory          func(string)
 	reviewChanges            turnChanges
 	cacheWriteMu             sync.RWMutex
 	cacheGeneration          atomic.Uint64
@@ -37,26 +57,32 @@ type State struct {
 	previewFraction          *core.Signal[float32]
 	switchSelection          *modelBrowse
 	sessionMenuTarget        Object
+	preferredHost            string
+	homeChoice               composerDestination
+	draftModels              draftModelCache
+	modelCatalogueRevision   uint64
 	projectDrafts            map[string]*projectDraft
+	lastCaption              modelCaption
+	sessionModelsReady       bool
 	composerControls         []Object
 	composerControlsRevision uint64
 	composerContentRevision  uint64
-	composerControlsResolved bool
 	composerControlsModel    string
 	composerWrites           map[string]bool
+	pendingFirstSettings     map[string][]Object
 	confirmedRowKeys         map[string]string
 	cancelEntry              context.CancelFunc
 	cancelPageRead           context.CancelFunc
 	terminalPanels           map[string]*terminalPanel
 	terminalCache            []*terminalTab
 	composerRef              *core.Ref
+	composerComposing        bool
 	draftWriter              *draftWriter
 	draftSaveFailed          bool
 	draftLoads               map[string]string
 	restoreSession           Object
 	pinnedRefs               map[string]*core.Ref
 	pinDrag                  *pinnedDrag
-	sessionSwipes            ui.SwipeActionsGroup
 
 	submittedDraft, submittedDraftSession                   string
 	directoryGeneration                                     uint64
@@ -81,7 +107,7 @@ type State struct {
 	accountLogin, accountStatus                             Object
 	accountStatusLoading                                    bool
 	accountGeneration                                       uint64
-	accountDevices, savedDevices                            []Object
+	accountDevices, savedDevices, retiredDevices            []Object
 	accountOrigin                                           string
 	accountChecked                                          time.Time
 	accountRefreshPending                                   bool
@@ -115,12 +141,15 @@ type State struct {
 	uploadQueue                                             []*Upload
 	attachmentReads                                         map[string]int
 	uploadActive                                            int
+	uploadActiveByTarget                                    map[string]int
+	transfers                                               transferBudget
 	downloads                                               downloadManager
 	images                                                  map[string][]byte
+	webImageFetch                                           webImageFetcher
 	loadingImages                                           map[string]bool
 	imageOrder                                              []string
 	imageBytes                                              int
-	linkLookup                                              imageLinkLookup
+	linkLookup                                              messageLinkLookup
 	imageContext                                            context.Context
 	imageCancel                                             context.CancelFunc
 	preview                                                 []Object
@@ -154,8 +183,8 @@ type State struct {
 	projectSort                                             projectSortOrder
 	grouping                                                string
 	sessionSearch                                           string
-	compactSessions                                         bool
 	modelRequest                                            uint64
+	promptSearcher                                          persistence.PromptSearcher
 	promptSearch                                            promptSearchState
 	promptTarget                                            *persistence.PromptHit
 	beforeSessionSearch                                     *directorySearchPosition
@@ -190,14 +219,21 @@ type State struct {
 	snapshots                                               *snapshotWriter
 	backgrounded, keepAlive, notificationAsked              bool
 	nativeBackgroundState                                   string
-	lastTask                                                Object
 	pendingNativeSession                                    Object
 	nativeTasks                                             map[string]Object
 	nativeTaskMonitors                                      map[string]*nativeTaskMonitor
 
-	appearance, dialogReturn, settingsSection string
-	rootBackDeadline                          time.Time
-	navigation                                workspaceHistory
+	appearance, dialogReturn string
+	locale, accent           string
+	fontScale, monoFont      string
+	sendKey, closeBehavior   string
+	settingsSection          string
+	keepScreenAwake          bool
+	launchAtLogin            *core.Signal[bool]
+	cacheStatsVersion        *core.Signal[int]
+	settingsChild            *core.Signal[string]
+	rootBackDeadline         time.Time
+	navigation               workspaceHistory
 }
 
 func newState(cx *core.Scope, api API) *State {
@@ -206,7 +242,13 @@ func newState(cx *core.Scope, api API) *State {
 	identified.setInfo(info)
 	api = identified
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &State{clientName: platformDeviceName(), drafts: map[string]draftState{}, expanded: map[string]bool{}, cx: cx, api: api, ctx: ctx, cancel: cancel, revision: core.NewSignal(cx, 0), width: core.NewSignal(cx, core.Points(1320)), dialog: core.NewSignal(cx, ""), draft: core.NewSignal(cx, ""), homeDraft: core.NewSignal(cx, ""), homeModels: core.NewSignal[*modelBrowse](cx, nil), sessionWidth: core.NewSignal(cx, core.Points(300)), collapsed: map[string]bool{}, images: map[string][]byte{}, loadingImages: map[string]bool{}, previewIndex: core.NewSignal(cx, 0), prompted: map[string]bool{}, retrying: map[string]time.Time{}}
+	s := &State{clientName: platformDeviceName(), drafts: map[string]draftState{}, expanded: map[string]bool{}, cx: cx, api: api, ctx: ctx, cancel: cancel, revision: core.NewSignal(cx, 0), width: core.NewSignal(cx, core.Points(1320)), dialog: core.NewSignal(cx, ""), draft: core.NewSignal(cx, ""), homeDraft: core.NewSignal(cx, ""), homeModels: core.NewSignal[*modelBrowse](cx, nil), sessionWidth: core.NewSignal(cx, core.Points(300)), collapsed: map[string]bool{}, images: map[string][]byte{}, loadingImages: map[string]bool{}, previewIndex: core.NewSignal(cx, 0), prompted: map[string]bool{}, retrying: map[string]time.Time{}, keepScreenAwake: true, launchAtLogin: core.NewSignal(cx, false), cacheStatsVersion: core.NewSignal(cx, 0)}
+	s.linkLookup.pending = core.NewSignal(cx, "")
+	s.gallery.store, _ = identified.API.(galleryShortcutStore)
+	s.shortcuts = core.NewSignalFunc(cx, readShortcuts(cx), nil)
+	s.promptSearcher, _ = identified.API.(persistence.PromptSearcher)
+	s.gallery.used = core.NewSignal(cx, appdb.GalleryShortcut(0))
+	s.gallery.ready = core.NewSignal(cx, s.gallery.store == nil)
 	s.mobilePreview = core.NewSignal[*servicePreview](cx, nil)
 	s.previewFraction = core.NewSignal(cx, float32(0))
 	s.mobileClient = isMobile(cx) || info.Kind == "browser" && (info.Platform == "android" || info.Platform == "ios")
@@ -214,12 +256,16 @@ func newState(cx *core.Scope, api API) *State {
 	s.downloads = newDownloadManager(cx)
 	s.hostAuthorization = core.NewSignal(cx, "")
 	s.loadingMotion = newLoadingMotion(cx)
+	s.openDraftModels(cx)
+	s.loadUsageSnapshots()
 	s.mobileSidebarOpen = core.NewSignal(cx, false)
 	s.sidebarHidden = core.NewSignal(cx, false)
 	s.workingExpanded = core.NewSignal(cx, false)
 	s.loadSidebarPreferences()
 	s.loadProjectDrafts()
+	s.preferredHost, _ = cx.Storage().GetItem(preferredHostKey)
 	s.loadLastSession()
+	s.observeOperationHistory(cx)
 	cx.Cleanup(func() {
 		cancel()
 		if s.watchCancel != nil {
@@ -233,13 +279,26 @@ func newState(cx *core.Scope, api API) *State {
 		}
 		if !isWeb() {
 			cancel()
-			go api.Close()
+			// Give the native listener time to unlink registered Skills
+			// within the framework's existing quit deadline.
+			closed := make(chan struct{})
+			go func() { defer close(closed); api.Close() }()
+			select {
+			case <-closed:
+			case <-ctx.Done():
+			}
 		}
 	})
 	return s
 }
 func (s *State) read()    { s.revision.Get() }
 func (s *State) changed() { s.revision.Update(func(n int) int { return n + 1 }) }
+func (s *State) messages() locales.Messages {
+	if s != nil && s.cx != nil {
+		return locales.For(s.cx)
+	}
+	return locales.Current()
+}
 func (s *State) async(work func(context.Context) (any, error), done func(any)) {
 	go func() {
 		v, err := work(s.ctx)
@@ -272,9 +331,10 @@ func (s *State) initialize() {
 		s.cx.Post(func() {
 			if s.ctx.Err() == nil {
 				s.draftSaveFailed = s.draftWriter.hasFailures()
+				prefix := s.messages().DraftSaveFailedPrefix()
 				if err != nil {
-					s.error = "草稿保存失败：" + err.Error()
-				} else if !s.draftSaveFailed && strings.HasPrefix(s.error, "草稿保存失败：") {
+					s.error = prefix + err.Error()
+				} else if !s.draftSaveFailed && strings.HasPrefix(s.error, prefix) {
 					s.error = ""
 				}
 				s.changed()
@@ -352,7 +412,7 @@ func (s *State) pollLocal() {
 				return
 			}
 			if info != nil {
-				s.host = object(info)
+				s.applyHostInfo(object(info))
 			}
 			if providers != nil && generation == s.localProviderGeneration {
 				s.localProviders = visibleProviders(objects(providers))
@@ -365,6 +425,16 @@ func (s *State) pollLocal() {
 			}
 		})
 	}()
+}
+
+func (s *State) applyHostInfo(info Object) {
+	// A remote child link may now resolve to this host. The sidebar memo
+	// reads the catalogue version separately from the message cards.
+	if str(s.host, "deviceId") != str(info, "deviceId") || str(s.host, "serviceUrl") != str(info, "serviceUrl") {
+		s.catalogueVersion++
+	}
+	s.host = info
+	s.observeAgentActivity()
 }
 
 func (s *State) cancelCatalogue() {
@@ -422,6 +492,7 @@ func (s *State) pollPresence() {
 				s.savedDevices = objects(v)
 				s.deviceListReady = true
 				s.mergeDevices()
+				s.observeAgentActivity()
 				s.reconcileEnvironments()
 				s.observeTransports()
 				s.openNativeSession()
@@ -446,12 +517,20 @@ func visibleProviders(in []Object) []Object {
 	return availableAgentsFirst(out, agentAvailable)
 }
 
-// Stable partition preserves the catalogue order inside each availability group.
+// Cached and live catalogues use the same order even when a host returns
+// Agents alphabetically or a previously disabled Agent becomes available.
 func availableAgentsFirst(rows []Object, available func(Object) bool) []Object {
 	slices.SortStableFunc(rows, func(a, b Object) int {
-		return availabilityOrder(available(a), available(b))
+		return compareAgents(str(a, "id"), str(b, "id"), available(a), available(b))
 	})
 	return rows
+}
+
+func compareAgents(a, b string, readyA, readyB bool) int {
+	if order := availabilityOrder(readyA, readyB); order != 0 {
+		return order
+	}
+	return provider.CompareDefaultOrder(a, b)
 }
 
 func availabilityOrder(a, b bool) int {
@@ -483,7 +562,7 @@ func (s *State) key() string {
 }
 func (s *State) rememberDraft() {
 	if s.selected != nil && s.draftReady() {
-		s.drafts[s.key()] = draftState{History: s.drafts[s.key()].History, Text: s.draft.GetUntracked(), Model: s.model, ModelBase: s.modelBase, Uploads: s.uploads}
+		s.drafts[s.key()] = draftState{References: s.references(false), History: s.drafts[s.key()].History, Text: s.draft.GetUntracked(), Model: s.model, ModelBase: s.modelBase, Uploads: s.uploads}
 	}
 }
 func (s *State) selectDevice(id string) {
@@ -573,15 +652,22 @@ func (s *State) openSession(session Object, target string, cached *sessionOpenin
 	s.approvals = nil
 	s.rebuildMessages()
 	s.models = nil
-	s.composerControlsResolved = false
-	s.composerControls = s.loadSessionPermissions(target, str(session, "providerId"), str(session, "id"))
-	s.composerContentRevision++
+	s.composerControlsModel = ""
+	s.sessionModelsReady = false
+	s.restoreModelCaption()
 	s.model = str(session, "model")
 	s.modelBase = s.model
 	d := s.drafts[s.key()]
 	s.draft.Set(d.Text)
 	s.uploads = d.Uploads
 	s.restoreDraftModel(d)
+	if pending, ok := s.pendingFirstSettings[s.key()]; ok && len(pending) > 0 {
+		s.composerControls = slices.Clone(pending)
+		s.composerControlsModel = s.model
+	} else {
+		s.composerControls = s.loadSessionPermissions(target, str(session, "providerId"), str(session, "id"))
+	}
+	s.composerContentRevision++
 	s.loadDraft()
 	s.timeline = nil
 	s.closeMobileSidebar()
@@ -591,9 +677,6 @@ func (s *State) openSession(session Object, target string, cached *sessionOpenin
 		s.rebuildMessages()
 		s.cacheLoading, s.transcriptLoading = false, false
 		s.model, s.modelBase = d.Model, ""
-		if d.Creating && s.pendingSend() == "" {
-			s.error = locales.For(s.cx).CreationUnconfirmed()
-		}
 		s.startSessionWatch()
 		return
 	}
@@ -607,9 +690,9 @@ func (s *State) startSessionWatch() {
 	if s.watchCancel != nil {
 		s.watchCancel()
 	}
-	s.resumeDraftUploads()
+	s.resumeSessionTransfers()
 	if d := s.projectDraft(s.selected); d != nil {
-		s.loadProjectModels(d)
+		s.loadProjectModels(d, false)
 		return
 	}
 	s.transcriptSyncing = false
@@ -635,11 +718,11 @@ func (s *State) startSessionWatch() {
 			if ctx.Err() != nil || key != s.key() || request != s.modelRequest {
 				return
 			}
+			recovered := s.connection(target).issues["models"] != ""
 			s.setConnectionIssue(target, "models", err)
-			if err == nil {
-				s.models = objects(v)
+			if err != nil || s.applySessionModels(objects(v)) || recovered {
+				s.changed()
 			}
-			s.changed()
 		})
 	}()
 	w := &sessionStream{s: s, ctx: ctx, target: target, provider: p, session: id, key: key, epoch: epoch, cursor: cursor, baseline: epoch != "", approvals: make(chan struct{}, 1)}
@@ -691,7 +774,7 @@ func (s *State) loadOlder(owner context.Context, fill bool, current func() bool)
 			return v, nil
 		}
 		if !connected {
-			return nil, fmt.Errorf("更早的消息尚未缓存，请连接设备后加载")
+			return nil, fmt.Errorf("%s", s.messages().OlderMessagesNotCached())
 		}
 		options := Object{"cursor": cursor}
 		if target != control.LocalTarget {
@@ -747,15 +830,60 @@ func (s *State) pendingSend() string {
 func (s *State) canWriteSession() bool {
 	return s.sessionWriteAccess() == writeAllowed
 }
+func (s *State) inputMethod(running bool) string {
+	if !running {
+		return "send"
+	}
+	if s.agentCapability("steer") {
+		return "steer"
+	}
+	if s.agentCapability("queueInput") {
+		return "queue.add"
+	}
+	return "steer"
+}
+
+func (s *State) canSendMethod(method string) bool {
+	if method == "interrupt" {
+		return s.canInterrupt()
+	}
+	if !s.canSend() {
+		return false
+	}
+	running := activeTurn(s.transcript) != nil
+	switch method {
+	case "send":
+		return !running
+	case "steer":
+		return running && s.agentCapability("steer")
+	case "queue.add":
+		return running && s.agentCapability("queueInput")
+	default:
+		return false
+	}
+}
+
+func (s *State) waitingForQueue() bool {
+	if !s.agentCapability("queueInput") || activeTurn(s.transcript) != nil {
+		return false
+	}
+	for _, m := range objects(object(s.transcript["queue"])["messages"]) {
+		if !flag(m, "readOnly") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *State) canSubmitMessage() bool {
 	s.read()
-	if !s.canWriteSession() || !s.draftReady() || s.pendingSend() != "" || s.composerWrites[s.key()] {
+	if !s.canWriteSession() || !s.draftReady() || s.pendingSend() != "" || s.composerWrites[s.key()] || s.quotaBusy() {
 		return false
 	}
 	if d := s.projectDraft(s.selected); d != nil && (d.Creating || !s.canCreateAt(d.Target, d.Agent)) {
 		return false
 	}
-	if activeTurn(s.transcript) != nil && !s.agentCapability("steer") {
+	if s.waitingForQueue() || activeTurn(s.transcript) != nil && !s.agentCapability("steer") && !s.agentCapability("queueInput") {
 		return false
 	}
 	return true
@@ -782,20 +910,31 @@ func (s *State) send(method string) {
 	if s.switchSelection != nil && s.switchSelection.source == s.key() {
 		return
 	}
-	if method == "interrupt" {
-		if !s.canInterrupt() {
-			return
-		}
-	} else if !s.canSend() {
+	if !s.canSendMethod(method) {
+		return
+	}
+	refs := s.references(false)
+	if method != "interrupt" && !refs.match(s.referenceRoute(false)) {
+		s.error = s.messages().ReferenceChanged()
+		s.changed()
 		return
 	}
 	if d := s.projectDraft(s.selected); d != nil {
 		s.bindProjectDraft(d)
 		return
 	}
+	if method != "interrupt" && s.quotaLimited() {
+		s.checkQuotaSend(method)
+		return
+	}
+	s.sendNow(method)
+}
+
+func (s *State) sendNow(method string) {
+	refs := s.references(false)
 	draftText := s.draft.Get()
 	history := s.drafts[s.key()].History
-	body := history.prompt(strings.TrimSpace(draftText))
+	body := draftState{Text: draftText, History: history, References: refs}.submission()
 	sent := append([]*Upload{}, s.uploads...)
 	ids := []string{}
 	for _, u := range sent {
@@ -805,14 +944,14 @@ func (s *State) send(method string) {
 	}
 	extra := Object{"turn": str(activeTurn(s.transcript), "id")}
 	if method != "interrupt" {
-		extra["text"], extra["attachments"] = body, ids
+		extra["text"], extra["attachments"] = body.text, ids
 		if s.model != "" {
 			extra["model"] = s.model
 		}
 	}
 	var outgoing *outgoingMessage
 	if method != "interrupt" {
-		outgoing = s.queueOutgoing(body, sent, "")
+		outgoing = s.queueOutgoingFor(body, sent, "", method)
 	}
 	key := s.key()
 	restore := func() bool {
@@ -821,7 +960,7 @@ func (s *State) send(method string) {
 		}
 		s.beginDraftEdit()
 		d := s.drafts[key]
-		d.History = history
+		d.History, d.References = history, refs
 		s.drafts[key] = d
 		s.draft.Set(draftText)
 		s.uploads = sent
@@ -842,8 +981,11 @@ func (s *State) submitToSession(session Object, target, method string, extra Obj
 	if s.pendingSends == nil {
 		s.pendingSends = map[string]string{}
 	}
+	if outgoing != nil {
+		outgoing.References.apply(extra, outgoing.PromptSpans)
+	}
 	s.pendingSends[key] = method
-	s.error = ""
+	s.error, s.failure = "", nil
 	s.changed()
 	failure := &sessionOperationError{target: target, device: s.environmentName(target), provider: p, session: id, source: str(session, "sourceKind"), method: method}
 	go func() {
@@ -855,20 +997,25 @@ func (s *State) submitToSession(session Object, target, method string, extra Obj
 			delete(s.pendingSends, key)
 			confirmed := outgoing != nil && outgoing.Status == "confirmed"
 			code := control.ErrorCode(err)
-			staleTurn := method == "steer" && code == control.TurnChanged
+			staleTurn := (method == "steer" || method == "queue.add") && code == control.TurnChanged
 			readOnly := code == control.SessionReadOnly && s.connectionReady(target)
 			if err != nil && !confirmed && readOnly {
 				s.cancelTargetCatalogue(target)
 				s.recordWriteAccess(target, p, id, writeLocked)
-			} else if err != nil && !confirmed {
-				if s.key() == key {
-					failure.cause = err
-					s.error, s.failure = err.Error(), failure
-				}
 			}
-			if !confirmed && (staleTurn || readOnly) && restoreDraft != nil && restoreDraft() {
-				s.markOutgoingRemoved(outgoing.ID)
-				s.replaceOutgoingAnchor(outgoing.ID, outgoing.Anchors)
+			queued := method == "queue.add" && err == nil
+			rejected := staleTurn || readOnly || method == "queue.add" && err != nil && !control.OutcomeUnknown(err)
+			removed := outgoing != nil && !confirmed && (queued || rejected && restoreDraft != nil && restoreDraft())
+			// A retained message owns its delivery status and retry action.
+			if err != nil && !confirmed && !readOnly && (outgoing == nil || removed) && s.key() == key {
+				failure.cause = err
+				s.error, s.failure = err.Error(), failure
+			}
+			if removed {
+				s.markOutgoingRemovedFor(key, outgoing.ID)
+				if key == s.key() {
+					s.replaceOutgoingAnchor(outgoing.ID, outgoing.Anchors)
+				}
 				s.outgoing[key] = slices.DeleteFunc(s.outgoing[key], func(m *outgoingMessage) bool { return m == outgoing })
 			}
 			if outgoing != nil {
@@ -878,9 +1025,11 @@ func (s *State) submitToSession(session Object, target, method string, extra Obj
 				}
 				if err != nil && !confirmed {
 					outgoing.Status, outgoing.Error = "failed", err.Error()
-					outgoing.KeepForRetry = staleTurn
+					outgoing.KeepForRetry = staleTurn || method == "queue.add" || len(outgoing.PromptSpans) > 0
 					if control.OutcomeUnknown(err) {
 						outgoing.Status = "uncertain"
+					} else if safe := provider.FailureMessage(code); safe != "" {
+						outgoing.Error, outgoing.FailureCode = safe, code
 					}
 				}
 				if s.key() == key {

@@ -357,9 +357,10 @@ func TestProjectCreateUsesDevicePathsAndRecovers(t *testing.T) {
 	}
 	app.Press("id:project-agent-codex-app")
 	app.Key("Escape")
-	app.WaitFor("id:confirm-switch-agent", time.Second)
-	app.Press("id:confirm-switch-agent")
-	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-switch-agent") })
+	app.WaitUntil(time.Second, func() bool { return s.sessionAgent(s.selected) == "codex-app" })
+	if app.Exists("id:dialog-switch-agent") || s.switchSelection != nil {
+		t.Fatal("new session asked for confirmation")
+	}
 	if len(f.writes) != 0 || app.Find("id:chat-input").Text != "first message" {
 		t.Fatal("switching Agents changed the draft or issued a host create")
 	}
@@ -522,8 +523,9 @@ func (f *folderPickerAPI) Call(ctx context.Context, method string, p Object, tar
 
 func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
 	f := &folderPickerAPI{projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 1)}}
+	var s *State
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
-		s := workspaceLayoutFixture(cx)
+		s = workspaceLayoutFixture(cx)
 		s.api = f
 		for _, w := range s.workspaces {
 			for _, a := range w.providers {
@@ -629,23 +631,35 @@ func TestNewProjectBrowsesAndCreatesOnSelectedHost(t *testing.T) {
 	}
 	app.Press("id:project-agent-pi")
 	app.Key("Escape")
-	app.WaitFor("id:confirm-switch-agent", time.Second)
-	app.Press("id:confirm-switch-agent")
-	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-switch-agent") })
+	app.WaitUntil(time.Second, func() bool { return s.sessionAgent(s.selected) == "pi" })
+	if app.Exists("id:dialog-switch-agent") || s.switchSelection != nil {
+		t.Fatal("new session asked for confirmation")
+	}
 	if app.Find("id:chat-input").Text != "fixture" || len(f.writes) != 0 {
 		t.Fatal("switching Agent consumed draft")
 	}
 	app.Press("id:send-message")
 	app.WaitUntil(time.Second, func() bool { return len(f.writes) > 0 })
 	w := <-f.writes
-	if w.target != "remote" || str(w.request, "provider") != "pi" || str(object(w.request["options"]), "cwd") != "/fixture/home/work/new" {
+	if w.target != "remote" || str(w.request, "provider") != "pi" || str(object(w.request["options"]), "cwd") != "/fixture/home/work/new" || str(object(w.request["options"]), "projectId") != "pi-project" {
 		t.Fatal("incorrect host path", w)
 	}
 	w.result <- nil
 	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
 }
 
-func TestEditProjectPhoneKeepsPrimaryAfterRemoval(t *testing.T) {
+func TestRegisteredProjectSelectionPhone(t *testing.T)   { checkRegisteredProjectSelection(t, true) }
+func TestRegisteredProjectSelectionDesktop(t *testing.T) { checkRegisteredProjectSelection(t, false) }
+
+func checkRegisteredProjectSelection(t *testing.T, phone bool) {
+	t.Helper()
+	size := nsgotest.Size(1024, 800)
+	env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en-US"}
+	if phone {
+		size = nsgotest.Size(360, 720)
+		env = core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}
+	}
+
 	path := "/device/source/very-long-repository-name/mobile-app/checkout"
 	project := Object{"id": "native-project", "name": "Mobile workspace", "root": path, "roots": []string{path, "/fixture/home/work"}}
 	f := &folderPickerAPI{projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 1)}, project: project}
@@ -653,7 +667,7 @@ func TestEditProjectPhoneKeepsPrimaryAfterRemoval(t *testing.T) {
 	app := startRenderedView(t, func(cx *core.Scope) core.Node {
 		s = workspaceLayoutFixture(cx)
 		s.api = f
-		s.setAppearance("dark")
+		s.setAppearance(choose(phone, "dark", "light"))
 		for _, a := range s.workspaces["remote"].providers {
 			if str(a, "id") == "codex-app" {
 				caps := object(a["capabilities"])
@@ -662,11 +676,39 @@ func TestEditProjectPhoneKeepsPrimaryAfterRemoval(t *testing.T) {
 		}
 		s.openSessionCreation(nil)
 		return s.workspaceView(cx)
-	}, nsgotest.Size(360, 720), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	}, size, nsgotest.Environment(env))
 	ss := Object{"deviceId": "remote", "providerId": "codex-app", "projectAssigned": true, "project": project, "cwd": path}
-	edit := "id:edit-" + (deviceProjectKey{"remote", sessionProjectKey(ss)}).rowID()
-	app.WaitFor(edit, time.Second)
-	app.Press(edit)
+	rowID := (deviceProjectKey{"remote", sessionProjectKey(ss)}).rowID()
+	app.WaitFor("id:"+rowID, time.Second)
+	if app.Exists("id:edit-" + rowID) {
+		t.Fatal("the project picker should only offer selection")
+	}
+	app.Find("id:choose-other-folder")
+	app.Advance(350 * time.Millisecond)
+	app.Screenshot(choose(phone, "project-selection-phone-dark", "project-selection-desktop-light"))
+	app.Press("id:" + rowID)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
+	d := s.projectDraft(s.selected)
+	if d == nil || d.ProjectID != "native-project" || d.ProjectAgent != "codex-app" || d.Path != path || len(d.ProjectRoots) != 2 || d.ProjectRoots[1] != "/fixture/home/work" || len(f.writes) != 0 {
+		t.Fatal("selecting an existing project should open a draft with its original ownership and directories")
+	}
+}
+
+func TestNewProjectPhoneKeepsPrimaryAfterRemoval(t *testing.T) {
+	f := &folderPickerAPI{projectCreationAPI: &projectCreationAPI{staticWorkspaceAPI: &staticWorkspaceAPI{newDemoAPI()}, writes: make(chan questionSubmission, 1)}}
+	app := startRenderedView(t, func(cx *core.Scope) core.Node {
+		s := workspaceLayoutFixture(cx)
+		s.api = f
+		s.setAppearance("dark")
+		for _, a := range s.workspaces["remote"].providers {
+			if str(a, "id") == "codex-app" {
+				object(a["capabilities"])["projectManage"] = true
+			}
+		}
+		s.openSessionCreation(nil)
+		return s.workspaceView(cx)
+	}, nsgotest.Size(360, 720), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	app.Press("id:choose-other-folder")
 	app.WaitFor("id:project-name", time.Second)
 	assertProjectFieldAlignment(t, app)
 	app.Screenshot("project-editor-phone-dark")
@@ -678,22 +720,28 @@ func TestEditProjectPhoneKeepsPrimaryAfterRemoval(t *testing.T) {
 	app.Screenshot("folder-browser-phone-filter")
 	app.Press("id:back-to-projects")
 	app.WaitFor("id:project-name", time.Second)
+	const path = "/fixture/home"
+	for _, root := range []string{path, path + "/work"} {
+		app.Press("id:project-add-folder")
+		app.WaitFor("id:"+sessionFilterID("folder", path+"/work"), time.Second)
+		if root != path {
+			app.Press("id:" + sessionFilterID("folder", root))
+		}
+		app.WaitUntil(time.Second, func() bool {
+			return !app.Find("id:folder-use").Props.Disabled
+		})
+		app.Press("id:folder-use")
+		app.WaitFor("id:project-name", time.Second)
+	}
 	app.Press("id:name-" + sessionFilterID("root", path))
 	if app.Find("id:path-"+sessionFilterID("root", path)).Text != path {
 		t.Fatal("incomplete folder path")
 	}
-	if !app.Find("id:project-change-device").Props.Disabled {
-		t.Fatal("editing can change the owning device")
-	}
-	remove := "id:remove-" + sessionFilterID("root", path)
-	app.Press(remove)
-	app.Clear("id:project-name")
-	app.Type("id:project-name", "Renamed")
-	app.Key("Enter")
+	app.Press("id:remove-" + sessionFilterID("root", path))
 	app.Press("id:create-session-confirm")
-	app.WaitFor("id:project-search", time.Second)
-	if str(f.project, "root") != "/fixture/home/work" || str(f.project, "name") != "Renamed" || len(projectRoots(Object{"project": f.project})) != 1 {
-		t.Fatal(f.project)
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("id:dialog-create") })
+	if str(f.project, "root") != "/fixture/home/work" || str(f.project, "name") != "work" || len(projectRoots(Object{"project": f.project})) != 1 {
+		t.Fatal("first remaining folder should become the new project's primary folder")
 	}
 }
 

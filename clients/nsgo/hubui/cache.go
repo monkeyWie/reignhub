@@ -13,6 +13,9 @@ import (
 type workspaceCache struct{ providers, sessions []Object }
 
 func (s *State) rememberSession() {
+	if s.hasSessionError() {
+		s.error, s.failure = "", nil
+	}
 	if s.cancelPageRead != nil {
 		s.cancelPageRead()
 		s.cancelPageRead = nil
@@ -236,7 +239,7 @@ func (s *State) loadCachedSession(pageRead bool) {
 	go func() {
 		v, err := s.api.Call(s.ctx, "client.cached", nil, target, Object{"method": "models", "provider": provider, "session": session})
 		s.cx.Post(func() {
-			if s.ctx.Err() == nil && s.key() == key && s.sessionGeneration == generation && err == nil && len(s.models) == 0 {
+			if s.ctx.Err() == nil && s.key() == key && s.sessionGeneration == generation && err == nil && !s.sessionModelsReady && len(s.models) == 0 {
 				s.models = objects(v)
 				s.changed()
 			}
@@ -304,31 +307,32 @@ func (s *State) emptyTranscript(cx *core.Scope) core.Node {
 			s.read()
 			return s.transcriptLoading || s.transcriptSyncing || s.connection(s.target).reconnecting || s.stream != nil && s.stream.current() && s.stream.snapshotInFlight
 		}
+		l := locales.For(cx)
 		return core.View{TestID: "transcript-placeholder", Style: core.Style{Position: core.Absolute, Top: core.Pct(40), Left: core.Pt(24), Right: core.Pt(24), Gap: 12, AlignItems: core.AlignCenter}, Children: []core.Node{
 			core.Show{When: pending, Then: func(*core.Scope) core.Node {
-				return s.loadingRing("transcript-loading", "正在加载消息", 20)
+				return s.loadingRing("transcript-loading", l.LoadingMessages(), 20)
 			}},
 			dynamicText(cx, func() string {
 				if pending() {
 					if w := s.stream; w != nil && w.current() && w.snapshotInFlight && time.Now().Before(s.firstCodexTurns[w.key]) {
-						return locales.For(cx).WaitingForFirstHistory()
+						return l.WaitingForFirstHistory()
 					}
-					return "正在加载消息…"
+					return l.LoadingMessagesEllipsis()
 				}
 				if s.connected() {
 					if s.stream != nil && s.stream.current() && s.stream.historyError != nil {
 						if firstTurnPending(s.stream.historyError) {
-							return locales.For(cx).WaitingForFirstHistory()
+							return l.WaitingForFirstHistory()
 						}
-						_, detail := operationErrorText(s.stream.historyError.Error(), nil)
-						return "消息加载失败：" + detail
+						_, detail := operationErrorText(l, s.stream.historyError.Error(), nil)
+						return l.LoadMessagesFailed(detail)
 					}
-					return "消息尚未加载，请重试。"
+					return l.MessagesNotLoaded()
 				}
-				return "此会话尚无本地消息，连接后会自动加载。"
+				return l.NoCachedMessages()
 			}, 13, true),
 			core.Show{When: func() bool { return !pending() && s.connected() }, Then: func(cx *core.Scope) core.Node {
-				return button(cx, "retry-transcript", "重试加载", nil, "outline", s.startSessionWatch)
+				return button(cx, "retry-transcript", l.RetryLoadMessages(), nil, "outline", s.startSessionWatch)
 			}},
 		}}
 	}}

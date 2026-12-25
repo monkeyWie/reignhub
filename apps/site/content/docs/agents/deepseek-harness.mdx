@@ -1,0 +1,34 @@
+---
+title: DeepSeek Harness
+description: Install dsh, configure a model key and check ACP support.
+---
+
+## Install DeepSeek Harness
+
+Install [Node.js](https://nodejs.org/) on the computer that will run the agent. Check the current requirements for the [official DeepSeek package](https://github.com/deepseek-ai/deepseek-harness).
+
+```sh
+npm view @deepseek-ai/dsh engines
+node --version
+```
+
+Once the Node.js version matches, install the package. The help text confirms that your version supports the launch mode ReignHub needs.
+
+```sh
+npm install -g @deepseek-ai/dsh
+dsh --profile acp --help
+```
+
+## Set up a model
+
+Run `dsh web` and open the local URL printed in the terminal. Under **Settings → Models**, enter your [DeepSeek API key](https://platform.deepseek.com/) and save. For other services, see the [model setup guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md).
+
+## Enable in ReignHub
+
+1. Quit and reopen ReignHub on the computer where you installed DeepSeek Harness.
+2. Open **Settings → Agent Management** and find **DeepSeek Harness**. Turn it on if you disabled it earlier. It is on by default.
+3. Start a new chat, select that computer and a working directory, then choose **DeepSeek Harness** in the model picker. Send “Reply with OK” to check that the agent responds.
+
+## Troubleshooting
+
+ReignHub starts `dsh --profile acp`. If a message fails with a missing key, check the provider and credentials used by the [ACP profile](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/bundle/acp-app). If Windows only finds `dsh.cmd`, follow [Windows npm setup](/docs/agents/acp#windows-npm) with `@deepseek-ai/dsh/lib/bin.js` followed by `"--profile", "acp"`.

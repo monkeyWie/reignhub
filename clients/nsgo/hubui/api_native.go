@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/bridge"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -34,8 +35,9 @@ func platformAPI(cx *core.Scope) API {
 	}
 	return &nativeAPI{dir: dir, uiPath: uiPath}
 }
-func (*nativeAPI) CanHost() bool { return runtime.GOOS != "ios" && runtime.GOOS != "android" }
-func (*nativeAPI) Close()        { bridge.Shutdown() }
+func (*nativeAPI) CanHost() bool               { return runtime.GOOS != "ios" && runtime.GOOS != "android" }
+func (*nativeAPI) Close()                      { bridge.Shutdown() }
+func (*nativeAPI) PrepareDelegationQuit() bool { return bridge.PrepareDelegationQuit() }
 func (n *nativeAPI) Call(ctx context.Context, method string, params Object, target string, request Object) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -67,16 +69,17 @@ func demoRequested() bool { return os.Getenv("AGENTHUB_NSGO_DEMO") == "1" }
 func isWeb() bool         { return false }
 
 func platformDeviceName() string {
+	l := locales.Current()
 	if runtime.GOOS == "ios" {
 		return "iPhone / iPad"
 	}
 	if runtime.GOOS == "android" {
-		return "Android 设备"
+		return l.AndroidDevice()
 	}
 	if name, err := os.Hostname(); err == nil && strings.TrimSpace(name) != "" {
 		return name
 	}
-	return runtime.GOOS + " 设备"
+	return l.OsDevice(runtime.GOOS)
 }
 func platformClientInfo() device.ClientInfo {
 	return device.ClientInfo{Name: platformDeviceName(), Platform: runtime.GOOS, Kind: "native"}.Normalize()
@@ -138,11 +141,38 @@ func (n *nativeAPI) Navigation(ctx context.Context, k persistence.Session) ([]pe
 	return db.Navigation(ctx, k)
 }
 
-func (n *nativeAPI) SearchPrompts(ctx context.Context, sessions []persistence.Session, query string, limit int) ([]persistence.PromptHit, error) {
+func (n *nativeAPI) IndexPrompts(ctx context.Context, k persistence.Session, ids []string) error {
+	db, err := appdb.Open(appdb.Path(n.dir))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.IndexPrompts(ctx, k, ids)
+}
+
+func (n *nativeAPI) SearchPrompts(ctx context.Context, q persistence.PromptQuery) ([]persistence.PromptHit, error) {
 	db, err := appdb.Open(appdb.Path(n.dir))
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	return db.SearchPrompts(ctx, sessions, query, limit)
+	return db.SearchPrompts(ctx, q)
+}
+
+func (n *nativeAPI) GalleryShortcuts(ctx context.Context) (appdb.GalleryShortcut, error) {
+	db, err := appdb.Open(appdb.Path(n.dir))
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	return db.GalleryShortcuts(ctx)
+}
+
+func (n *nativeAPI) RememberGalleryShortcut(ctx context.Context, key appdb.GalleryShortcut) error {
+	db, err := appdb.Open(appdb.Path(n.dir))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.RememberGalleryShortcut(ctx, key)
 }

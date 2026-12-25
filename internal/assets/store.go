@@ -30,10 +30,13 @@ import (
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/pkg/appdb"
 	"github.com/monkeyWie/reignhub/pkg/attachmentmime"
+	"github.com/monkeyWie/reignhub/pkg/codediff"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
+// MaxFileSize bounds uploads, snapshots and in-memory previews. Indexed
+// downloads read directly from the authorized source.
 const MaxFileSize int64 = 50 << 20
 const ChunkSize = 48 << 10
 const MaxStoreSize int64 = 1 << 30
@@ -44,6 +47,7 @@ type Store struct {
 	Root     string
 	Database string
 	mu       sync.Mutex
+	thumbMu  sync.Mutex
 	// At most one derived thumbnail, shared across its range requests.
 	thumbnailSource, thumbnailHash string
 	thumbnail                      []byte
@@ -358,18 +362,7 @@ func (s *Store) ImportFile(ctx context.Context, scope, ref, source, root string,
 	return s.importSource(ctx, scope, ref, source, root, inline, importAny)
 }
 
-// ImportChangedFile indexes the regular file named by an Agent edit within its checkout.
-func (s *Store) ImportChangedFile(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
-	return s.importSource(ctx, scope, ref, source, root, inline, indexChanged)
-}
-
-// ImportRasterFile restricts a picture-directory reference to a bounded,
-// decodable image header before its file can be registered for remote reads.
-func (s *Store) ImportRasterFile(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
-	return s.importSource(ctx, scope, ref, source, root, inline, indexRaster)
-}
-
-// SnapshotRasterFile preserves an explicitly viewed temporary image for history.
+// SnapshotRasterFile preserves a linked image for history.
 func (s *Store) SnapshotRasterFile(ctx context.Context, scope, ref, source, root string, inline bool) provider.Attachment {
 	return s.importSource(ctx, scope, ref, source, root, inline, snapshotRaster)
 }
@@ -378,8 +371,7 @@ type importMode int
 
 const (
 	importAny importMode = iota
-	indexRaster
-	indexChanged
+	indexExact
 	snapshotRaster
 )
 
@@ -387,7 +379,7 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := referenceID(scope, ref)
-	if r, e := s.load(scope, id); e == nil && (mode == importAny || mode == indexChanged || r.Meta.Thumbnail && r.Meta.Kind == "image") {
+	if r, e := s.load(scope, id); e == nil && (mode == importAny || mode == indexExact || r.Meta.Size > MaxFileSize || r.Meta.Thumbnail && r.Meta.Kind == "image") {
 		if !strings.HasPrefix(source, "data:") {
 			r.Meta.Source = source
 		}
@@ -444,7 +436,7 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 		} else {
 			var rel string
 			rel, e = filepath.Rel(root, source)
-			if mode == snapshotRaster || mode == indexChanged {
+			if mode == snapshotRaster || mode == indexExact {
 				base, baseErr := filepath.EvalSymlinks(root)
 				target, err := filepath.EvalSymlinks(source)
 				if baseErr != nil || err != nil || target != filepath.Join(base, rel) {
@@ -468,26 +460,28 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 			f.Close()
 			return missing
 		}
-		if info.Size() > MaxFileSize {
+		if root == "" && info.Size() > MaxFileSize {
 			f.Close()
 			missing.State = "tooLarge"
 			return missing
 		}
-		if root != "" && mode != snapshotRaster {
+		if root != "" && (mode != snapshotRaster || info.Size() > MaxFileSize) {
 			defer f.Close()
-			if mode == indexRaster {
-				if _, ok := thumbnailConfig(io.NewSectionReader(f, 0, info.Size())); !ok {
-					missing.State = "unavailable"
-					return missing
-				}
-			}
 			r := record{Scope: scope, Meta: missing}
 			r.Meta.State = "ready"
 			rel, err := filepath.Rel(root, source)
 			if err == nil {
-				err = indexFile(ctx, &r, f, root, rel)
+				// Indexing can read many GiB. Let independent sessions continue
+				// and keep the first immutable export if another caller wins.
+				s.mu.Unlock()
+				err = s.indexFile(ctx, &r, f, root, rel)
+				s.mu.Lock()
 			}
 			if err == nil {
+				if prior, e := s.load(scope, id); e == nil {
+					prior.Meta.Source, prior.Meta.Inline = missing.Source, inline
+					return prior.Meta
+				}
 				err = s.archive(r)
 			}
 			if err != nil {
@@ -511,12 +505,149 @@ func (s *Store) importSource(ctx context.Context, scope, ref, source, root strin
 	return r.Meta
 }
 
-func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any, error) {
+// StoreDiff archives immutable unified diff hunks under one session scope,
+// deduplicating identical patches by SHA-256 for on-demand attachment.read.
+func (s *Store) StoreDiff(scope, hunks string) (id, sha string, size int64, err error) {
+	if s == nil || scope == "" || strings.HasSuffix(scope, "\x00") {
+		return "", "", 0, errors.New("附件存储不可用")
+	}
+	raw := []byte(hunks)
+	size = int64(len(raw))
+	if size == 0 || size > codediff.MaxPatchBytes {
+		return "", "", 0, errors.New("diff 体积超出上限")
+	}
+	sha = Hash(raw)
+	id = referenceID(scope, "diff:"+sha)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r, e := s.load(scope, id); e == nil && r.Meta.SHA256 == sha && r.Meta.Size == size {
+		if _, statErr := os.Stat(s.object(sha)); statErr == nil {
+			return id, sha, size, nil
+		}
+	}
+	if err = s.init(); err != nil {
+		return "", "", 0, err
+	}
+	dest := s.object(sha)
+	if _, statErr := os.Stat(dest); os.IsNotExist(statErr) {
+		if s.usage()+size > MaxStoreSize {
+			return "", "", 0, errStoreFull
+		}
+		tmp, e := os.CreateTemp(filepath.Join(s.Root, "uploads"), ".diff-*")
+		if e != nil {
+			return "", "", 0, e
+		}
+		tmpPath := tmp.Name()
+		_, writeErr := tmp.Write(raw)
+		closeErr := tmp.Close()
+		if writeErr != nil || closeErr != nil {
+			_ = os.Remove(tmpPath)
+			return "", "", 0, errors.Join(writeErr, closeErr)
+		}
+		if e := os.Rename(tmpPath, dest); e != nil {
+			_ = os.Remove(tmpPath)
+			return "", "", 0, e
+		}
+	}
+	r := record{
+		Scope: scope,
+		Meta: provider.Attachment{
+			ID:     id,
+			Name:   "diff.patch",
+			MIME:   "text/x-diff; charset=utf-8",
+			Size:   size,
+			SHA256: sha,
+			Kind:   "diff",
+			State:  "ready",
+		},
+	}
+	if err = s.archive(r); err != nil {
+		return "", "", 0, err
+	}
+	return id, sha, size, nil
+}
+
+// OffloadDiffs archives large file patches into the session store so transcripts
+// stay lightweight while keeping exact line counts and complete on-demand diffs.
+func (s *Store) OffloadDiffs(scope string, files []codediff.File) []codediff.File {
+	if s == nil || scope == "" || strings.HasSuffix(scope, "\x00") {
+		return codediff.Bounded(files)
+	}
+	return codediff.Offload(files, func(hunks string) (string, string, int64, error) {
+		return s.StoreDiff(scope, hunks)
+	})
+}
+
+func (s *Store) readAttachment(ctx context.Context, scope string, p Params) (any, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	if !validID(p.ID) {
+		return nil, fmt.Errorf("无效附件 ID")
+	}
+	r, e := s.load(scope, p.ID)
+	if e != nil {
+		return nil, e
+	}
+	if p.Thumbnail && r.Meta.Thumbnail && r.File != nil && r.ThumbnailHash == "" {
+		s.thumbMu.Lock()
+		if s.thumbnailSource != r.Meta.SHA256 {
+			f, err := s.openContent(r, r.Meta.SHA256)
+			if err != nil {
+				s.thumbMu.Unlock()
+				return nil, err
+			}
+			cfg := image.Config{Width: r.Meta.Width, Height: r.Meta.Height}
+			data := encodeThumbnail(io.NewSectionReader(f, 0, r.Meta.Size), cfg)
+			_ = f.Close()
+			if data == nil {
+				s.thumbMu.Unlock()
+				return nil, errors.New("无法读取图片预览")
+			}
+			s.thumbnail, s.thumbnailHash, s.thumbnailSource = data, Hash(data), r.Meta.SHA256
+		}
+		thumb, thumbHash := s.thumbnail, s.thumbnailHash
+		s.thumbMu.Unlock()
+		size := int64(len(thumb))
+		if p.Offset < 0 || p.Offset > size {
+			return nil, errors.New("无效附件偏移")
+		}
+		end := min(size, p.Offset+ChunkSize)
+		return Chunk{Data: base64.StdEncoding.EncodeToString(thumb[p.Offset:end]), Offset: p.Offset, Size: size, SHA256: thumbHash, EOF: end == size}, nil
+	}
+	hash, size := r.Meta.SHA256, r.Meta.Size
+	if p.Thumbnail && r.Meta.Thumbnail {
+		hash, size = r.ThumbnailHash, r.ThumbnailSize
+	}
+	if p.Offset < 0 || p.Offset > size || !validID(hash) {
+		return nil, fmt.Errorf("无效附件偏移")
+	}
+	f, e := s.openContent(r, hash)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	b := make([]byte, min(int64(ChunkSize), size-p.Offset))
+	n, e := f.ReadAt(b, p.Offset)
+	if e != nil && e != io.EOF {
+		return nil, e
+	}
+	return Chunk{Data: base64.StdEncoding.EncodeToString(b[:n]), Offset: p.Offset, Size: size, SHA256: hash, EOF: p.Offset+int64(n) >= size}, nil
+}
+
+func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any, error) {
 	if scope == "" || strings.HasSuffix(scope, "\x00") {
 		return nil, fmt.Errorf("请选择会话")
 	}
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	if method == "attachment.read" {
+		return s.readAttachment(ctx, scope, p)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -611,51 +742,6 @@ func (s *Store) Handle(ctx context.Context, scope, method string, p Params) (any
 	}
 	if !validID(p.ID) {
 		return nil, fmt.Errorf("无效附件 ID")
-	}
-	if method == "attachment.read" {
-		r, e := s.load(scope, p.ID)
-		if e != nil {
-			return nil, e
-		}
-		if p.Thumbnail && r.Meta.Thumbnail && r.File != nil && r.ThumbnailHash == "" {
-			if s.thumbnailSource != r.Meta.SHA256 {
-				f, err := s.openContent(r, r.Meta.SHA256)
-				if err != nil {
-					return nil, err
-				}
-				defer f.Close()
-				cfg := image.Config{Width: r.Meta.Width, Height: r.Meta.Height}
-				data := encodeThumbnail(io.NewSectionReader(f, 0, r.Meta.Size), cfg)
-				if data == nil {
-					return nil, errors.New("无法读取图片预览")
-				}
-				s.thumbnail, s.thumbnailHash, s.thumbnailSource = data, Hash(data), r.Meta.SHA256
-			}
-			size := int64(len(s.thumbnail))
-			if p.Offset < 0 || p.Offset > size {
-				return nil, errors.New("无效附件偏移")
-			}
-			end := min(size, p.Offset+ChunkSize)
-			return Chunk{Data: base64.StdEncoding.EncodeToString(s.thumbnail[p.Offset:end]), Offset: p.Offset, Size: size, SHA256: s.thumbnailHash, EOF: end == size}, nil
-		}
-		hash, size := r.Meta.SHA256, r.Meta.Size
-		if p.Thumbnail && r.Meta.Thumbnail {
-			hash, size = r.ThumbnailHash, r.ThumbnailSize
-		}
-		if p.Offset < 0 || p.Offset > size || !validID(hash) {
-			return nil, fmt.Errorf("无效附件偏移")
-		}
-		f, e := s.openContent(r, hash)
-		if e != nil {
-			return nil, e
-		}
-		defer f.Close()
-		b := make([]byte, min(int64(ChunkSize), size-p.Offset))
-		n, e := f.ReadAt(b, p.Offset)
-		if e != nil && e != io.EOF {
-			return nil, e
-		}
-		return Chunk{Data: base64.StdEncoding.EncodeToString(b[:n]), Offset: p.Offset, Size: size, SHA256: hash, EOF: p.Offset+int64(n) >= size}, nil
 	}
 	if method == "attachment.finish" || method == "attachment.status" {
 		if r, e := s.load(scope, p.ID); e == nil {
@@ -776,7 +862,7 @@ func (s *Store) pruneUploads(db *appdb.Handle) error {
 		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
 			continue
 		}
-		if strings.HasPrefix(entry.Name(), ".import-") || (strings.HasSuffix(entry.Name(), ".part") && validID(strings.TrimSuffix(entry.Name(), ".part"))) {
+		if strings.HasPrefix(entry.Name(), ".import-") || strings.HasPrefix(entry.Name(), ".diff-") || (strings.HasSuffix(entry.Name(), ".part") && validID(strings.TrimSuffix(entry.Name(), ".part"))) {
 			_ = os.Remove(filepath.Join(s.Root, "uploads", entry.Name()))
 		}
 	}
@@ -807,7 +893,7 @@ func (s *Store) finishUpload(ctx context.Context, scope, id, partPath string, u 
 	if err != nil {
 		return r, err
 	}
-	err = indexFile(ctx, &r, f, root, rel)
+	err = s.indexFile(ctx, &r, f, root, rel)
 	if err = errors.Join(err, f.Close()); err != nil {
 		return r, err
 	}
@@ -838,7 +924,7 @@ func (s *Store) Input(scope, id string) (provider.Attachment, string, error) {
 	if e != nil {
 		return r.Meta, "", e
 	}
-	if !validID(r.Meta.SHA256) {
+	if !validID(r.Meta.SHA256) || r.Meta.Size > MaxFileSize {
 		return r.Meta, "", errors.New("附件不可用")
 	}
 	if r.File != nil {

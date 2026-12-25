@@ -3,7 +3,6 @@ package hubui
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -46,10 +45,9 @@ func (s *State) runActionResult(owner context.Context, key string, clearError bo
 		s.error, s.failure = "", nil
 	}
 	s.changed()
+	// API and transport layers own request timeouts; owner tracks UI/app cancellation.
 	go func() {
-		ctx, cancel := context.WithTimeout(owner, 30*time.Second)
-		defer cancel()
-		v, err := work(ctx)
+		v, err := work(owner)
 		s.cx.Post(func() {
 			delete(s.actions, key)
 			if s.ctx.Err() != nil {
@@ -88,9 +86,9 @@ func busyButton(cx *core.Scope, id, title string, icon func() *core.SVG, variant
 
 func actionSpinner(cx *core.Scope, id, title string, inverse bool, size core.Points) core.Node {
 	if inverse {
-		theme := *cx.Theme()
-		theme.Light.TextMuted, theme.Dark.TextMuted = theme.Light.AccentText, theme.Dark.AccentText
-		cx.SetTheme(&theme)
+		deriveTheme(cx, func(theme *core.Theme) {
+			theme.Light.TextMuted, theme.Dark.TextMuted = theme.Light.AccentText, theme.Dark.AccentText
+		})
 	}
 	return ui.Spinner{TestID: id, Label: title, Variant: ui.SpinnerSpokes, Size: size}
 }

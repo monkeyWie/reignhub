@@ -5,15 +5,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monkeyWie/reignhub/internal/nativepath"
+	"github.com/monkeyWie/qent/packet"
 	"github.com/monkeyWie/reignhub/pkg/access"
 )
 
 func TestRelayTransportAddresses(t *testing.T) {
 	const shared = "relay.example:26332"
 	const tcp = "[2001:db8::1]:443"
-	key := nativepath.Key([]byte("test"), "relay")
-	pin := nativepath.Pin(key)
+	key := packet.Key([]byte("test"), "relay")
+	pin := packet.Pin(key)
 	credential := Credential(key)
 	for _, tc := range []struct {
 		name      string
@@ -41,7 +41,7 @@ func TestRelayTransportAddresses(t *testing.T) {
 	}
 	for _, addresses := range [][]string{{"wss://Relay.Example:443/"}, {shared, "wss://relay.example"}} {
 		nodes, err := ResolveNodes([]NodeConfig{{Addresses: addresses, Credential: credential}})
-		if err != nil || nodes[0].WSS != "wss://relay.example/p2p/v3/node" {
+		if err != nil || nodes[0].WSS != "wss://relay.example/p2p/v1/node" {
 			t.Fatal("incorrect browser relay", err)
 		}
 	}

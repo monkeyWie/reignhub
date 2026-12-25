@@ -19,15 +19,13 @@
   text-wrap: balance;
 }
 .atlas-intro h1 {
-  font-size: clamp(46px, 5.2vw, 84px);
+  font-size: clamp(64px, 8vw, 124px);
 }
 .atlas-intro em {
   font-family: "Instrument Serif", Georgia, "Songti SC", serif;
   color: var(--green);
   font-weight: 400;
-}
-:lang(zh-CN) .atlas-intro em {
-  font-style: normal;
+  font-style: italic;
 }
 .atlas-pitch {
   margin: 18px auto 0;
@@ -36,9 +34,9 @@
 .atlas-pitch p {
   margin: 0;
   color: var(--muted);
-  font-size: 16px;
-  line-height: 1.65;
-  text-wrap: pretty;
+  font-size: clamp(16px, 1.5vw, 20px);
+  line-height: 1.5;
+  text-wrap: balance;
 }
 .atlas-home .site-actions {
   justify-content: center;
@@ -298,6 +296,6 @@
     padding-bottom: 30px;
   }
   .atlas-intro h1 {
-    font-size: clamp(40px, 11vw, 60px);
+    font-size: clamp(56px, 16vw, 78px);
   }
 }

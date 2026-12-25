@@ -37,15 +37,20 @@ def main():
         subprocess.run(['node', 'scripts/platform/build-console.mjs', '--self-hosted'], cwd=ROOT, env={**os.environ, 'VERSION': args.version}, check=True)
         web = ROOT / 'build/self-hosted-assets/assets/chat'
     manifest = json.loads((web / 'nsgo.json').read_text())
-    required = ['index.html', 'nsgo.json', manifest['loader'], manifest['exec'], manifest['wasm']]
-    required += ['sqlite-worker.mjs', 'wa-sqlite-async.wasm', 'wa-sqlite-LICENSE.txt']
-    required += [p['file'] for p in manifest['wasmParts']]
-    if not manifest['wasmParts'] or any(not (web / name).is_file() for name in required):
-        raise SystemExit('Expected the optimized console with a complete WASM part manifest')
-    # Never embed an arbitrary tree: only the known console manifest/assets enter the binary.
-    allowed = set(required) | {p.name for p in web.iterdir() if p.is_file() and re.fullmatch(r'[a-zA-Z0-9_-]+\.[0-9a-f]{10}\.(?:js|mjs|css|woff2)', p.name)}
-    if any(Path(name).name != name or (web / name).is_symlink() for name in allowed):
-        raise SystemExit('Console assets must be plain files with flat filenames')
+    chunks = manifest['wasmChunks']
+    if not chunks.get('boot') or not chunks.get('data'):
+        raise SystemExit('Expected an NSGo split Web console')
+    # Embed only the assets shipped by build-console, never an arbitrary tree.
+    modules = [manifest, *chunks['boot'], *chunks.get('lazy', {}).values()]
+    allowed = {'index.html', 'nsgo.json', manifest['loader'], manifest['exec'], manifest['worker'],
+               'sqlite-worker.mjs', 'wa-sqlite-async.wasm', 'wa-sqlite-LICENSE.txt'}
+    allowed.update(m['wasmGzip'] for m in modules)
+    allowed.update(d['gzip'] for d in chunks['data'])
+    allowed.update(manifest.get('resources', {}).values())
+    allowed.update(p.name for p in web.glob('loading.*.css') if re.fullmatch(r'loading\.[0-9a-f]{10}\.css', p.name))
+    for name in allowed:
+        if not re.fullmatch(r'[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+', name) or (web / name).is_symlink() or not (web / name).is_file():
+            raise SystemExit(f'Missing or unsafe console asset: {name}')
     with tempfile.TemporaryDirectory(prefix='reignhub-server-build-') as temp:
         stage = Path(temp) / 'source'
         stage.mkdir()
@@ -53,6 +58,8 @@ def main():
             shutil.copy2(ROOT / name, stage / name)
         for name in ('internal', 'pkg', 'cmd/reignhub-server'):
             shutil.copytree(ROOT / name, stage / name)
+        shutil.copytree(ROOT / 'sdk/qent', stage / 'sdk/qent',
+                        ignore=shutil.ignore_patterns('node_modules', 'dist', '.wrangler', '.dev.vars*'))
         assets = stage / 'internal/webui/assets'
         shutil.rmtree(assets)
         assets.mkdir()

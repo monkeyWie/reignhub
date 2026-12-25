@@ -1,28 +1,17 @@
 package hubui
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/monkeyWie/reignhub/clients/nsgo/hubui/locales"
 	"github.com/monkeyWie/reignhub/internal/control"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
-
-func (s *State) removalMode(ss Object) string {
-	if s.projectDraft(ss) != nil {
-		return "delete"
-	}
-	for _, p := range s.workspace(str(ss, "deviceId")).providers {
-		if str(p, "id") == str(ss, "providerId") {
-			return str(object(p["capabilities"]), "sessionRemoval")
-		}
-	}
-	return ""
-}
 
 func (s *State) requestSessionRemoval(ss Object) {
 	s.removalTarget = copyObject(ss)
@@ -30,7 +19,7 @@ func (s *State) requestSessionRemoval(ss Object) {
 }
 
 func (s *State) removalBlocked(ss Object) string {
-	l := locales.For(s.cx)
+	l := s.messages()
 	key := sessionIdentity(ss)
 	if d := s.projectDraft(ss); d != nil {
 		if s.pendingSends[d.key()] != "" {
@@ -50,7 +39,11 @@ func (s *State) removalBlocked(ss Object) string {
 	if !s.connectionReady(str(ss, "deviceId")) {
 		return l.RemovalOffline()
 	}
-	if s.removalMode(ss) == "" {
+	caps := s.sessionMenuCapabilities(ss)
+	if !flag(caps, "sessionDetach") {
+		if caps != nil && s.sessionAgent(ss) == "codex-app" && str(ss, "deviceId") != control.LocalTarget {
+			return l.RemovalUpdateHost()
+		}
 		return l.RemovalUnsupported()
 	}
 	for _, current := range s.sessions {
@@ -65,6 +58,24 @@ func (s *State) removalBlocked(ss Object) string {
 	return ""
 }
 
+func (s *State) removalSummary(cx *core.Scope, ss Object) core.Node {
+	agent, device := s.sessionAgent(ss), str(ss, "deviceId")
+	name := cmp.Or(strings.Join(strings.Fields(str(ss, "title")), " "), locales.For(cx).UnnamedSession())
+	source := s.environmentName(device) + " · " + s.providerName(device, agent)
+	title := singleLine(cx, func() string { return name }, 14, false)
+	title.Style.FontWeight = core.FontWeightMedium
+	title.TestID = "removal-session-title"
+	details := core.View{Style: core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), FlexGrow: 1, Gap: 1},
+		Children: []core.Node{title, singleLine(cx, func() string { return source }, 12, true)}}
+	icon := core.View{Style: core.Style{Width: core.Pt(38), Height: core.Pt(38), CornerRadius: 10, FlexShrink: core.Shrink(0),
+		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+		StyleFunc: func() core.Style { return core.Style{Background: palette(cx).muted} },
+		Children:  []core.Node{agentGlyph(cx, agent, 21)}}
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+		Tooltip:  tooltipCard(cx, label(cx, name, 13, false), label(cx, source, 12, true)),
+		Children: []core.Node{icon, details}}
+}
+
 func (s *State) removeSessionDialog(cx *core.Scope) core.Node {
 	ss := copyObject(s.removalTarget)
 	key := sessionIdentity(ss)
@@ -77,17 +88,46 @@ func (s *State) removeSessionDialog(cx *core.Scope) core.Node {
 		}
 	}
 	l := locales.For(cx)
-	description := l.RemovalDeleteHint()
-	switch s.removalMode(ss) {
-	case "archive":
-		description = l.RemovalArchiveHint()
-	case "detach":
-		description = l.RemovalDetachHint()
-	}
-	confirm := busyButton(cx, "confirm-remove-session", l.RemoveSession(), lucide.Trash, "primary", func() bool { return s.actionPending(action) }, func() {
+	draft := s.projectDraft(ss) != nil
+	deleteOriginal := core.NewSignal(cx, false)
+	failure := core.NewSignal(cx, "")
+	pending := func() bool { return s.actionPending(action) }
+	blocked := func() string {
+		s.read()
 		if reason := s.removalBlocked(ss); reason != "" {
-			s.error = reason
-			s.changed()
+			return reason
+		}
+		if deleteOriginal.Get() && !flag(s.sessionMenuCapabilities(ss), "sessionDelete") {
+			return l.RemovalDeleteUnsupported()
+		}
+		return ""
+	}
+	body := []core.Node{s.removalSummary(cx, ss)}
+	if !draft && flag(s.sessionMenuCapabilities(ss), "sessionDelete") {
+		option := ui.Checkbox{TestID: "delete-original-session", Text: l.RemovalDeleteOriginal(), Checked: deleteOriginal.Get,
+			HintFunc: func() string { return choose(deleteOriginal.Get(), l.RemovalIrreversible(), "") },
+			Disabled: func() bool { return pending() || s.uncertainRemovals[key] },
+			OnChange: func(on bool) { failure.Set(""); deleteOriginal.Set(on) },
+			Style:    core.Style{MinHeight: core.Pt(choose(ui.Touch(cx), core.Points(44), 28)), FlexGrow: 1, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)},
+		}
+		warning := core.Show{When: deleteOriginal.Get, Then: func(cx *core.Scope) core.Node {
+			t := label(cx, l.RemovalIrreversible(), 12, true)
+			t.StyleFunc = func() core.Style { return core.Style{Color: ui.ColorsOf(cx).Now().Danger} }
+			return t
+		}}
+		body = append(body, sectionDivider(cx), core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{option, warning}})
+	}
+	body = append(body, core.Dynamic(func(cx *core.Scope) core.Node {
+		if reason := cmp.Or(blocked(), failure.Get()); reason != "" {
+			return label(cx, reason, 13, true)
+		}
+		if draft {
+			return label(cx, l.RemovalDraftHint(), 13, true)
+		}
+		return nil
+	}))
+	submit := func() {
+		if reason := blocked(); reason != "" {
 			return
 		}
 		if d := s.projectDraft(ss); d != nil {
@@ -101,8 +141,13 @@ func (s *State) removeSessionDialog(cx *core.Scope) core.Node {
 			close()
 			return
 		}
+		method := "session.detach"
+		if deleteOriginal.GetUntracked() {
+			method = "session.delete"
+		}
+		failure.Set("")
 		s.runAction(action, func(ctx context.Context) (any, error) {
-			_, err := rpc(ctx, s.api, str(ss, "deviceId"), str(ss, "providerId"), str(ss, "id"), "session.remove", nil)
+			_, err := rpc(ctx, s.api, str(ss, "deviceId"), str(ss, "providerId"), str(ss, "id"), method, nil)
 			// Publish all outcomes on the UI loop, including when the dialog was
 			// closed or navigation changed while this write was in flight.
 			return removalResult{err}, nil
@@ -119,6 +164,8 @@ func (s *State) removeSessionDialog(cx *core.Scope) core.Node {
 					// Only a new directory read may resolve this write's outcome.
 					s.cancelTargetCatalogue(str(ss, "deviceId"))
 					s.pollCatalogues()
+				} else if mounted {
+					failure.Set(err.Error())
 				} else {
 					s.error = err.Error()
 				}
@@ -127,16 +174,28 @@ func (s *State) removeSessionDialog(cx *core.Scope) core.Node {
 			s.finishSessionRemoval(ss)
 			close()
 		})
-	}).(core.View)
-	confirm.Disabled = func() bool { s.read(); return s.actionPending(action) || s.removalBlocked(ss) != "" }
-	return modalDialog(cx, ui.Dialog{TestID: "dialog-remove-session", Title: l.RemoveSession(), Description: description,
+	}
+	confirm := core.Dynamic(func(cx *core.Scope) core.Node {
+		const id = "confirm-remove-session"
+		disabled := func() bool { return pending() || blocked() != "" }
+		style := core.Style{MinWidth: core.Pt(132), Height: core.Pt(choose(ui.Touch(cx), core.Points(44), 36)), CornerRadius: 10}
+		if draft || deleteOriginal.Get() {
+			return ui.Button{TestID: id, Text: choose(draft, l.RemovalDraftAction(), l.RemovalDeleteAction()), Variant: ui.ButtonDanger,
+				Style: style, Busy: pending, Disabled: disabled, OnPress: submit}
+		}
+		b := busyButton(cx, id, l.RemovalDetachAction(), nil, "primary", pending, submit).(core.View)
+		b.Style = b.Style.Merge(style)
+		b.Disabled = disabled
+		return b
+	})
+	return modalDialog(cx, ui.Dialog{TestID: "dialog-remove-session", Title: l.RemoveSession(),
 		Open: func() bool { return true }, OnOpenChange: func(open bool, _ base.Reason) {
 			if !open {
 				close()
 			}
-		}, Style: core.Style{Width: core.Pt(420), MaxWidth: core.Pct(96)},
-		Children: []core.Node{label(cx, str(ss, "title"), 14, false), label(cx, s.environmentName(str(ss, "deviceId"))+" · "+s.providerName(str(ss, "deviceId"), str(ss, "providerId")), 12, true), dynamicText(cx, func() string { s.read(); return s.removalBlocked(ss) }, 12, true)},
-		Footer:   []core.Node{button(cx, "cancel-remove-session", l.CancelRemoval(), nil, "outline", close), confirm},
+		}, Style: core.Style{Width: core.Pt(384), Gap: 10},
+		Children: body,
+		Footer:   []core.Node{button(cx, "cancel-remove-session", l.CancelRemoval(), nil, "ghost", close), confirm},
 	}, close)
 }
 
@@ -148,7 +207,7 @@ func (s *State) finishSessionRemoval(ss Object) {
 	if s.removedSessions == nil {
 		s.removedSessions = map[string]bool{}
 	}
-	// Codex may expose the same native thread; its archive removes both.
+	// Match the same native thread across directory entries on this device.
 	matches := func(row Object) bool {
 		return str(row, "id") == id && agentFamily(str(row, "providerId")) == agentFamily(agent)
 	}
@@ -172,11 +231,11 @@ func (s *State) finishSessionRemoval(ss Object) {
 	}
 	w.sessions = kept
 	s.workspaces[target] = w
-	s.cx.Storage().RemoveItem(permissionCacheKey(target, agent, id))
+	s.clearComposerCache(target, agent, id)
 	s.discardSessionDraft(target, agent, id)
 	s.clearRemovedSelection(target, agent, id)
 	s.publishWorkspaces()
-	s.showNotice(locales.For(s.cx).SessionRemoved())
+
 	s.saveSidebarPreferences()
 	s.pollCatalogues()
 }
@@ -200,15 +259,15 @@ func (s *State) reconcileSessionRemovals(target, agent string, incoming []Object
 		for key := range markers {
 			identity := decodeSessionIdentity(key)
 			if len(identity) == 3 && identity[0] == target && identity[1] == agent && !present[identity[2]] {
-				s.cx.Storage().RemoveItem(permissionCacheKey(target, agent, identity[2]))
+				s.clearComposerCache(target, agent, identity[2])
 				s.discardSessionDraft(target, agent, identity[2])
 				s.clearRemovedSelection(target, agent, identity[2])
 				if s.dialog.GetUntracked() == "remove-session" && sessionIdentity(s.removalTarget) == key {
 					s.closeDialog()
 				}
 				if s.uncertainRemovals[key] {
-					l := locales.For(s.cx)
-					s.showNotice(l.SessionRemoved())
+					l := s.messages()
+
 					if s.error == l.RemovalUncertain() {
 						s.error = ""
 					}

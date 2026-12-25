@@ -44,7 +44,7 @@ func TestWatchOnlineChecksGrantOnWake(t *testing.T) {
 			}
 		}
 		revoked.Store(revoke)
-		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v3/signal?role=host&id="+host, &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer " + host}}})
+		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/p2p/v1/signal?role=host&id="+host, &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer " + host}}})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -14,6 +14,7 @@ import (
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/google/uuid"
 	"github.com/monkeyWie/reignhub/internal/codexipc"
+	"github.com/monkeyWie/reignhub/internal/delegation"
 	"github.com/monkeyWie/reignhub/internal/provider"
 	"github.com/monkeyWie/reignhub/internal/rpc"
 )
@@ -578,8 +579,52 @@ func serverInputParams(id string, input []any) map[string]any {
 	return map[string]any{"threadId": id, "input": input, "clientUserMessageId": uuid.NewString()}
 }
 
-func (p *Provider) sendInput(ctx context.Context, id string, input []any, model string) error {
+func submissionInput(ctx context.Context, input []any) []any {
 	input = ipcInput(input)
+	// Codex persists text elements with the user input, including steers.
+	// Annotate only the prompt, never the separate upload text or skill items.
+	if spans := provider.SelectedSpans(ctx); len(spans) > 0 && len(input) > 0 {
+		item := object(input[0])
+		if item["type"] == "text" && len(array(item["text_elements"])) == 0 && spans.Valid(stringValue(item["text"])) {
+			elements := make([]any, 0, len(spans))
+			for _, s := range spans {
+				elements = append(elements, map[string]any{"byteRange": map[string]any{"start": s.Start, "end": s.End}, "placeholder": s.Label})
+			}
+			item["text_elements"] = elements
+		}
+	}
+	managed := delegation.Skill(ctx)
+	selected := provider.SelectedResources(ctx)
+	if managed == "" && len(selected) == 0 {
+		return input
+	}
+	// A steer can turn into a new turn after owner discovery. Keep native
+	// context idempotent, including explicitly selected ReignHub skills.
+	seen := map[string]bool{}
+	managedPresent := false
+	for _, item := range input {
+		v := object(item)
+		if v["type"] == "skill" {
+			seen[stringValue(v["path"])] = true
+			managedPresent = managedPresent || v["name"] == "reignhub"
+		}
+	}
+	if managed != "" && !managedPresent {
+		input = append(input, map[string]any{"type": "skill", "name": "reignhub", "path": managed})
+		seen[managed] = true
+	}
+	for _, item := range selected {
+		if item.Kind != "skill" || item.Path == "" || seen[item.Path] || item.Name == "reignhub" && managed != "" {
+			continue
+		}
+		input = append(input, map[string]any{"type": "skill", "name": item.Name, "path": item.Path})
+		seen[item.Path] = true
+	}
+	return input
+}
+
+func (p *Provider) sendInput(ctx context.Context, id string, input []any, model string) error {
+	input = submissionInput(ctx, input)
 	c, owner, err := p.writeRoute(ctx, id)
 	if err != nil {
 		return err
@@ -606,7 +651,7 @@ func (p *Provider) sendInput(ctx context.Context, id string, input []any, model 
 	return p.threadWrite(ctx, c, "turn/start", params, nil)
 }
 func (p *Provider) steerInput(ctx context.Context, id, turn string, input []any) error {
-	input = ipcInput(input)
+	input = submissionInput(ctx, input)
 	c, owner, err := p.writeRoute(ctx, id)
 	if err != nil {
 		return err

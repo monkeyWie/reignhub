@@ -1,9 +1,120 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "./ui";
+import { KeyRound, Mail, RotateCw, Send } from "lucide-react";
 
 const codeLength = 6;
 const digits = (text: string) => text.normalize("NFKC").replace(/[^0-9]/g, "");
+
+const domains = [
+  "gmail.com",
+  "qq.com",
+  "163.com",
+  "outlook.com",
+  "icloud.com",
+  "hotmail.com",
+  "126.com",
+  "foxmail.com",
+  "yahoo.com",
+  "proton.me",
+];
+
+function EmailInput({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const list = useRef<HTMLUListElement>(null);
+  const [local, suffix = "", extra] = value.split("@");
+  const options =
+    open && !disabled && local && extra === undefined && !/\s/.test(value)
+      ? domains.filter(
+          (domain) =>
+            domain.startsWith(suffix.toLowerCase()) &&
+            suffix.length < domain.length &&
+            local.length + 1 + domain.length <= 254,
+        )
+      : [];
+  const expanded = options.length > 0;
+  function accept(address: string) {
+    onChange(address);
+    setOpen(false);
+  }
+  return (
+    <div className="sign-in-address">
+      <input
+        id="sign-in-email"
+        className="field"
+        type="email"
+        required
+        autoComplete="email"
+        autoCorrect="off"
+        placeholder="name@example.com"
+        disabled={disabled}
+        value={value}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={expanded}
+        aria-controls={expanded ? "email-options" : undefined}
+        aria-activedescendant={expanded ? "email-option-" + active : undefined}
+        onBlur={() => setOpen(false)}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setActive(0);
+          setOpen(true);
+          if (list.current) list.current.scrollTop = 0;
+        }}
+        onKeyDown={(e) => {
+          if (!expanded || e.nativeEvent.isComposing) return;
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const i =
+              (active + (e.key === "ArrowUp" ? -1 : 1) + options.length) %
+              options.length;
+            setActive(i);
+            list.current?.children[i]?.scrollIntoView({ block: "nearest" });
+          } else if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) {
+            e.preventDefault();
+            accept(local + "@" + options[active]);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            setOpen(false);
+          }
+        }}
+      />
+      {expanded && (
+        <ul
+          id="email-options"
+          role="listbox"
+          ref={list}
+          aria-label="补全邮箱地址"
+        >
+          {options.map((domain, i) => {
+            const address = local + "@" + domain;
+            return (
+              <li
+                key={domain}
+                role="option"
+                id={"email-option-" + i}
+                aria-selected={active === i}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => accept(address)}
+              >
+                {address}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 function CodeInput({
   value,
@@ -37,6 +148,7 @@ function CodeInput({
       <input
         ref={ref}
         id="sign-in-code"
+        aria-label="输入验证码"
         type="text"
         inputMode="numeric"
         autoComplete="one-time-code"
@@ -85,7 +197,9 @@ export function EmailSignIn({
   setBusy,
   request,
   methods,
+  social,
 }: {
+  social?: ReactNode;
   busy: boolean;
   setBusy: (value: boolean) => void;
   methods: string[];
@@ -152,6 +266,7 @@ export function EmailSignIn({
         void submit(step);
       }}
     >
+      <h1>{step === "verify" ? "输入验证码" : "登录 ReignHub"}</h1>
       {step === "verify" ? (
         <>
           <div className="sign-in-recipient">
@@ -165,7 +280,6 @@ export function EmailSignIn({
               更换邮箱
             </Button>
           </div>
-          <label htmlFor="sign-in-code">邮箱验证码</label>
           <CodeInput
             value={otp}
             disabled={busy}
@@ -178,38 +292,45 @@ export function EmailSignIn({
         </>
       ) : (
         <>
-          <label htmlFor="sign-in-email">邮箱地址</label>
-          <input
-            className="field"
-            id="sign-in-email"
-            type="email"
-            required
-            autoComplete="email"
-            placeholder="name@example.com"
-            disabled={busy}
-            value={email}
-            onChange={(e) => {
-              setEmail(e.target.value);
-              setError("");
-            }}
-          />
+          <div>
+            <div className="sign-in-recipient">
+              <label htmlFor="sign-in-email">邮箱地址</label>
+              {step === "send" && (
+                <Button
+                  variant="ghost"
+                  size="small"
+                  disabled={busy || !validEmail}
+                  onClick={() => changeStep("verify")}
+                >
+                  已有验证码
+                </Button>
+              )}
+            </div>
+            <EmailInput
+              disabled={busy}
+              value={email}
+              onChange={(value) => {
+                setEmail(value);
+                setError("");
+              }}
+            />
+          </div>
           {step === "password" && (
-            <>
-              <label htmlFor="sign-in-password">密码</label>
-              <input
-                className="field"
-                id="sign-in-password"
-                type="password"
-                required
-                autoComplete="current-password"
-                disabled={busy}
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  setError("");
-                }}
-              />
-            </>
+            <input
+              id="sign-in-password"
+              className="field"
+              aria-label="密码"
+              placeholder="密码"
+              type="password"
+              required
+              autoComplete="current-password"
+              disabled={busy}
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setError("");
+              }}
+            />
           )}
         </>
       )}
@@ -218,65 +339,67 @@ export function EmailSignIn({
           {error}
         </p>
       )}
-      {step !== "verify" && (
-        <Button
-          type="submit"
-          variant="primary"
-          aria-busy={Boolean(working)}
-          disabled={busy || !validEmail || (step === "password" && !password)}
-        >
-          {working === "send"
-            ? "发送中…"
-            : working
-              ? "登录中…"
-              : step === "send"
-                ? "发送验证码"
-                : "登录"}
-        </Button>
-      )}
       {step === "verify" ? (
         <div className="sign-in-methods">
-          <Button
-            variant="ghost"
-            disabled={busy}
-            onClick={() => submit("send")}
-          >
-            重新发送
-          </Button>
-          {(working === "verify" || (error && otp.length === codeLength)) && (
-            <Button
-              type="submit"
-              variant="ghost"
-              disabled={busy}
-              aria-busy={working === "verify"}
+          {working === "verify" ? (
+            <div
+              className="sign-in-progress"
+              role="status"
+              aria-label="正在验证"
             >
-              {working === "verify" ? "登录中…" : "重试"}
-            </Button>
+              <span className="button-spinner" />
+            </div>
+          ) : (
+            <>
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => submit("send")}
+              >
+                <Send size={16} aria-hidden /> 重新发送
+              </Button>
+              {error && otp.length === codeLength && (
+                <Button type="submit" disabled={busy}>
+                  <RotateCw size={16} aria-hidden /> 重试
+                </Button>
+              )}
+            </>
           )}
         </div>
       ) : (
-        <div className="sign-in-methods">
-          {step === "send" && (
-            <Button
-              variant="ghost"
-              disabled={busy || !validEmail}
-              onClick={() => changeStep("verify")}
-            >
-              已有验证码
-            </Button>
-          )}
-          {methods.includes("password") && methods.includes("email") && (
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() =>
-                changeStep(step === "password" ? "send" : "password")
-              }
-            >
-              {step === "password" ? "用验证码登录" : "用密码登录"}
-            </Button>
-          )}
-        </div>
+        <>
+          <Button
+            type="submit"
+            variant="primary"
+            aria-busy={Boolean(working)}
+            disabled={busy || !validEmail || (step === "password" && !password)}
+          >
+            {step === "send" ? "发送验证码" : "登录"}
+          </Button>
+          <div className="sign-in-methods">
+            {methods.includes("password") && methods.includes("email") && (
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  changeStep(step === "password" ? "send" : "password")
+                }
+              >
+                {step === "password" ? (
+                  <>
+                    <Mail size={16} aria-hidden />
+                    验证码登录
+                  </>
+                ) : (
+                  <>
+                    <KeyRound size={16} aria-hidden />
+                    密码登录
+                  </>
+                )}
+              </Button>
+            )}
+            {social}
+          </div>
+        </>
       )}
     </form>
   );

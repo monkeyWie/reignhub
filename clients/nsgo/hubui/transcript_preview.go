@@ -119,6 +119,7 @@ func (b *transcriptPreview) add(fragment provider.Transcript) error {
 		target := b.turns[i]
 		target["status"] = turn["status"]
 		target["failureCode"] = turn["failureCode"]
+		target["quotaGroup"] = turn["quotaGroup"]
 		target["durationMs"] = turn["durationMs"]
 		target["recencyAt"] = max(number(target, "recencyAt"), number(turn, "recencyAt"))
 		items := objects(target["items"])
