@@ -18,10 +18,10 @@ import (
 
 type permissionHub struct {
 	*eventHub
-	parentMode, childMode  provider.PermissionMode
-	option                 provider.ComposerChoice
-	scenario               string
-	created, reads, writes atomic.Int32
+	parentMode, childMode                 provider.PermissionMode
+	option                                provider.ComposerChoice
+	scenario                              string
+	created, reads, writes, verifiedReads atomic.Int32
 }
 
 func (h *permissionHub) Call(ctx context.Context, target string, r control.Request) (any, error) {
@@ -62,8 +62,11 @@ func (h *permissionHub) Call(ctx context.Context, target string, r control.Reque
 		}
 		return nil, nil
 	case "send":
-		if target == "remote" && h.childMode != h.parentMode {
-			return nil, errors.New("sent with wrong permissions")
+		if target == "remote" {
+			if h.childMode != h.parentMode {
+				return nil, errors.New("sent with wrong permissions")
+			}
+			h.verifiedReads.Store(h.reads.Load())
 		}
 	}
 	return h.eventHub.Call(ctx, target, r)
@@ -103,7 +106,7 @@ func TestDelegationInheritsOnlyConfirmedPermissions(t *testing.T) {
 				t.Fatalf("configuration writes %d, sends %d, error %q", h.writes.Load(), h.sent.Load(), result.Error)
 			}
 			if tc.sends > 0 {
-				if result.Error != "" || result.Result.(taskResult).ParentPermission != tc.parent || result.Result.(taskResult).Permission != tc.parent || h.reads.Load() != 1+tc.writes {
+				if result.Error != "" || result.Result.(taskResult).ParentPermission != tc.parent || result.Result.(taskResult).Permission != tc.parent || h.verifiedReads.Load() != 1+tc.writes {
 					t.Fatal("unverified permission", result.Error)
 				}
 			} else {
