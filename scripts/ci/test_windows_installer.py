@@ -82,6 +82,13 @@ class WindowsInstallerTests(unittest.TestCase):
             self.assertIn('/SUPPRESSMSGBOXES', ps1)
             self.assertIn('/NORESTART', ps1)
 
+    def test_iss_uses_numeric_version_for_windows_version_info(self):
+        iss = (ROOT / 'scripts/windows/reignhub.iss').read_text(encoding='utf-8')
+        self.assertIn('VersionInfoVersion={#MyNumericVersion}', iss)
+        self.assertIn('VersionInfoProductVersion={#MyNumericVersion}', iss)
+        self.assertIn('VersionInfoProductTextVersion={#MyAppVersion}', iss)
+        self.assertNotIn('VersionInfoProductVersion={#MyAppVersion}', iss)
+
     def test_rejects_polluted_notices_file(self):
         with tempfile.TemporaryDirectory(prefix='reignhub-inno-bloat-') as tmp:
             base = Path(tmp)
